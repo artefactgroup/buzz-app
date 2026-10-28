@@ -109,6 +109,7 @@ security-framework-sys = "2"
 core-foundation = "0.10"
 plist = "1"
 block2 = "=0.6.2"
+dispatch2 = "=0.3.1"
 objc2 = { version = "=0.6.5", features = ["exception"] }
 objc2-avf-audio = { version = "=0.3.2", default-features = false, features = ["std", "block2", "AVAudioApplication", "AVAudioBuffer", "AVAudioEngine", "AVAudioFormat", "AVAudioIONode", "AVAudioNode", "AVAudioTime", "AVAudioTypes"] }
 objc2-app-kit = { version = "=0.3.2", default-features = false, features = ["NSSharingService", "NSImage", "NSImageRep", "NSBitmapImageRep", "NSPasteboard", "NSView", "NSApplication", "NSResponder", "NSScreen", "NSWindow", "NSEvent", "NSWorkspace", "NSRunningApplication", "NSMenu", "NSMenuItem", "NSUserInterfaceItemIdentification", "NSAppearance", "NSColor", "NSColorList", "NSAlert", "NSButton", "NSControl", "NSCell", "objc2-core-foundation", "block2"] }
