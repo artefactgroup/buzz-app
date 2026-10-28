@@ -73,6 +73,10 @@ mod claude_key;
 mod cli_link;
 mod clipboard;
 mod input_mute;
+// Pure classification and copy build everywhere so their tests run on every CI
+// platform; only macOS has a caller.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+mod installer_media;
 mod jev;
 mod keep_awake;
 #[cfg(target_os = "macos")]
@@ -1619,6 +1623,16 @@ pub fn run() {
         app
     };
     app.run(move |app, event| {
+        // Offer to move into /Applications when launched from installer media
+        // (DMG, a read-only or translocated location, or another non-installed
+        // download). Deferred out of `setup` to here so the synchronous
+        // `NSAlert.runModal()` runs on the main thread only once setup has
+        // returned and the event loop is running. Accepting copies the bundle,
+        // relaunches the installed copy, and exits this process.
+        #[cfg(target_os = "macos")]
+        if matches!(event, tauri::RunEvent::Ready) {
+            installer_media::maybe_prompt_move_to_applications(app);
+        }
         #[cfg(target_os = "macos")]
         if restore_activation_policy && matches!(event, tauri::RunEvent::MainEventsCleared) {
             // Let AppKit finish the hidden launch before restoring the Dock tile.
