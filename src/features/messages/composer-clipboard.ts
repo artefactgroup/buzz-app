@@ -323,6 +323,7 @@ export function pastedFiles(data: DataTransfer | null) {
     .filter((item) => item.kind === "file")
     .map((item) => item.getAsFile())
     .filter((file): file is File => file !== null);
+  if (!files.length) return files;
   const names = new Set(files.map((file) => file.name));
   const lines = (data?.getData("text/plain") ?? "")
     .split(/\r\n?|\n/)
@@ -331,9 +332,11 @@ export function pastedFiles(data: DataTransfer | null) {
   if (!lines.length) return files;
   // A browser's Copy Image adds the URL beside at most an <img> as HTML; an
   // Excel cell or Word paragraph holding only a link has the link as HTML text.
-  const html = data?.getData("text/html") ?? "";
+  // Read the HTML last: each read can be a pasteboard round trip.
   return lines.every((line) => /^https?:\/\/\S+$/.test(line)) &&
-    !new DOMParser().parseFromString(html, "text/html").body.textContent?.trim()
+    !new DOMParser()
+      .parseFromString(data?.getData("text/html") ?? "", "text/html")
+      .body.textContent?.trim()
     ? files
     : [];
 }
