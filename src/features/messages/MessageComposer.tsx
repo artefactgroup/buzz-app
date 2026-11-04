@@ -2320,6 +2320,10 @@ function Composer({
   const attachLate = useEffectEvent((files: readonly File[]) => {
     if (live.current) attachFiles(files);
   });
+  // Send waits while they are read, as it does for a failed file, so a paste
+  // stays one message. An edit's Save does not: its pictures cannot attach.
+  const [pictureReads, setPictureReads] = useState(0);
+  const attachmentsBlocked = composerFiles.blocked || pictureReads > 0;
   const outbox = session.outbox;
   const canBroadcast =
     allowChannelBroadcast &&
@@ -3943,6 +3947,7 @@ function Composer({
       (!submission && (input.current?.readOnly || input.current?.disabled)) ||
       (replaced ? scheduledFiles : attachments).blocked ||
       pendingImagePastes > 0 ||
+      pictureReads > 0 ||
       sendPending ||
       sendAttempt.current ||
       !outbox
@@ -5283,7 +5288,10 @@ function Composer({
               // The editor pastes the text; pictures only in its HTML follow.
               const images = pastedInlineImages(event.clipboardData);
               if (images.length) {
-                void fetchPastedImages(images).then(attachLate);
+                setPictureReads((count) => count + 1);
+                void fetchPastedImages(images)
+                  .then(attachLate)
+                  .finally(() => setPictureReads((count) => count - 1));
                 return;
               }
               if (
@@ -6061,7 +6069,7 @@ function Composer({
                       submission?.disabled ||
                       (!editing.target && forwarded.blocked) ||
                       (!editing.target &&
-                        (composerFiles.blocked || pendingImagePastes > 0)) ||
+                        (attachmentsBlocked || pendingImagePastes > 0)) ||
                       (!draft.trim() &&
                         !value.forward &&
                         !chatCards?.length &&
