@@ -595,6 +595,8 @@ function ReviewShell({
                           : undefined,
                       )
                     }
+                    // A review never opens an edit you didn't choose here.
+                    resumeEdit={false}
                     {...(attachment.kind === "video" && includeTime
                       ? {
                           mediaTimeSeconds: currentTime,
