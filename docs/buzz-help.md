@@ -362,6 +362,9 @@ if that desktop app is up and running.
   **Dismiss** in their menu clears one from the list on this device.
   **Scheduled** in the sidebar lists them from every conversation: click one
   to open its conversation. Its count is how many didn't send.
+- **Editing a message** keeps unsaved changes across channel switches, thread
+  closes and restarts. Choose **Edit message** to resume if it does not reopen.
+  Save or Cancel ends it; unsaved edits are not listed in Drafts.
 - **Drafts.** Every message box open on a conversation shares its draft. A box
   you aren't working in follows a draft edited, sent or cleared elsewhere. If
   that could lose your work, **This draft changed elsewhere** offers **Keep my
