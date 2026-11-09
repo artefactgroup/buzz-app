@@ -340,8 +340,12 @@ if that desktop app is up and running.
   plugin offers a panel action, it appears below **Copy link**. Attach files by
   pasting or dragging them in. Audio files (WAV, MP3, FLAC, M4A and others)
   convert to AAC `.m4a` and play inline; the original file isn't kept.
-  Text copied with a picture pastes as text; a picture or file copied on its
-  own attaches where uploads are available.
+  Text copied with a picture of the selection pastes as text; a picture or
+  file copied on its own attaches where uploads are available. Rich text with
+  inline pictures pastes its text and, in the macOS app, attaches its pictures.
+  Send waits for the pictures; a **Could not attach** notice means one could
+  not be read: copy it again or attach it as a file. Message edits and browsers
+  such as Chrome paste only the text.
   Markdown formats as you type. Backspace on an empty last line of a quote
   makes it a plain line.
   **Settings → Appearance → Disable formatting while typing** leaves the
@@ -363,8 +367,13 @@ if that desktop app is up and running.
   **Scheduled** in the sidebar lists them from every conversation: click one
   to open its conversation. Its count is how many didn't send.
 - **Editing a message** keeps unsaved changes across channel switches, thread
-  closes and restarts. Choose **Edit message** to resume if it does not reopen.
-  Save or Cancel ends it; unsaved edits are not listed in Drafts.
+  closes and restarts. A new message started before it reopens keeps it closed;
+  image and video reviews also leave it closed. Choose **Edit message** to
+  resume, moving it here if it is open elsewhere. Finish or cancel a kept edit
+  before editing another message; if its message is unavailable, choosing Edit
+  again discards it after a warning. If saving on this device fails, changes
+  stay only in that composer until **Retry edit save** succeeds. Save or Cancel
+  ends the edit; unsaved edits are not listed in Drafts.
 - **Drafts.** Every message box open on a conversation shares its draft. A box
   you aren't working in follows a draft edited, sent or cleared elsewhere. If
   that could lose your work, **This draft changed elsewhere** offers **Keep my
