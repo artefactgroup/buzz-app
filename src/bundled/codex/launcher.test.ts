@@ -31,12 +31,14 @@ function fakeHost({
     _files: Map<string, File>,
     _held: () => number,
   ): number | null | Promise<number | null> => 0,
+  logout = (_home: string): number | null => 0,
 } = {}) {
   const files = new Map<string, File>();
   const links = new Map<string, string>();
   const folders = new Set<string>();
   const spawned: Spawned[] = [];
   const locks: string[] = [];
+  const logouts: string[] = [];
   let clock = 1_000;
   // `managed.lock` holds one lock at a time, as the host's does.
   let tail = Promise.resolve();
@@ -80,6 +82,14 @@ function fakeHost({
             login(options.env?.CODEX_HOME ?? "", files, () => held),
           ),
         };
+      if (id === "codex" && options.args?.includes("logout")) {
+        // As Codex does: it removes the home's sign-in, a link itself.
+        const home = options.env?.CODEX_HOME ?? "";
+        logouts.push(home);
+        links.delete(`${home}/auth.json`);
+        files.delete(`${home}/auth.json`);
+        return process(logout(home));
+      }
       return { ...process(0), exited: state.exited ?? Promise.resolve(0) };
     },
     managed: {
@@ -187,7 +197,18 @@ function fakeHost({
     const file = files.get(path);
     return file && decode(file.bytes);
   };
-  return { host, files, links, folders, spawned, locks, state, put, text };
+  return {
+    host,
+    files,
+    links,
+    folders,
+    spawned,
+    locks,
+    logouts,
+    state,
+    put,
+    text,
+  };
 }
 
 /** What a call resolved, or the message it failed with. */
@@ -584,6 +605,56 @@ describe("on macOS and Linux", () => {
     expect(fake.locks.filter((l) => l.startsWith("unlock"))).toHaveLength(
       fake.locks.filter((l) => l.startsWith("lock")).length,
     );
+  });
+});
+
+describe("signing out", () => {
+  it("signs out of the shared home before Buzz's, so no file Buzz's link names stays", async () => {
+    const fake = fakeHost();
+    fake.put(`${SHARED}/auth.json`, si("shared"));
+    const launcher = new CodexLauncher(fake.host);
+    await launcher.spawn("codex");
+    expect(fake.links.get(`${HOME}/auth.json`)).toBe(`${SHARED}/auth.json`);
+    expect(await launcher.logout(() => {})).toBe(0);
+    expect(fake.logouts).toEqual([SHARED, HOME]);
+    expect(fake.files.has(`${SHARED}/auth.json`)).toBe(false);
+    expect(fake.links.has(`${HOME}/auth.json`)).toBe(false);
+    expect(fake.locks.at(-1)).toBe("unlock codex-home.lock");
+  });
+
+  it("signs out of both homes when Codex keeps sign-ins in the keyring", async () => {
+    const fake = fakeHost();
+    fake.put(
+      `${SHARED}/config.toml`,
+      'cli_auth_credentials_store = "keyring"\n',
+    );
+    expect(await new CodexLauncher(fake.host).logout(() => {})).toBe(0);
+    expect(fake.logouts).toEqual([SHARED, HOME]);
+  });
+
+  it("removes a sign-in Buzz's home holds that was not yet handed over", async () => {
+    const fake = fakeHost();
+    fake.put(`${HOME}/auth.json`, si("buzz"));
+    expect(await new CodexLauncher(fake.host).logout(() => {})).toBe(0);
+    expect(fake.files.has(`${SHARED}/auth.json`)).toBe(false);
+    expect(fake.files.has(`${HOME}/auth.json`)).toBe(false);
+  });
+
+  it("still signs out of Buzz's home when the shared one fails, and fails", async () => {
+    const fake = fakeHost({ logout: (home) => (home === SHARED ? 1 : 0) });
+    expect(await new CodexLauncher(fake.host).logout(() => {})).toBe(1);
+    expect(fake.logouts).toEqual([SHARED, HOME]);
+  });
+
+  it("removes both copies of the sign-in on Windows", async () => {
+    const fake = fakeHost({ windows: true });
+    fake.put(`${SHARED}/auth.json`, si("shared"), 20);
+    const launcher = new CodexLauncher(fake.host);
+    expect(await launcher.logout(() => {})).toBe(0);
+    expect(fake.logouts).toEqual([SHARED, HOME]);
+    expect(fake.files.has(`${SHARED}/auth.json`)).toBe(false);
+    expect(fake.files.has(`${HOME}/auth.json`)).toBe(false);
+    await launcher.dispose();
   });
 });
 

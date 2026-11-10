@@ -216,7 +216,7 @@ async function testRelease(spawn: Spawn, version: string) {
 export type SetupState = Readonly<{
   status: CodexStatus | undefined;
   checking: boolean;
-  running: "install" | "login" | undefined;
+  running: "install" | "login" | "logout" | undefined;
   /** The running or last step's output. */
   output: string;
   /** Why the latest release is not the one in use, after it failed its test. */
@@ -254,6 +254,7 @@ export class CodexSetup {
     private readonly request?: Request,
     private readonly releases?: Releases,
     private readonly signIn?: CodexLauncher["login"],
+    private readonly signOutOf?: CodexLauncher["logout"],
   ) {}
 
   snapshot = () => this.state;
@@ -366,6 +367,25 @@ export class CodexSetup {
     const work = this.perform(this.spawn, step, asked);
     return step === "install" ? this.hold(work) : work;
   }
+  /** Signs out of Codex, then checks again. Buzz shares its sign-in with the
+   * Codex CLI on this computer, so that signs out too. Rejects with why it
+   * could not, leaving the sign-in as it was. */
+  async signOut() {
+    const signOut = this.signOutOf;
+    if (!signOut || this.state.running) return;
+    this.set({ running: "logout", output: "" });
+    try {
+      const code = await signOut((text) => this.log(text));
+      if (code !== 0)
+        throw new Error(
+          this.state.output.trim() || `Sign-out ended (${code ?? "stopped"}).`,
+        );
+    } finally {
+      this.set({ running: undefined });
+      await this.check();
+    }
+  }
+
   private async perform(
     spawn: Spawn,
     step: "install" | "login",

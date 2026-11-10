@@ -142,7 +142,7 @@ function fixture({
   const items = new Map<string, unknown[]>();
   // Buzz's copy, as its launcher answers: its sign-in runs until it ends,
   // or until it is stopped.
-  const disk = { signedIn, installed, startupError };
+  const disk = { signedIn, installed, startupError, logoutFailure: "" };
   const logins: ReturnType<typeof deferred<number | null>>[] = [];
   const login = vi.fn(
     async (
@@ -156,6 +156,15 @@ function fixture({
       return exit.promise;
     },
   );
+  // Sign-out ends signed out, unless it fails and leaves the sign-in.
+  const logout = vi.fn(async (output: (text: string) => void) => {
+    if (disk.logoutFailure) {
+      output(disk.logoutFailure);
+      return 1;
+    }
+    disk.signedIn = false;
+    return 0;
+  });
   const spawn = vi.fn(async (id: string, options?: HostProcessOptions) => {
     const exit = deferred<number | null>();
     if (id === "codex") {
@@ -302,7 +311,7 @@ function fixture({
     processes.push(process);
     return process;
   });
-  const setup = new CodexSetup(spawn, undefined, undefined, login);
+  const setup = new CodexSetup(spawn, undefined, undefined, login, logout);
   const provider = new CodexProvider(spawn, storage, setup, previewHost);
   const relay = {
     snapshot: () => ({
@@ -363,6 +372,7 @@ function fixture({
     props,
     disk,
     login,
+    logout,
     logins,
   };
 }
@@ -1080,6 +1090,51 @@ it("keeps provider readiness quiet and shows recovery when needed", async () => 
   expect(screen.getByRole("button", { name: "Sign in" })).toBeVisible();
   expect(screen.queryByText("Connection")).not.toBeInTheDocument();
 });
+it("signs out of Codex, says it signs out the CLI too, and asks to sign in again", async () => {
+  const f = fixture();
+  render(<f.tabs.ProviderDialogBody onClose={vi.fn()} />);
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole("button", { name: "Sign out" }));
+  expect(await screen.findByRole("button", { name: "Sign in" })).toBeVisible();
+  expect(f.logout).toHaveBeenCalledOnce();
+  expect(f.disk.signedIn).toBe(false);
+  expect(f.provider.snapshot()).toMatchObject({
+    readiness: "attention",
+    attentionLabel: "Log in to Codex",
+  });
+  expect(screen.queryByRole("button", { name: "Sign out" })).toBeNull();
+});
+
+it("tells the person that signing out also signs out the Codex CLI", async () => {
+  const f = fixture();
+  render(<f.tabs.ProviderDialogBody onClose={vi.fn()} />);
+  await screen.findByRole("button", { name: "Sign out" });
+  expect(
+    screen.getByText("This also signs out the Codex CLI on this computer."),
+  ).toBeVisible();
+});
+
+it("stays signed in and shows why when signing out fails", async () => {
+  const f = fixture();
+  f.disk.logoutFailure = "Codex could not reach the keyring\n";
+  render(<f.tabs.ProviderDialogBody onClose={vi.fn()} />);
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole("button", { name: "Sign out" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent(
+    "Codex could not reach the keyring",
+  );
+  expect(f.provider.snapshot().readiness).toBe("ready");
+  expect(screen.getByRole("button", { name: "Sign out" })).toBeEnabled();
+  expect(screen.queryByRole("button", { name: "Sign in" })).toBeNull();
+});
+
+it("offers no sign-out while Codex is signed out", async () => {
+  const f = fixture({ signedIn: false });
+  render(<f.tabs.ProviderDialogBody onClose={vi.fn()} />);
+  await screen.findByRole("button", { name: "Sign in" });
+  expect(screen.queryByRole("button", { name: "Sign out" })).toBeNull();
+});
+
 it("keeps the provider dialog and its draft open while defaults could not be saved", async () => {
   let failing = true;
   const storage = fileStore(new Map(), async () => {

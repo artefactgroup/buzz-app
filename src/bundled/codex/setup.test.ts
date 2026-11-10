@@ -224,6 +224,49 @@ it("runs sign-in, shows its output, and checks again after", async () => {
   ]);
 });
 
+it("signs out, then checks again", async () => {
+  const { spawn, calls } = scripted({
+    "codex --version": { stdout: "codex-cli 0.162.1\n" },
+    "codex login status": { stderr: "Not logged in\n", code: 1 },
+  });
+  const logout = vi.fn(async () => 0);
+  const setup = new CodexSetup(spawn, undefined, undefined, undefined, logout);
+  const run = setup.signOut();
+  expect(setup.snapshot().running).toBe("logout");
+  await run;
+  expect(logout).toHaveBeenCalledOnce();
+  expect(setup.snapshot()).toMatchObject({
+    running: undefined,
+    status: { state: "signed-out", version: "0.162.1" },
+  });
+  expect(calls.map((call) => `${call.id} ${call.args.join(" ")}`)).toEqual([
+    "codex --version",
+    "codex login status",
+    "app-server ",
+  ]);
+});
+
+it("rejects with why sign-out failed, and still checks again", async () => {
+  const { spawn } = scripted({
+    "codex --version": { stdout: "codex-cli 0.162.1\n" },
+  });
+  const setup = new CodexSetup(
+    spawn,
+    undefined,
+    undefined,
+    undefined,
+    async (output) => {
+      output("no permission\n");
+      return 1;
+    },
+  );
+  await expect(setup.signOut()).rejects.toThrow("no permission");
+  expect(setup.snapshot()).toMatchObject({
+    running: undefined,
+    status: { state: "ready", version: "0.162.1" },
+  });
+});
+
 it("explains that it needs the desktop app", async () => {
   const setup = new CodexSetup(undefined);
   await setup.check();

@@ -432,6 +432,44 @@ export class CodexLauncher {
     }
   }
 
+  /** Signs Codex out of the shared home, then Buzz's, so it also signs out
+   * the Codex CLI, with its output to `onOutput`; resolves the first failing
+   * exit code, or 0. On macOS and Linux Codex removes Buzz's link to the
+   * shared sign-in, never the file it names, so the shared one goes first.
+   * With the keyring, each home has its own entry for its `codex logout` to
+   * remove. Buzz's home signs out even when the shared one fails. Under the
+   * home lock, so no launch or sign-in sync hands a sign-in back meanwhile. */
+  async logout(onOutput: (text: string) => void): Promise<number | null> {
+    try {
+      const { home, shared } = await this.prepare();
+      const version = await this.host.managed.current("codex");
+      if (!version) {
+        onOutput("Codex is not installed\n");
+        return 127;
+      }
+      const unlock = await this.lock();
+      try {
+        let failed: number | null = 0;
+        for (const at of [shared, home]) {
+          const process = await this.codex(
+            home,
+            ["logout"],
+            { version, onStdout: onOutput, onStderr: onOutput },
+            { CODEX_HOME: at },
+          );
+          const code = await process.exited;
+          if (code !== 0 && failed === 0) failed = code;
+        }
+        return failed;
+      } finally {
+        await unlock();
+      }
+    } catch (error) {
+      onOutput(`${error instanceof Error ? error.message : String(error)}\n`);
+      return 1;
+    }
+  }
+
   /** Makes Buzz's review home again: the security plugin keeps it read-only
    * to every contained worker, so nothing one writes can reach a review. It
    * holds only the sign-in, the workspace a Buzz sign-in recorded, and the
