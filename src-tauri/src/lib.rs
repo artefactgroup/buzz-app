@@ -1114,6 +1114,8 @@ pub fn run() {
             |signed_out| {
                 host_mcp::pairing::revoke_recorded(&signed_out.app_data, &signed_out.pairing)?;
                 federated_identity::store::remove_all(signed_out.federated.clone())?;
+                claude_key::erase()?;
+                jev::erase()?;
                 identity::remove_saved_key()
             },
         )
