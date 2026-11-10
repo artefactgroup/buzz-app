@@ -634,6 +634,9 @@ const replacing = auth.modify("p", async () => ({ ...signIn, access: "new" }), {
 cancelling.abort();
 await holding();
 out.cancelled = { result: await replacing, stored: await auth.read("p") };
+// Removing one provider's entry leaves the others.
+await auth.delete("c");
+out.afterDelete = Object.keys(await auth.all());
 // A failure after native acceptance precedes the history-watermark commit.
 pi = start();
 await pi.rpc("open", { agent, tools });
@@ -1161,6 +1164,7 @@ describe.skipIf(!DEPS)("the Pi host on Pi durable", () => {
     );
     expect(out.environment).toBe(out.command);
     expect(out.whileWritten).toEqual(signIn);
+    expect(out.afterDelete).toEqual(["p", "e"]);
   }, 90_000);
 
   it("loads the Pi packages in Pi's settings, leaving out each that fails", async () => {

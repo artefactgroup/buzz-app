@@ -69,6 +69,7 @@ function fakePi(
       key: true,
       signsIn: true,
       configured: "auth.json",
+      saved: true,
     },
     { id: "openai", name: "OpenAI", key: true, signsIn: false },
     { id: "copilot", name: "GitHub Copilot", key: false, signsIn: true },
@@ -90,7 +91,19 @@ function fakePi(
           (item) => item.id === params.provider,
         );
         const found = providers[index];
-        if (found) providers[index] = { ...found, configured: "auth.json" };
+        if (found)
+          providers[index] = { ...found, configured: "auth.json", saved: true };
+        return {};
+      }
+      if (method === "logout") {
+        const index = providers.findIndex(
+          (item) => item.id === params.provider,
+        );
+        const found = providers[index];
+        if (found) {
+          const { configured: _, saved: __, ...rest } = found;
+          providers[index] = rest;
+        }
         return {};
       }
       if (method === "test")
@@ -756,6 +769,60 @@ it("saves a key on Enter without saving the agent's settings", async () => {
     key: "sk-test",
   });
   expect(save).not.toHaveBeenCalled();
+});
+
+it("removes only a saved key, and asks for a key again", async () => {
+  const pi = fakePi();
+  const { SettingsTab } = createTabs({
+    setup: new PiSetup(pi),
+    runtime: fakeRuntime(),
+  });
+  render(<SettingsTab agent={AGENT} save={vi.fn()} />);
+  await waitFor(() =>
+    expect(screen.getByRole("combobox", { name: "Provider" })).toBeEnabled(),
+  );
+  const user = userEvent.setup();
+  // A key from the environment or a sign-in from `pi` is not Buzz's to remove.
+  await choose("Provider", "OpenAI");
+  await user.type(await screen.findByLabelText("API key"), "sk-test{Enter}");
+  expect(await screen.findByText("OpenAI is set up in Pi.")).toBeVisible();
+  expect(screen.getByRole("button", { name: "Remove key" })).toBeVisible();
+  const openai = pi.providers.findIndex((item) => item.id === "openai");
+  const { saved: _, ...fromEnvironment } = pi.providers[openai] as Provider;
+  pi.providers[openai] = { ...fromEnvironment, configured: "OPENAI_API_KEY" };
+  fireEvent.focus(window);
+  await waitFor(() =>
+    expect(screen.queryByRole("button", { name: "Remove key" })).toBeNull(),
+  );
+  expect(screen.getByRole("button", { name: "Change" })).toBeVisible();
+
+  // Anthropic's saved key goes; OpenAI's is not asked about.
+  await choose("Provider", "Anthropic");
+  await user.click(await screen.findByRole("button", { name: "Remove key" }));
+  expect(await screen.findByLabelText("API key")).toBeVisible();
+  expect(screen.getByRole("button", { name: "Save to Pi" })).toBeVisible();
+  expect(screen.queryByText("Anthropic is set up in Pi.")).toBeNull();
+  expect(pi.calls).toHaveBeenCalledWith("logout", { provider: "anthropic" });
+  expect(
+    pi.calls.mock.calls.filter(([method]) => method === "logout"),
+  ).toHaveLength(1);
+});
+
+it("keeps a key and says why when removing it fails", async () => {
+  const pi = fakePi({ logout: "auth.json is locked by another process" });
+  const { SettingsTab } = createTabs({
+    setup: new PiSetup(pi),
+    runtime: fakeRuntime(),
+  });
+  render(<SettingsTab agent={AGENT} save={vi.fn()} />);
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole("button", { name: "Remove key" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent(
+    "auth.json is locked by another process",
+  );
+  expect(screen.getByText("Anthropic is set up in Pi.")).toBeVisible();
+  expect(screen.getByRole("button", { name: "Remove key" })).toBeEnabled();
+  expect(screen.queryByLabelText("API key")).toBeNull();
 });
 
 it("settles a transcript request without opening it once Pi's late listing arrives", async () => {
