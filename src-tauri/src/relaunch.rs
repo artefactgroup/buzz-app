@@ -1,10 +1,12 @@
-//! Restarts Buzz after an update, sign-out, or WebKit recovery.
+//! Restarts Buzz after an update, sign-out, or WebKit recovery, and opens
+//! the copy that was just moved into `/Applications`.
 //!
 //! Tauri's restart opens the next instance while this one is still exiting. The
 //! macOS Dock then shows that instance in a tile of its own beside the pinned
 //! one, which stays in its recent apps once it quits: another Buzz icon for
 //! every restart. On macOS the next instance therefore opens only after this
-//! process has exited.
+//! process has exited. A move to `/Applications` waits the same way, then
+//! detaches the disk image the moved copy ran from.
 
 /// Exits through the usual teardown, then opens Buzz again.
 pub(crate) fn request<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
@@ -17,7 +19,7 @@ pub(crate) fn request<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
 }
 
 #[cfg(target_os = "macos")]
-pub(crate) use macos::{is_recovery_launch, on_exit, request_recovery};
+pub(crate) use macos::{is_recovery_launch, on_exit, open_after_exit, request_recovery};
 
 #[cfg(target_os = "macos")]
 mod macos {
@@ -64,6 +66,9 @@ mod macos {
         true
     }
 
+    const OPEN: &str = "/usr/bin/open";
+    const HDIUTIL: &str = "/usr/bin/hdiutil";
+
     /// The app bundle this process was started from, as Tauri's restart uses it.
     pub(super) fn bundle() -> Option<PathBuf> {
         if !crate::dock::bundled() {
@@ -89,11 +94,13 @@ mod macos {
             .ok_or_else(|| "Buzz is not running from an app bundle".to_string())
             .and_then(|bundle| {
                 relauncher(
-                    Path::new("/usr/bin/open"),
+                    Path::new(OPEN),
+                    Path::new(HDIUTIL),
                     std::process::id(),
                     &bundle,
                     launch,
                     env.args_os.iter().skip(1).map(|arg| arg.as_os_str()),
+                    None,
                 )
                 .spawn()
                 .map_err(|error| error.to_string())
@@ -106,20 +113,56 @@ mod macos {
         }
     }
 
-    /// Waits for `pid` to exit, then opens the bundle in a separate process group.
+    /// Once this process has exited, opens `bundle` as a new instance, then
+    /// detaches the disk image mounted at `detach_mount`, if one is given.
+    pub(crate) fn open_after_exit(
+        bundle: &Path,
+        detach_mount: Option<&Path>,
+    ) -> std::io::Result<()> {
+        relauncher(
+            Path::new(OPEN),
+            Path::new(HDIUTIL),
+            std::process::id(),
+            bundle,
+            Launch::Normal,
+            std::iter::empty(),
+            detach_mount,
+        )
+        .spawn()?;
+        Ok(())
+    }
+
+    /// Waits for `pid` to exit, then runs `open -n <bundle> --args <args>`,
+    /// detached from this process's stdio and process group. With a
+    /// `detach_mount` it runs `hdiutil detach <detach_mount>` a second after
+    /// `open` returns, whatever `open` returned.
+    ///
+    /// Every path is a positional argument of the script, never part of its
+    /// text, so no name can be read as shell syntax.
     fn relauncher<'a>(
         open: &Path,
+        hdiutil: &Path,
         pid: u32,
         bundle: &Path,
         launch: Launch,
         args: impl IntoIterator<Item = &'a OsStr>,
+        detach_mount: Option<&Path>,
     ) -> Command {
         let mut command = Command::new("/bin/sh");
         command
             .arg("-c")
-            .arg(r#"pid=$1; shift; while /bin/kill -0 "$pid" 2>/dev/null; do /bin/sleep 0.1; done; exec "$@""#)
+            .arg(
+                r#"pid=$1; hdiutil=$2; mount=$3; shift 3
+while /bin/kill -0 "$pid" 2>/dev/null; do /bin/sleep 0.1; done
+[ -n "$mount" ] || exec "$@"
+"$@"
+/bin/sleep 1
+exec "$hdiutil" detach "$mount""#,
+            )
             .arg("sh")
             .arg(pid.to_string())
+            .arg(hdiutil)
+            .arg(detach_mount.unwrap_or(Path::new("")))
             .arg(open)
             .arg("-n");
         if matches!(launch, Launch::Recovery) {
@@ -142,26 +185,36 @@ mod macos {
     mod tests {
         use super::{relauncher, Launch};
         use std::ffi::OsString;
+        use std::path::Path;
         use std::process::{Command, Stdio};
         use std::time::{Duration, Instant};
 
-        #[test]
-        fn opens_the_bundle_only_after_the_process_has_exited() {
+        /// Runs the relauncher against a process that exits only once the
+        /// relauncher is waiting for it. Returns what the stand-ins for `open`
+        /// and `hdiutil` recorded, in the order they ran: whether the old
+        /// process was still running, the stand-in's name, and each argument
+        /// it was given, one per line.
+        fn relaunch(bundle: &str, launch: Launch, detach_mount: Option<&str>) -> String {
             let dir = tempfile::tempdir().unwrap();
             let record = dir.path().join("record");
-            // Stands in for `open`: records whether the old process was still
-            // running when it ran, and each argument it was given on its own line.
-            let open = dir.path().join("open");
-            std::fs::write(
-                &open,
-                format!(
-                    "#!/bin/sh\nif /bin/kill -0 \"$OLD\" 2>/dev/null; then s=running; else s=exited; fi\nprintf '%s\\n' \"$s\" \"$@\" > '{}'\n",
-                    record.display()
-                ),
-            )
-            .unwrap();
-            std::fs::set_permissions(&open, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+            let tool = |name: &str| {
+                let path = dir.path().join(name);
+                std::fs::write(
+                    &path,
+                    format!(
+                        "#!/bin/sh\nif /bin/kill -0 \"$OLD\" 2>/dev/null; then s=running; else s=exited; fi\nprintf '%s\\n' \"$s\" \"${{0##*/}}\" \"$@\" >> '{}'\n",
+                        record.display()
+                    ),
+                )
                 .unwrap();
+                std::fs::set_permissions(
+                    &path,
+                    std::os::unix::fs::PermissionsExt::from_mode(0o755),
+                )
+                .unwrap();
+                path
+            };
+            let (open, hdiutil) = (tool("open"), tool("hdiutil"));
             let mut old = Command::new("/bin/sleep")
                 .arg("30")
                 .stdout(Stdio::null())
@@ -169,20 +222,16 @@ mod macos {
                 .unwrap();
             let args = [OsString::from("--flag"), OsString::from("two words")];
 
-            let make_command = |launch| {
-                let mut command = relauncher(
-                    &open,
-                    old.id(),
-                    "/Applications/Buzz.app".as_ref(),
-                    launch,
-                    args.iter().map(OsString::as_os_str),
-                );
-                command.env("OLD", old.id().to_string());
-                command
-            };
-            let mut normal = make_command(Launch::Normal);
-            let mut recovery = make_command(Launch::Recovery);
-            let mut waiter = normal.spawn().unwrap();
+            let mut command = relauncher(
+                &open,
+                &hdiutil,
+                old.id(),
+                bundle.as_ref(),
+                launch,
+                args.iter().map(OsString::as_os_str),
+                detach_mount.map(Path::new),
+            );
+            let mut waiter = command.env("OLD", old.id().to_string()).spawn().unwrap();
             // Exit the old process only once the relauncher is polling it (its
             // `sleep` child is running) or has already finished without waiting.
             let deadline = Instant::now() + Duration::from_secs(10);
@@ -206,14 +255,33 @@ mod macos {
                 assert!(Instant::now() < deadline, "relauncher never ran");
                 std::thread::sleep(Duration::from_millis(20));
             }
+            std::fs::read_to_string(&record).unwrap()
+        }
+
+        #[test]
+        fn opens_the_bundle_only_after_the_process_has_exited() {
             assert_eq!(
-                std::fs::read_to_string(&record).unwrap(),
-                "exited\n-n\n/Applications/Buzz.app\n--args\n--flag\ntwo words\n"
+                relaunch("/Applications/Buzz.app", Launch::Normal, None),
+                "exited\nopen\n-n\n/Applications/Buzz.app\n--args\n--flag\ntwo words\n"
             );
-            assert!(recovery.status().unwrap().success());
+        }
+
+        #[test]
+        fn recovery_opens_the_bundle_hidden_with_its_recovery_marker() {
             assert_eq!(
-                std::fs::read_to_string(&record).unwrap(),
-                "exited\n-n\n-g\n-j\n/Applications/Buzz.app\n--args\n--flag\ntwo words\n--buzz-webkit-recovery=hidden\n"
+                relaunch("/Applications/Buzz.app", Launch::Recovery, None),
+                "exited\nopen\n-n\n-g\n-j\n/Applications/Buzz.app\n--args\n--flag\ntwo words\n--buzz-webkit-recovery=hidden\n"
+            );
+        }
+
+        #[test]
+        fn detaches_the_disk_image_only_after_opening_the_bundle() {
+            // A quote in the bundle name and a space in the mount point, as a
+            // second mounted image gets: each still arrives as one argument.
+            assert_eq!(
+                relaunch("/Applications/Buzz's.app", Launch::Normal, Some("/Volumes/Buzz 1")),
+                "exited\nopen\n-n\n/Applications/Buzz's.app\n--args\n--flag\ntwo words\n\
+                 exited\nhdiutil\ndetach\n/Volumes/Buzz 1\n"
             );
         }
     }
