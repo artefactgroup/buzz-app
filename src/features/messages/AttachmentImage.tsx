@@ -3,6 +3,13 @@ import { prepareReviewEntrance } from "./use-review-entrance";
 import { useMediaCorners } from "./use-media-corners";
 import { MediaViewer } from "./MediaAttachment";
 import { MediaContextMenu } from "./MediaContextMenu";
+import { focusRetry, ImageLoadError } from "./ImageLoadError";
+import {
+  imageFailed,
+  imageLoaded,
+  retryImage,
+  useImageLoad,
+} from "./image-load";
 import {
   useCallback,
   useEffect,
@@ -38,8 +45,11 @@ export function AttachmentImage({
   onOpenLink,
   keepMounted,
   label = "Open image attachment",
+  name,
 }: {
   label?: string;
+  /** Names the image in its recovery when neighbors share a label, e.g. "image 2 of 4". */
+  name?: string | undefined;
   attachment: Attachment;
   session?: RelaySession | undefined;
   source: string | undefined;
@@ -94,6 +104,44 @@ export function AttachmentImage({
     decoded.source === source && decoded.session === session
       ? decoded.dimensions
       : undefined;
+  const load = useImageLoad(source);
+  // Pixels this view already shows outlast another view's failed request. The
+  // "+N" tile stays the gallery link.
+  const failed = !!load && !overlayCount && !decodedDimensions;
+  // Focus follows the frame's control across a failure and its recovery: the
+  // link while the image opens, Retry while it failed. React detaches a ref
+  // before this commit edits or removes its element, so each records focus
+  // while it still holds it; the frame's ref re-attaches when `failed` flips.
+  const handoff = useRef(false);
+  const keepFocus = useCallback(
+    (element: HTMLElement) => () => {
+      if (element.contains(document.activeElement)) handoff.current = true;
+    },
+    [],
+  );
+  const frame = useCallback(
+    (element: HTMLAnchorElement) => {
+      const release = corners(element);
+      const forget = keepFocus(element);
+      // React leaves the click trap it set for `onClick` (Safari's
+      // trapClickOnNonInteractiveElement) after the prop goes, and Chromium
+      // exposes an anchor with a click listener as a link even without href.
+      if (failed) element.onclick = null;
+      if (handoff.current) {
+        handoff.current = false;
+        const focused = document.activeElement;
+        if (focused === document.body || focused === element) {
+          if (failed) focusRetry(element);
+          else element.focus({ preventScroll: true });
+        }
+      }
+      return () => {
+        forget();
+        release?.();
+      };
+    },
+    [corners, keepFocus, failed],
+  );
   const knownDimensions = decodedDimensions ?? imageDimensions(session, source);
   const dimensions = knownDimensions ?? attachment.dimensions;
   const width = dimensions
@@ -157,36 +205,47 @@ export function AttachmentImage({
         name={attachment.name}
         onView={viewImage}
       >
+        {/* A failure keeps this frame, its preview and its request in place.
+            Without href or a click listener it is no link, so its Retry is not
+            nested in one. */}
         <a
-          ref={corners}
+          ref={frame}
           className={styles.attachmentImage}
           style={style}
-          href={source ?? attachment.url}
+          role={failed ? "none" : undefined}
+          href={failed ? undefined : (source ?? attachment.url)}
           target="_blank"
           rel="noreferrer"
-          aria-label={label}
+          aria-label={failed ? undefined : label}
           data-media-preview=""
           data-image-ready={decodedDimensions ? true : undefined}
-          onClick={(event) => {
-            // Every activation stays in-app, modifiers included: the desktop
-            // opener treats an unprevented Ctrl/Shift or `_blank` click as browser
-            // intent, and no browser tab holds the app's credentials.
-            event.preventDefault();
-            prepareReviewEntrance(event);
-            viewImage();
-          }}
+          data-image-failed={failed ? "" : undefined}
+          onClick={
+            failed
+              ? undefined
+              : (event) => {
+                  // Every activation stays in-app, modifiers included: the desktop
+                  // opener treats an unprevented Ctrl/Shift or `_blank` click as browser
+                  // intent, and no browser tab holds the app's credentials.
+                  event.preventDefault();
+                  prepareReviewEntrance(event);
+                  viewImage();
+                }
+          }
         >
           {/* Retargeting retires both the DOM pixels and all pending callbacks before
-            the new source can paint. Session switches also remount the workspace. */}
+              the new source can paint. Session switches also remount the workspace. */}
           <span className={styles.attachmentImagePixels}>
             {source && (
               <ImagePixels
                 key={JSON.stringify([pixels, attachment.blurhash])}
                 session={session}
                 source={pixels ?? source}
+                originalSource={source}
                 onFailed={pixels === source ? undefined : previewFailed}
                 thumbnail={thumbnail}
                 blurhash={attachment.blurhash}
+                paused={failed && load === "failed"}
                 onDecoded={onDecoded}
               />
             )}
@@ -203,6 +262,14 @@ export function AttachmentImage({
           >
             <path />
           </svg>
+          {failed && source && (
+            <ImageLoadError
+              ref={keepFocus}
+              name={name}
+              retrying={load === "retrying"}
+              onRetry={() => retryImage(source)}
+            />
+          )}
         </a>
       </MediaContextMenu>
       {active &&
@@ -234,15 +301,20 @@ export function AttachmentImage({
 function ImagePixels({
   session,
   source,
+  originalSource,
   thumbnail,
   blurhash,
+  paused,
   onDecoded,
   onFailed,
 }: {
   session: RelaySession | undefined;
   source: string;
+  originalSource: string;
   thumbnail: string | undefined;
   blurhash: string | undefined;
+  /** Keeps the preview without requesting a failed original until Retry. */
+  paused: boolean;
   onDecoded: (dimensions: NonNullable<Attachment["dimensions"]>) => void;
   onFailed?: (() => void) | undefined;
 }) {
@@ -296,9 +368,11 @@ function ImagePixels({
             height: original.naturalHeight,
           });
       } catch {
-        // Keep the blur preview on original failure, including decode
-        // rejection; a timeline copy falls back to the original.
-        if (active) onFailed?.();
+        // A failed timeline copy tries the original before sharing failure.
+        if (active) {
+          if (onFailed) onFailed();
+          else imageFailed(originalSource);
+        }
       } finally {
         decoding = false;
       }
@@ -338,7 +412,7 @@ function ImagePixels({
         retainDecodedImage(session, source, original, capture);
       }
     };
-  }, [retained, session, source, hash, onDecoded, onFailed]);
+  }, [retained, session, source, originalSource, hash, onDecoded, onFailed]);
   if (retained) return <span ref={host} />;
   return (
     <>
@@ -353,11 +427,15 @@ function ImagePixels({
       )}
       <img
         ref={image}
-        src={source}
+        src={paused ? undefined : source}
         alt=""
         loading="lazy"
         style={{ visibility: ready ? "visible" : "hidden" }}
-        onError={onFailed}
+        onLoad={() => imageLoaded(originalSource)}
+        onError={() => {
+          if (onFailed) onFailed();
+          else imageFailed(originalSource);
+        }}
       />
       {/* After the original, so preview queries still find the original first.
           A blurhash already covers the wait, so the thumbnail would only add

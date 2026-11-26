@@ -202,11 +202,14 @@ const owner = createRelaySession(
         ? "/tests/fixtures/attachment-media/portrait.png"
         : url === secondPhoto.url
           ? "/bestie.png"
-          : url === photo.url || url === thirdPhoto.url
-            ? gifPreview
-              ? "/tests/fixtures/attachment-media/animated.gif"
-              : "/tests/fixtures/attachment-media/portrait.png"
-            : "/tests/fixtures/message-gallery/assets/sample.mp4",
+          : url === photo.url &&
+              new URLSearchParams(location.search).has("image-failure")
+            ? "/tests/fixtures/attachment-media/portrait.png?image-failure"
+            : url === photo.url || url === thirdPhoto.url
+              ? gifPreview
+                ? "/tests/fixtures/attachment-media/animated.gif"
+                : "/tests/fixtures/attachment-media/portrait.png"
+              : "/tests/fixtures/message-gallery/assets/sample.mp4",
     writer: {
       sign: async (template) => signed(viewer, template),
       publish: async (event) => {

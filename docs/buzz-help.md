@@ -378,6 +378,10 @@ if that desktop app is up and running.
   has its own download button, which saves another copy each time.
   A message with several images has **Download all images** in its **More
   message actions (⋯)** menu, which saves each one to Downloads.
+- **Images.** An image in a message or the viewer that can’t load shows
+  "Couldn't load image" and **Retry**; small images show a round Retry button.
+  In a group, screen readers hear which image each Retry is for, such as
+  "Retry image 2 of 4".
 - **Chats** are **Ongoing** or **Temporary**, which archive after a while
   without messages. The model picker beside Send changes the model for that
   chat. Sharing a chat with a channel shares its whole history.
