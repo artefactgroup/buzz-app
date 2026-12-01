@@ -53,7 +53,11 @@ test("Tauri and the release signer use microphone entitlements and verify the si
   );
   const signing = jobs.build.steps.find((step) => step.id === "codesign");
   const path = `src-tauri/${config.bundle.macOS.entitlements}`;
-  assert.equal(signing.with["entitlements-plist-path"], path);
+  // The plain file is what the signer gets unless a provisioning profile is supplied.
+  assert.equal(
+    signing.with["entitlements-plist-path"],
+    `\${{ steps.profile.outputs.entitlements }}`,
+  );
   assert.match(
     readFileSync(join(root, path), "utf8"),
     /<key>com\.apple\.security\.device\.audio-input<\/key>\s*<true\s*\/>/,
@@ -84,6 +88,70 @@ function temp(t) {
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   return dir;
 }
+
+test("Secure Enclave entitlements and the provisioning profile apply only when the profile secret is set", (t) => {
+  const step = jobs.build.steps.find((step) => step.id === "profile");
+  assert.equal(
+    step.env.PROFILE_BASE64,
+    `\${{ secrets.MACOS_PROVISIONING_PROFILE }}`,
+  );
+  // The unset case keeps the plain entitlements and adds nothing to the build.
+  assert.match(step.run, /entitlements=src-tauri\/entitlements\.plist\n/);
+  assert.match(step.run, /if \[\[ -n "\$PROFILE_BASE64" \]\]; then/);
+  assert.match(step.run, /BUZZ_PROVISIONING_PROFILE=/);
+  const plain = readFileSync(
+    join(root, "src-tauri/entitlements.plist"),
+    "utf8",
+  );
+  const restricted = readFileSync(
+    join(root, "src-tauri/entitlements.secure-enclave.plist"),
+    "utf8",
+  );
+  const keys = (plist) =>
+    [...plist.matchAll(/<key>([^<]+)<\/key>/g)].map((m) => m[1]);
+  assert.deepEqual(keys(plain), [
+    "com.apple.security.device.audio-input",
+    "com.apple.security.cs.disable-library-validation",
+  ]);
+  assert.deepEqual(keys(restricted), [
+    ...keys(plain),
+    "com.apple.application-identifier",
+    "com.apple.developer.team-identifier",
+    "keychain-access-groups",
+  ]);
+  const config = JSON.parse(
+    readFileSync(join(root, "src-tauri/tauri.conf.json"), "utf8"),
+  );
+  assert.ok(
+    restricted.includes(`<string>EYF346PHUG.${config.identifier}</string>`),
+  );
+  assert.equal(config.bundle.macOS.entitlements, "entitlements.plist");
+  // The profile reaches the app only through the generated candidate config.
+  assert.equal(config.bundle.macOS.files, undefined);
+  const generate = (profile) => {
+    const dir = temp(t);
+    const env = {
+      ...process.env,
+      RUNNER_TEMP: dir,
+      GITHUB_ENV: join(dir, "env"),
+      GITHUB_OUTPUT: join(dir, "outputs"),
+      PREVIEW_VERSION: version,
+      RELEASE_VERSION: "",
+      BUZZ_PROVISIONING_PROFILE: profile,
+    };
+    const result = spawnSync(
+      process.execPath,
+      ["scripts/candidate-version.mjs"],
+      { cwd: root, env, encoding: "utf8" },
+    );
+    assert.equal(result.status, 0, result.stderr);
+    return JSON.parse(readFileSync(join(dir, "candidate.json"), "utf8"));
+  };
+  assert.equal(generate("").bundle.macOS, undefined);
+  assert.deepEqual(generate("/tmp/embedded.provisionprofile").bundle.macOS, {
+    files: { "embedded.provisionprofile": "/tmp/embedded.provisionprofile" },
+  });
+});
 
 test("every platform takes its version from one generator: preview from the run's one derivation, release from the tag", (t) => {
   // macOS, Windows and Linux all run the same script, so they cannot disagree.

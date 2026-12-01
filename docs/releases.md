@@ -179,6 +179,12 @@ A repository admin does these before the first release:
   Tauri key up outside Actions. Losing or rotating it strands every installed
   app, so rotate only with a plan to reinstall by hand. The macOS signing
   role's OIDC trust must accept `refs/tags/v*` as well as `main`.
+- **Optional `MACOS_PROVISIONING_PROFILE` secret:** the base64 of a Developer ID
+  provisioning profile for `EYF346PHUG.xyz.block.buzz.desktop`. When set, the
+  macOS build embeds it and signs with `entitlements.secure-enclave.plist`, which
+  Secure Enclave device keys need. When unset, the build is unchanged. Do not set
+  it until the signing service is confirmed to keep the profile and the
+  entitlements.
 - **Stable tag ruleset:** include `refs/tags/v*`, **exclude
   `refs/tags/v*-preview.*`**, restrict create, update and delete, block force
   pushes, and allow only the admin role to bypass. Without the exclusion every

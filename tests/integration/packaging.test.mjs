@@ -492,10 +492,10 @@ test("Huddle release provisioning passes microphone entitlements to the actual s
   );
   assert.equal(
     signer.with["entitlements-plist-path"],
-    "src-tauri/entitlements.plist",
+    `\${{ steps.profile.outputs.entitlements }}`,
   );
   assert.match(
-    read(signer.with["entitlements-plist-path"]),
+    read("src-tauri/entitlements.plist"),
     /<key>com.apple.security.device.audio-input<\/key>\s*<true\/>/,
   );
   const verification = workflow.jobs.build.steps.find(

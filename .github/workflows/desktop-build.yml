@@ -120,6 +120,33 @@ jobs:
           profile: release
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
+      # Secure Enclave device keys (DPoP) need restricted entitlements, and macOS
+      # launches an app that has them only if an embedded provisioning profile
+      # authorizes them. Without the secret, nothing here changes the build.
+      - name: Prepare the provisioning profile
+        id: profile
+        env:
+          PROFILE_BASE64: ${{ secrets.MACOS_PROVISIONING_PROFILE }}
+          APP_ID: EYF346PHUG.xyz.block.buzz.desktop
+        run: |
+          set -euo pipefail
+          entitlements=src-tauri/entitlements.plist
+          enabled=false
+          if [[ -n "$PROFILE_BASE64" ]]; then
+            profile="$RUNNER_TEMP/embedded.provisionprofile"
+            printf '%s' "$PROFILE_BASE64" | base64 --decode > "$profile"
+            security cms -D -i "$profile" > "$RUNNER_TEMP/profile.plist"
+            value() { /usr/libexec/PlistBuddy -c "Print :$1" "$RUNNER_TEMP/profile.plist"; }
+            test "$(value Entitlements:com.apple.application-identifier)" = "$APP_ID" || { echo "::error::The profile is not for $APP_ID"; exit 1; }
+            value Entitlements:keychain-access-groups | grep -qxF "    $APP_ID" || { echo "::error::The profile does not allow the $APP_ID keychain group"; exit 1; }
+            test "$(plutil -extract ExpirationDate raw -o - "$RUNNER_TEMP/profile.plist")" \> "$(date -u +%Y-%m-%dT%H:%M:%SZ)" || { echo '::error::The profile has expired'; exit 1; }
+            entitlements=src-tauri/entitlements.secure-enclave.plist
+            enabled=true
+            echo "BUZZ_PROVISIONING_PROFILE=$profile" >> "$GITHUB_ENV"
+          fi
+          echo "entitlements=$entitlements" >> "$GITHUB_OUTPUT"
+          echo "enabled=$enabled" >> "$GITHUB_OUTPUT"
+
       - name: Set release version
         id: version
         run: node scripts/candidate-version.mjs
@@ -148,13 +175,14 @@ jobs:
           osx-codesign-role: ${{ secrets.OSX_CODESIGN_ROLE }}
           codesign-s3-bucket: ${{ secrets.CODESIGN_S3_BUCKET }}
           unsigned-artifact-path: ${{ steps.unsigned.outputs.path }}
-          entitlements-plist-path: src-tauri/entitlements.plist
+          entitlements-plist-path: ${{ steps.profile.outputs.entitlements }}
           artifact-name: buzz-app-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.lipo }}
 
       - name: Verify release DMG
         env:
           SIGNED_DMG: ${{ steps.codesign.outputs.signed-dmg-path }}
           LIPO_ARCH: ${{ matrix.lipo }}
+          PROFILE_ENABLED: ${{ steps.profile.outputs.enabled }}
         run: |
           app_dir=$(mktemp -d "$RUNNER_TEMP/verify-release.XXXXXX")
           hdiutil attach "$SIGNED_DMG" -readonly -nobrowse -mountpoint "$app_dir" >/dev/null
@@ -173,6 +201,12 @@ jobs:
           codesign --display --entitlements :- "$app" > "$RUNNER_TEMP/signed-entitlements.plist"
           test "$(/usr/libexec/PlistBuddy -c 'Print :com.apple.security.device.audio-input' "$RUNNER_TEMP/signed-entitlements.plist")" = true || { echo '::error::Signed app is missing microphone entitlement'; exit 1; }
           test "$(/usr/libexec/PlistBuddy -c 'Print :com.apple.security.cs.disable-library-validation' "$RUNNER_TEMP/signed-entitlements.plist")" = true || { echo '::error::Signed app is missing library-validation exemption needed for MeshLLM runtimes'; exit 1; }
+          if [[ "$PROFILE_ENABLED" = true ]]; then
+            test -f "$app/Contents/embedded.provisionprofile" || { echo '::error::Signed app is missing its provisioning profile'; exit 1; }
+            test "$(/usr/libexec/PlistBuddy -c 'Print :com.apple.application-identifier' "$RUNNER_TEMP/signed-entitlements.plist")" = EYF346PHUG.xyz.block.buzz.desktop || { echo '::error::Signed app is missing its application identifier'; exit 1; }
+            test "$(/usr/libexec/PlistBuddy -c 'Print :com.apple.developer.team-identifier' "$RUNNER_TEMP/signed-entitlements.plist")" = EYF346PHUG || { echo '::error::Signed app is missing its team identifier'; exit 1; }
+            test "$(/usr/libexec/PlistBuddy -c 'Print :keychain-access-groups:0' "$RUNNER_TEMP/signed-entitlements.plist")" = EYF346PHUG.xyz.block.buzz.desktop || { echo '::error::Signed app is missing its keychain access group'; exit 1; }
+          fi
           goose="$app/Contents/Resources/bin/goose-acp"
           test -x "$goose" || { echo '::error::Signed app is missing goose-acp'; exit 1; }
           test "$(lipo -archs "$goose")" = "$LIPO_ARCH" || { echo "::error::goose-acp is not $LIPO_ARCH"; exit 1; }

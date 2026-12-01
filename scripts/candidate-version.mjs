@@ -8,6 +8,7 @@ const {
   BUZZ_UPDATER_ENDPOINT: endpoint,
   RELEASE_VERSION: release,
   PREVIEW_VERSION: preview,
+  BUZZ_PROVISIONING_PROFILE: profile,
 } = process.env;
 let version;
 if (release) {
@@ -29,7 +30,13 @@ writeFileSync(
   join(temp, "candidate.json"),
   JSON.stringify({
     version,
-    bundle: { createUpdaterArtifacts: false },
+    bundle: {
+      createUpdaterArtifacts: false,
+      // Only the macOS release job sets this, and only when a profile is supplied.
+      ...(profile
+        ? { macOS: { files: { "embedded.provisionprofile": profile } } }
+        : {}),
+    },
     // Matches build.rs: the updater is registered only when both are set.
     ...(pubkey && endpoint
       ? { plugins: { updater: { pubkey, endpoints: [endpoint] } } }

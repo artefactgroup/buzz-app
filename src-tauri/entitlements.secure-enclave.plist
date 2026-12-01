@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>com.apple.security.device.audio-input</key>
+  <true/>
+  <!-- MeshLLM installs versioned native runtimes outside the app bundle (same as classic Buzz). -->
+  <key>com.apple.security.cs.disable-library-validation</key>
+  <true/>
+  <!--
+    Secure Enclave device keys (DPoP) live in the data protection keychain. That needs
+    the three restricted entitlements below, and macOS launches an app that has them
+    only if Contents/embedded.provisionprofile authorizes them. The release workflow
+    uses this file only when the MACOS_PROVISIONING_PROFILE secret is set; keep the
+    other keys in step with entitlements.plist. The group is the first (default) one,
+    so keys are created in it without naming it in code.
+  -->
+  <key>com.apple.application-identifier</key>
+  <string>EYF346PHUG.xyz.block.buzz.desktop</string>
+  <key>com.apple.developer.team-identifier</key>
+  <string>EYF346PHUG</string>
+  <key>keychain-access-groups</key>
+  <array>
+    <string>EYF346PHUG.xyz.block.buzz.desktop</string>
+  </array>
+</dict>
+</plist>
