@@ -12331,6 +12331,7 @@ it("keeps a kept edit closed in a waiting composer once a new message elsewhere 
     first.pubkey,
   );
   review.fill("Comment");
+  saveInFocus(review.input());
   expect(readView("scope", key, null)).toMatchObject({ resume: false });
   waiting.retarget(thread);
   expect(waiting.input()).toHaveAccessibleName("Reply to thread");
