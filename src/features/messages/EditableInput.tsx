@@ -429,6 +429,13 @@ export type EditableInputProps = Omit<
   acceptRecipient?(pubkey: string): MentionRecipient | null;
   /** Register resolvers for plain handles held in the paste's own undo step. */
   onPastedMentions?: ((chips: readonly PendingChip[]) => void) | undefined;
+  /** Draws a plugin's chip (`kind: "plugin"`); without it the host draws its label. */
+  renderChip?:
+    | ((
+        token: Extract<ComposerToken, { kind: "plugin" }>,
+        returnCaret: () => boolean,
+      ) => ReactNode)
+    | undefined;
   /** Right-click or Mod+. on a shown annotation. Without it, marks are inert. */
   onAnnotationMenu?: ((request: AnnotationMenuRequest) => void) | undefined;
 };
@@ -503,6 +510,7 @@ export function EditableInput({
   acceptRecipient,
   onPastedMentions,
   onAnnotationMenu,
+  renderChip,
   ...events
 }: EditableInputProps & {
   draft: MentionDraft;
@@ -1775,6 +1783,32 @@ export function EditableInput({
       );
       editor.dispatch(tr.scrollIntoView());
       editor.focus();
+      return true;
+    };
+    const insertChip = (value: ComposerToken) => {
+      if (!editable() || composing.current || editor.composing) return false;
+      const source = projection();
+      const { from, to } = editor.state.selection;
+      const start = source.source(from),
+        end = source.source(to);
+      if (typeof start !== "number" || typeof end !== "number") return false;
+      return insertToken(value, { start, end });
+    };
+    const removeChips = (match: (token: ComposerToken) => boolean) => {
+      if (!editable() || composing.current || editor.composing) return false;
+      const ranges: [number, number][] = [];
+      editor.state.doc.descendants((node, pos) => {
+        if (node.type.name !== "token") return;
+        const token = composerToken(node.attrs.semantic);
+        if (token && match(token)) ranges.push([pos, pos + node.nodeSize]);
+      });
+      if (!ranges.length) return false;
+      const tr = closeHistory(editor.state.tr);
+      for (const [from, to] of ranges.reverse()) {
+        const next = Math.min(to + 1, tr.doc.content.size);
+        tr.delete(from, tr.doc.textBetween(to, next) === " " ? next : to);
+      }
+      editor.dispatch(tr);
       return true;
     };
     /** True, or the reason shown by the host. The link must survive its context. */
@@ -3534,6 +3568,8 @@ export function EditableInput({
       },
       insertResource: { configurable: true, value: insertResource },
       insertToken: { configurable: true, value: insertToken },
+      insertChip: { configurable: true, value: insertChip },
+      removeChips: { configurable: true, value: removeChips },
       toggleFormat: { configurable: true, value: toggleFormat },
       insertLineBreak: {
         configurable: true,
@@ -4017,6 +4053,8 @@ export function EditableInput({
               token={host.semantic}
               returnCaret={() => caretAfter(host.position)}
             />
+          ) : host.semantic?.kind === "plugin" && renderChip ? (
+            renderChip(host.semantic, () => caretAfter(host.position))
           ) : host.semantic ? (
             <span
               data-buzz-ui=""
