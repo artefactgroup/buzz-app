@@ -281,14 +281,16 @@
   flex: 1;
   min-width: 0;
 }
-/* Long bubbles stop 32px before the opposite avatar's visible inner edge.
-   Avatars sit space-1 from their body, including the wider timeline gutter. */
-.message:has(> .messageGutter) > .messageBody {
-  /* The rem-based clearance grows with enlarged text; keep a readable floor. */
-  max-width: max(
+.message,
+.askMessage {
+  /* Leave 32px before the opposite avatar, with a readable floor. */
+  --message-bubble-max-width: max(
     60%,
     calc(100% - 2 * var(--message-side-space) + var(--space-1) - var(--space-8))
   );
+}
+.message:has(> .messageGutter) > .messageBody {
+  max-width: var(--message-bubble-max-width);
 }
 .message[data-full-width] {
   width: 100%;
@@ -1094,6 +1096,105 @@ html[data-keyboard-navigation] .attachmentImage:focus-visible {
 }
 .composer[data-thread] {
   --composer-input-max-height: min(12rem, 25vh);
+}
+.composerContent[data-prompt-accessory] {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: start;
+  gap: var(--space-2);
+}
+.composerContent[data-leading-prompt-accessory] {
+  grid-template-columns: auto minmax(0, 1fr);
+}
+.composerContent[data-leading-prompt-accessory][data-trailing-prompt-accessory] {
+  grid-template-columns: auto minmax(0, 1fr) auto;
+}
+.composerContent[data-prompt-accessory]
+  > :not(.composerInput, .composerPromptAccessory) {
+  grid-column: 1 / -1;
+}
+.composerPromptAccessory {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+.composer[data-query-presentation] {
+  --composer-gap: var(--space-2);
+  width: 100%;
+  padding-block: 0;
+  margin: 0;
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+}
+.composer[data-compact-presentation] {
+  --composer-gap: var(--space-2);
+  width: 100%;
+  margin: 0;
+  padding: var(--space-1);
+  box-shadow: none;
+}
+.composer[data-compact-presentation] .composerContent {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: end;
+  padding: 0;
+}
+.composer[data-compact-presentation]
+  .composerContent
+  > :not(.composerInput, .composerCompactSend) {
+  grid-column: 1 / -1;
+}
+.composer[data-compact-presentation] .composerInput {
+  @apply text-message;
+  --composer-input-min-height: 1lh;
+  padding-block: max(var(--space-1), calc((var(--size-control-sm) - 1lh) / 2));
+  padding-inline: var(--space-2);
+}
+.composerCompactSend {
+  grid-column: 2;
+}
+[data-ask-chat-prompt] {
+  border-radius: var(--radius-panel);
+  background: color-mix(in srgb, var(--surface-panel) 78%, transparent);
+  -webkit-backdrop-filter: blur(var(--blur-md));
+  backdrop-filter: blur(var(--blur-md));
+}
+[data-ask-chat-prompt] .composerContent[data-prompt-accessory] {
+  align-items: center;
+}
+.composer[data-query-presentation] .composerContent {
+  padding-block-start: 0;
+}
+.composer[data-query-presentation] .composerPromptAccessory {
+  /* Keep controls centered on the first text line as the prompt wraps. */
+  min-block-size: max(
+    var(--size-control),
+    calc(var(--text-body-lg) * var(--text-body-lg--line-height))
+  );
+}
+.composer[data-query-presentation] .composerInput {
+  @apply text-body-lg;
+  /* Center the first line against the pickers, even as the prompt grows. */
+  --query-input-padding: max(
+    0px,
+    calc(
+      (
+        var(--size-control) -
+        var(--text-body-lg) *
+        var(--text-body-lg--line-height)
+      ) /
+      2
+    )
+  );
+  padding-block: var(--query-input-padding);
+}
+[data-ask-chat-prompt] .composer[data-query-presentation] .composerContent,
+[data-ask-chat-prompt] .composer[data-query-presentation] .composerInput {
+  padding-inline-start: 0;
+}
+[data-ask-chat-prompt] .composerInput [data-composer-input] {
+  padding-inline-start: var(--space-4);
 }
 .composer .composerInput [data-placeholder]::before {
   color: var(--text-metadata);
@@ -3668,6 +3769,17 @@ html[data-keyboard-navigation] .rawDiff:focus-visible {
 }
 .messageBubble > :is(.text, .plainText) {
   margin: 0;
+}
+.askMessage {
+  --message-side-space: calc(var(--size-control-sm) + var(--space-2));
+}
+.messageBubble[data-ask-message] {
+  max-width: var(--message-bubble-max-width);
+  --message-radius: var(--radius-panel);
+  padding: var(--space-2) var(--space-3);
+}
+.messageBubble[data-ask-message] > :is(.text, .plainText) {
+  @apply text-message;
 }
 /* Links take the bubble's paired link ink; mentions keep their own tint. */
 .messageBubble .text a {

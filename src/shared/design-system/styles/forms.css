@@ -396,6 +396,28 @@
     white-space: nowrap;
   }
   /* The value and caret identify row choices; their boundary stays quiet. */
+  .buzz-artwork-picker-trigger {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-1);
+    min-height: var(--size-control);
+    padding-inline: var(--space-1);
+    border-radius: var(--radius-control);
+    cursor: pointer;
+  }
+  .buzz-artwork-picker-trigger[data-disabled] {
+    cursor: default;
+  }
+  @media (hover: hover) and (pointer: fine) and (
+      prefers-reduced-motion: no-preference
+    ) {
+    .buzz-artwork-picker-trigger > :first-child {
+      transition: scale var(--duration-state) var(--easing-state);
+    }
+    .buzz-artwork-picker-trigger:not([data-disabled]):hover > :first-child {
+      scale: 1.08;
+    }
+  }
   .buzz-select[data-variant="compact"] {
     display: grid;
     min-width: 0;

@@ -1,7 +1,7 @@
 .input {
   position: relative;
   width: 100%;
-  min-height: 1.5rem;
+  min-height: var(--composer-input-min-height, 1.5rem);
   max-height: var(--composer-input-max-height, 12rem);
   overflow-y: auto;
   white-space: pre-wrap;

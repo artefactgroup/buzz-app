@@ -2676,6 +2676,97 @@ it("a routed first send leaves the chat's follow-up draft empty", async () => {
   });
 });
 
+it("a compact draft starts a seven-day chat for its selected agent and files it only after confirmation", async () => {
+  const { session, channelWrites, messages } = setup();
+  let confirm!: () => void;
+  channelWrites.ready = new Promise<void>((resolve) => {
+    confirm = resolve;
+  });
+  const onStarted = vi.fn();
+  const onConfirmed = vi.fn();
+  const scope = "compact-agent-chat";
+  writeDefaultLifetime(scope, 86_400);
+  const recipient = { pubkey: "b".repeat(64), name: "Outside agent" };
+  render(
+    <SoloDraft
+      session={session}
+      scope={scope}
+      extensions={withPill}
+      compact={{
+        draftKey: `ask-agent:${recipient.pubkey}`,
+        recipient,
+        onBusyChange: () => {},
+        onConfirmed,
+      }}
+      onStarted={onStarted}
+    />,
+  );
+  const prompt = screen.getByRole("textbox");
+  await userEvent.type(prompt, "Start here");
+  const link = `buzz://message?channel=general&id=${"c".repeat(64)}`;
+  fireEvent.drop(prompt, {
+    dataTransfer: {
+      types: ["text/uri-list"],
+      getData: (type: string) => (type === "text/uri-list" ? link : ""),
+    },
+  });
+  expect(prompt).toHaveTextContent(link);
+  expect(screen.queryByRole("button", { name: "Send message" })).toBeNull();
+  await userEvent.keyboard("{Enter}");
+  await waitFor(() => expect(onStarted).toHaveBeenCalledOnce());
+  const id = onStarted.mock.calls[0]?.[0];
+  expect(channelWrites.create.mock.calls[0]).toEqual([
+    id,
+    expect.stringContaining("Start here"),
+    604_800,
+    false,
+    [recipient.pubkey],
+  ]);
+  expect(messages.send.mock.calls[0]?.slice(0, 3)).toEqual([
+    id,
+    `Start here\n${link} `,
+    [recipient.pubkey],
+  ]);
+  expect(onConfirmed).not.toHaveBeenCalled();
+  confirm();
+  await waitFor(() => expect(onConfirmed).toHaveBeenCalledWith(id));
+});
+
+it("inserts a link dropped on the Ask avatar into a restored draft", async () => {
+  const { session } = setup();
+  const scope = "ask-avatar-drop";
+  const recipient = { pubkey: "b".repeat(64), name: "Outside agent" };
+  const draftKey = `ask-agent:${recipient.pubkey}`;
+  writeView(scope, `${draftKey}:new-draft`, mentionDraft("Keep this draft"));
+  const url = "buzz://channel/general";
+  const onHandled = vi.fn();
+  const compact = {
+    draftKey,
+    recipient,
+    onBusyChange: vi.fn(),
+    onConfirmed: vi.fn(),
+    droppedLink: { url, onHandled },
+  };
+  const composer = (request = compact.droppedLink) => (
+    <SoloDraft
+      session={session}
+      scope={scope}
+      compact={{ ...compact, droppedLink: request }}
+      onStarted={vi.fn()}
+    />
+  );
+  const view = render(composer());
+  const prompt = screen.getByRole("textbox");
+  await waitFor(() => expect(onHandled).toHaveBeenCalledOnce());
+  expect(prompt).toHaveTextContent(`Keep this draft ${url}`);
+  view.rerender(composer());
+  expect(onHandled).toHaveBeenCalledOnce();
+  const next = vi.fn();
+  view.rerender(composer({ url, onHandled: next }));
+  await waitFor(() => expect(next).toHaveBeenCalledOnce());
+  expect(prompt).toHaveTextContent(`Keep this draft ${url} ${url}`);
+});
+
 const notes = {
   name: "notes.txt",
   url: `https://relay.test/media/${"f".repeat(64)}.txt`,
@@ -2738,6 +2829,39 @@ it("a file dropped anywhere on the new chat page attaches to its composer", asyn
   fireEvent.drop(page, { dataTransfer });
   await waitFor(() => expect(uploadForNewChat).toHaveBeenCalledOnce());
   expect(screen.queryByText("Drop files into this conversation")).toBeNull();
+});
+
+it("Ask accepts pasted images without showing an attachment picker", async () => {
+  const { session } = setup();
+  const image = new File(["image"], "context.png", { type: "image/png" });
+  const uploadForNewChat = vi.fn(async () => ({
+    ...notes,
+    name: image.name,
+    type: image.type,
+  }));
+  Object.assign(session, { attachments: { uploadForNewChat } });
+  const recipient = { pubkey: "b".repeat(64), name: "Outside agent" };
+  render(
+    <SoloDraft
+      session={session}
+      scope="ask-image-context"
+      compact={{
+        draftKey: `ask-agent:${recipient.pubkey}`,
+        recipient,
+        onBusyChange: () => {},
+        onConfirmed: () => {},
+      }}
+      onStarted={vi.fn()}
+    />,
+  );
+  expect(screen.queryByRole("button", { name: "Attach files" })).toBeNull();
+  fireEvent.paste(screen.getByRole("textbox"), {
+    clipboardData: {
+      items: [{ kind: "file", getAsFile: () => image }],
+      getData: () => "",
+    },
+  });
+  await waitFor(() => expect(uploadForNewChat).toHaveBeenCalledOnce());
 });
 
 it("a failed upload blocks a new chat before anything is created", async () => {

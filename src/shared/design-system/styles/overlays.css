@@ -5,6 +5,16 @@
     z-index: var(--layer-dialog-backdrop);
     background: var(--bg-scrim);
   }
+  @media (prefers-reduced-motion: no-preference) {
+    .buzz-dialog-backdrop[data-placement="topbar"][data-motion="default"] {
+      animation: buzz-topbar-scrim-in 120ms ease-out;
+    }
+  }
+  @keyframes buzz-topbar-scrim-in {
+    from {
+      opacity: 0;
+    }
+  }
   .buzz-dialog {
     @apply interaction-floating;
     --dialog-padding: var(--space-8);
@@ -231,11 +241,12 @@
   }
   /* Footerless lists own their end padding inside the scrollport. */
   :is(.buzz-dialog, .buzz-dialog-step):has(
-    > .buzz-dialog-content[data-footer-gap="none"]:last-child
-  ) {
+    > .buzz-dialog-content[data-footer-gap="none"]
+  ):not(:has(> .buzz-dialog-actions)) {
     padding-bottom: 0;
   }
-  .buzz-dialog-content[data-footer-gap="none"]:last-child {
+  :is(.buzz-dialog, .buzz-dialog-step):not(:has(> .buzz-dialog-actions))
+    > .buzz-dialog-content[data-footer-gap="none"] {
     padding-bottom: 0;
   }
   .buzz-dialog-header[data-chrome-spacing="padded"] {
@@ -346,8 +357,9 @@
     min-height: calc(2 * var(--dialog-padding) + var(--size-control));
   }
   /* Without footer actions, the popup already supplies the bottom gutter. */
-  :is(.buzz-dialog, .buzz-dialog-step)[data-body-layout="flex"]
-  > .buzz-dialog-body:last-child {
+  :is(.buzz-dialog, .buzz-dialog-step)[data-body-layout="flex"]:where(
+    :not(:has(> .buzz-dialog-actions))
+  ) > .buzz-dialog-body {
     padding-bottom: 0;
   }
   /* A navigated modal has one surface. Its flush panes own scrolling, not Panels. */
@@ -841,6 +853,16 @@ html[data-keyboard-navigation]
 }
 
 @layer components {
+  .buzz-dialog[data-placement="topbar"] {
+    --dialog-top: calc(var(--size-topbar) - var(--space-1));
+    transform-origin: top center;
+  }
+  .buzz-dialog[data-placement="topbar"][data-motion="default"]:is(
+    [data-starting-style],
+    [data-ending-style]
+  ) {
+    transform: translateY(calc(-1 * var(--space-2)));
+  }
   .buzz-dialog[data-presentation="search"] {
     --dialog-padding: var(--space-3);
     --search-palette-radius: calc(var(--radius-panel) + var(--space-1));
@@ -852,6 +874,15 @@ html[data-keyboard-navigation]
   .buzz-dialog[data-presentation="search"] > .buzz-dialog-body {
     /* Keep the focus perimeter inside the body scrollport. */
     padding-top: var(--dialog-padding);
+  }
+  .buzz-dialog[data-placement="topbar"][data-presentation="search"]:has(
+    [data-ask-chat-prompt]
+  ),
+  .buzz-dialog[data-placement="topbar"][data-presentation="search"]:has(
+      [data-ask-chat-prompt]
+    )
+    > .buzz-dialog-body {
+    padding-block-end: 0;
   }
 }
 

@@ -172,6 +172,9 @@
     min-height: var(--size-control-sm);
     padding: var(--space-1h) var(--space-4);
   }
+  .buzz-button[data-size="sm"][data-search-trigger] {
+    padding-inline-end: var(--space-2);
+  }
   .buzz-button[data-size="sm"] .buzz-button-label > svg,
   .buzz-button[data-size="sm"] .buzz-button-spinner {
     width: var(--space-4);

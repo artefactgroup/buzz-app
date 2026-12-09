@@ -8,11 +8,13 @@ import {
 import { XIcon } from "../icons";
 import {
   useCallback,
+  useId,
   useLayoutEffect,
   useRef,
   useState,
   type ComponentProps,
   type ReactNode,
+  type ReactElement,
 } from "react";
 import { useModalWindowDrag } from "./ModalWindowDrag";
 import { IconButton } from "./IconButton";
@@ -53,8 +55,12 @@ export type DialogProps = {
   headerActions?: ReactNode;
   /** Return true when an inner editor layer consumed Escape. */
   onEscape?: () => boolean;
-  placement?: "center" | "right";
+  placement?: "center" | "right" | "topbar";
+  /** A non-modal panel leaves the rest of the window interactive. */
+  modal?: boolean;
   dismissOnOutsideClick?: boolean;
+  /** A rendered trigger that shares this dialog’s activation and focus handling. */
+  trigger?: ReactElement;
   closeLabel?: string;
   /** Reserve viewport-capped space for changing content; scroll only the body. */
   height?: "content" | "stable" | "stable-tall";
@@ -76,7 +82,7 @@ export type DialogProps = {
 export function Dialog(props: DialogProps) {
   const [mounted, setMounted] = useState(props.open);
   if (props.open && !mounted) setMounted(true);
-  if (!mounted) return null;
+  if (!mounted && !props.trigger) return null;
   const { onOpenChangeComplete } = props;
   return (
     <MountedDialog
@@ -109,7 +115,9 @@ function MountedDialog({
   headerActions,
   onEscape,
   placement = "center",
+  modal = true,
   dismissOnOutsideClick = true,
+  trigger,
   closeLabel = "Close",
   size = "default",
   visit = false,
@@ -124,6 +132,7 @@ function MountedDialog({
   useLayoutEffect(() => {
     setEntered(true);
   }, []);
+  const triggerId = useId();
   const [instantClose, setInstantClose] = useState(false);
   const windowDrag = useModalWindowDrag();
   const detail = useRef<HTMLDivElement>(null);
@@ -278,6 +287,8 @@ function MountedDialog({
         if (!entered) return;
         onOpenChangeComplete?.(next);
       }}
+      modal={modal}
+      triggerId={trigger ? triggerId : undefined}
       disablePointerDismissal={!dismissOnOutsideClick}
       onOpenChange={(next, details) => {
         if (
@@ -296,20 +307,23 @@ function MountedDialog({
         onOpenChange(next);
       }}
     >
+      {trigger && <BaseDialog.Trigger id={triggerId} render={trigger} />}
       <BaseDialog.Portal container={container}>
-        <BaseDialog.Backdrop
-          forceRender
-          onPointerDown={windowDrag.onPointerDown}
-          onPointerMove={windowDrag.onPointerMove}
-          onPointerUp={windowDrag.onPointerUp}
-          onPointerCancel={windowDrag.onPointerCancel}
-          onLostPointerCapture={windowDrag.onLostPointerCapture}
-          data-outside-dismissal={dismissOnOutsideClick || undefined}
-          data-placement={placement}
-          data-buzz-ui=""
-          data-motion={transition}
-          className="buzz-dialog-backdrop"
-        />
+        {modal && (
+          <BaseDialog.Backdrop
+            forceRender
+            onPointerDown={windowDrag.onPointerDown}
+            onPointerMove={windowDrag.onPointerMove}
+            onPointerUp={windowDrag.onPointerUp}
+            onPointerCancel={windowDrag.onPointerCancel}
+            onLostPointerCapture={windowDrag.onLostPointerCapture}
+            data-outside-dismissal={dismissOnOutsideClick || undefined}
+            data-placement={placement}
+            data-buzz-ui=""
+            data-motion={transition}
+            className="buzz-dialog-backdrop"
+          />
+        )}
         <BaseDialog.Popup
           data-buzz-ui=""
           className="buzz-dialog gap-0"
@@ -323,7 +337,7 @@ function MountedDialog({
           data-navigation-visit={visit ? "" : undefined}
           data-contained={container ? "" : undefined}
           data-motion={transition}
-          aria-modal="true"
+          aria-modal={modal || undefined}
           initialFocus={initialFocus}
           ref={focus.ref}
           finalFocus={focus.finalFocus}

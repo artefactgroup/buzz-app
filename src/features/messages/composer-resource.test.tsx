@@ -269,6 +269,21 @@ describe("composer resources", () => {
     const h = mount("x ");
     h.insert();
     const markdown = h.markdown();
+    act(() =>
+      h.input.setSelectionRange(
+        2,
+        2 + (composerResource(fix)?.source.length ?? 0),
+      ),
+    );
+    await h.user.keyboard("{Backspace}");
+    expect(links(h.markdown())).toEqual([]);
+    expect(h.markdown()).toContain("x ");
+    expect(document.activeElement).toBe(h.input);
+    act(() => h.input.undo(false));
+    expect(h.markdown()).toBe(markdown);
+    act(() =>
+      h.input.setSelectionRange(h.input.value.length, h.input.value.length),
+    );
     // One Backspace removes the trailing space, the next the whole atom.
     await h.user.keyboard("{Backspace}{Backspace}");
     expect(h.markdown()).toBe("x ");
