@@ -1,4 +1,6 @@
 import type { SidebarContextProps } from "../../features/sidebar/contracts";
+import { PinnedAgentsIntroduction } from "../../app/shell/PinnedAgentsTour";
+import { pinnedAgentsTourKey } from "../../app/shell/pinned-agents-tour";
 import { useSyncExternalStore } from "react";
 import { MessagesSidebar } from "./MessagesSidebar";
 import { SeenContext, ToursContext, sidebarTourKey } from "./seen-context";
@@ -41,6 +43,19 @@ export const inject = [
   "adminAccess",
 ];
 export const apply: PluginModule["apply"] = (ctx) => {
+  ctx.reflect
+    .get("tours")
+    ?.declare({ key: pinnedAgentsTourKey, kind: "whats-new" });
+  ctx.pages.registerOverlay({
+    id: "pinned-agents-tour",
+    component: () => (
+      <PinnedAgentsIntroduction
+        relay={ctx.relay}
+        tours={ctx.reflect.get("tours")}
+        pages={ctx.pages}
+      />
+    ),
+  });
   // News for people who used the earlier sidebar; someone new starts tidy.
   ctx.reflect.get("tours")?.declare({ key: sidebarTourKey, kind: "whats-new" });
   ctx.reflect.get("sidebarSections")?.registerContext?.({

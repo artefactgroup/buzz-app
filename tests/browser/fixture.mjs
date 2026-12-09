@@ -1,4 +1,5 @@
 import { fixtureRelayUrl, fixtureAliases } from "../relay-config.ts";
+import { pinnedAgentsTourKey } from "../../src/app/shell/pinned-agents-tour.ts";
 import {
   gripTipKey,
   sidebarTourKey,
@@ -96,6 +97,7 @@ export const test = base.extend({
   // Whether the first inline thread introduces itself; journeys skip it.
   threadIntro: [false, { option: true }],
   sidebarTour: [false, { option: true }],
+  pinnedAgentsTour: [false, { option: true }],
   // Headless browsers deny notifications, so any alert would raise the missed
   // alert reminder over the page; journeys skip it unless they opt in.
   missedAlertReminder: [false, { option: true }],
@@ -226,6 +228,7 @@ export const test = base.extend({
       threadPlacement,
       threadIntro,
       sidebarTour,
+      pinnedAgentsTour,
       missedAlertReminder,
       profilePicture,
       profileTimeZone,
@@ -3187,6 +3190,13 @@ export const test = base.extend({
               localStorage.setItem(`buzz.seen.v1:${viewer}:${key}`, "1");
           },
           { viewer, keys: [sidebarTourKey, gripTipKey] },
+        );
+      if (!pinnedAgentsTour)
+        await page.addInitScript(
+          ({ viewer, key }) => {
+            localStorage.setItem(`buzz.seen.v1:${viewer}:${key}`, "1");
+          },
+          { viewer, key: pinnedAgentsTourKey },
         );
       await page.addInitScript(
         ({

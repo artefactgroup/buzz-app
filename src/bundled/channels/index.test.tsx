@@ -25,7 +25,7 @@ function registered(
       registerMessageAction() {},
     },
     settingsCards: { register() {} },
-    pages: { register() {} },
+    pages: { register() {}, registerOverlay() {} },
     navigation: {},
     relay: {},
     panels: {},

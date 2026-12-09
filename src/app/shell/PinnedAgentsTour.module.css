@@ -1,0 +1,55 @@
+.scene {
+  display: grid;
+  gap: var(--space-3);
+  color: var(--text-subtle);
+  text-align: center;
+}
+
+.gestures {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-3);
+}
+
+.link {
+  display: grid;
+  place-items: center;
+  inline-size: var(--space-10);
+  block-size: var(--space-10);
+  border-radius: var(--radius-chip);
+  background: var(--surface-panel);
+  color: var(--text-accent);
+}
+
+.source {
+  position: relative;
+  display: inline-flex;
+  animation: bring-context 4.8s var(--ease-settle) infinite;
+}
+
+.pointer {
+  position: absolute;
+  inset-inline-end: calc(-1 * var(--space-2));
+  inset-block-end: calc(-1 * var(--space-2));
+  color: var(--text-standard);
+}
+
+@keyframes bring-context {
+  0%,
+  15%,
+  90%,
+  100% {
+    transform: translateX(0);
+  }
+  45%,
+  75% {
+    transform: translateX(var(--space-3));
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .source {
+    animation: none;
+  }
+}
