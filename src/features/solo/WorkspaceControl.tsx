@@ -1,3 +1,4 @@
+import { isAskWorkspace } from "./ask-workspace";
 import { useSoloNavigation } from "../channel-navigation/solo-navigation-react";
 import { prepareSoloMove } from "../channel-navigation/solo-navigation";
 import { useEffect, useState } from "react";
@@ -52,7 +53,9 @@ export function WorkspaceControl({
         ? snapshot.data?.assignments[channelId]
         : undefined) ??
     "";
-  const project = snapshot.data?.sections.find((item) => item.id === projectId);
+  const project = snapshot.data?.sections.find(
+    (item) => item.id === projectId && !isAskWorkspace(item.id),
+  );
   const choose = (next: string) => {
     setError("");
     if (onChange) {
@@ -122,11 +125,13 @@ export function WorkspaceControl({
             <MenuRadioItem value="" closeOnClick>
               No workspace
             </MenuRadioItem>
-            {(snapshot.data?.sections ?? []).map((item) => (
-              <MenuRadioItem key={item.id} value={item.id} closeOnClick>
-                {item.name}
-              </MenuRadioItem>
-            ))}
+            {(snapshot.data?.sections ?? [])
+              .filter(({ id }) => !isAskWorkspace(id))
+              .map((item) => (
+                <MenuRadioItem key={item.id} value={item.id} closeOnClick>
+                  {item.name}
+                </MenuRadioItem>
+              ))}
           </MenuRadioGroup>
           {snapshot.status === "error" && (
             <MenuItem onClick={() => void session.sidebarPreferences.refresh()}>

@@ -146,7 +146,8 @@ export function FirstAgentWelcome({
               <h3>Welcome to Buzz!</h3>
               <p>
                 Since I’m your first agent, you can find our conversation in
-                Direct messages.
+                Direct messages. Pin your favorite agents to start a quick chat
+                from anywhere.
               </p>
               <p>
                 In addition to any instructions you’ve given me during setup, I

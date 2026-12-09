@@ -1,3 +1,4 @@
+import { isAskWorkspace } from "../solo/ask-workspace";
 import type { RelaySession } from "../relay/session";
 import { workspaceSectionOrder } from "../relay/sidebar-preferences";
 import type {
@@ -57,7 +58,7 @@ export function createSoloWorkspaces(
           workspaceSectionOrder(data).flatMap((key) => {
             if (!key.startsWith("group:")) return [];
             const section = sections.get(key.slice(6));
-            return section
+            return section && !isAskWorkspace(section.id)
               ? [Object.freeze({ id: section.id, name: section.name })]
               : [];
           }),

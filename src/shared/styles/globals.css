@@ -218,16 +218,29 @@
     z-index: -1;
   }
   .shell-menu-search {
+    @apply flex items-center gap-1;
     width: 100%;
     max-width: 32rem;
-    min-width: calc(2 * var(--space-6));
+    /* Leave room for the glass rim beside the size-query boundary. */
+    padding-inline: var(--space-1);
+    min-width: calc(2 * var(--space-6) + 2 * var(--space-1));
     justify-self: center;
     container-type: inline-size;
   }
-  .shell-background .shell-menu-search > .buzz-button {
-    width: 100%;
+  .shell-menu-search:has(> [data-agent-ask]) {
+    min-width: calc(3 * var(--space-6) + 2 * var(--space-1));
   }
-  .shell-background .shell-menu-search .buzz-button-label {
+  .shell-background .shell-menu-search > [data-search-trigger] {
+    flex: 1;
+    min-width: 0;
+  }
+  .shell-menu-search > [data-agent-ask] {
+    flex-shrink: 0;
+  }
+  .shell-background
+    .shell-menu-search
+    > [data-search-trigger]
+    .buzz-button-label {
     width: 100%;
     justify-content: flex-start;
   }
@@ -247,7 +260,7 @@
     min-height: calc(var(--size-control-sm) + var(--space-3));
     padding-block: var(--space-1);
     padding-inline: var(--space-2);
-    gap: var(--space-6);
+    column-gap: var(--shell-header-column-gap, var(--space-6));
     /* The active area tint continues beneath the header. */
     background: transparent;
   }
@@ -515,9 +528,6 @@
     margin-inline: auto;
     display: flex;
     justify-content: center;
-  }
-  .shell-header[data-search-wrapped="true"] .shell-menu-search > .buzz-button {
-    max-width: 32rem;
   }
   /* Keep this in sync with AppShell's matchMedia navigation owner. */
   @media (max-width: 650px) {

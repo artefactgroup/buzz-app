@@ -1,3 +1,4 @@
+import { isAskWorkspace } from "../../features/solo/ask-workspace";
 import {
   newMessageTarget,
   starredMessageTarget,
@@ -1917,23 +1918,25 @@ export function ChannelInventory({
                 <MenuIcon>★</MenuIcon>
                 Favorites
               </MenuRadioItem>
-              {preferences.data?.sections.map((group) => (
-                <MenuRadioItem
-                  key={group.id}
-                  disabled={!placementWritable}
-                  value={`group:${group.id}`}
-                  closeOnClick={false}
-                >
-                  <MenuIcon>
-                    {group.icon ? (
-                      <SidebarGroupIcon icon={group.icon} session={queries} />
-                    ) : (
-                      <FolderSimpleIcon size={14} />
-                    )}
-                  </MenuIcon>
-                  {group.name}
-                </MenuRadioItem>
-              ))}
+              {preferences.data?.sections
+                .filter(({ id }) => !isAskWorkspace(id))
+                .map((group) => (
+                  <MenuRadioItem
+                    key={group.id}
+                    disabled={!placementWritable}
+                    value={`group:${group.id}`}
+                    closeOnClick={false}
+                  >
+                    <MenuIcon>
+                      {group.icon ? (
+                        <SidebarGroupIcon icon={group.icon} session={queries} />
+                      ) : (
+                        <FolderSimpleIcon size={14} />
+                      )}
+                    </MenuIcon>
+                    {group.name}
+                  </MenuRadioItem>
+                ))}
               <MenuRadioItem
                 value={home}
                 closeOnClick={false}
@@ -3666,7 +3669,11 @@ export function ChannelInventory({
           finalFocus={createChannelTrigger}
           session={queries}
           agents={agents}
-          destinations={preferences.data?.sections ?? []}
+          destinations={
+            preferences.data?.sections.filter(
+              ({ id }) => !isAskWorkspace(id),
+            ) ?? []
+          }
           initialGroup={initialGroup}
           initialStarred={initialStarred}
           groupsReady={preferences.writable}

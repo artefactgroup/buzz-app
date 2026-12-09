@@ -201,6 +201,28 @@ it("keeps Starred visible and lists only authorized starred rows", () => {
     )?.rows,
   ).toEqual([row("alpha")]);
 });
+it("keeps Ask history out of both sidebar views", () => {
+  const id = `ask-agent:${"a".repeat(64)}`;
+  const ask = row("Ask chat", { channelType: "solo" });
+  const ordinary = row("Regular chat", { channelType: "solo" });
+  const preferences = {
+    sections: [{ id, name: "Chats with an agent", order: 0 }],
+    assignments: { [ask.id]: id },
+    starred: [],
+    muted: [],
+  };
+  for (const chatsOnly of [false, true]) {
+    const sections = sidebarSections(
+      [ask, ordinary],
+      preferences,
+      new Set(),
+      chatsOnly,
+    );
+    expect(sections.some(({ key }) => key === `group:${id}`)).toBe(false);
+    expect(sections.flatMap(({ rows }) => rows)).toEqual([ordinary]);
+  }
+});
+
 it("intersects groups/stars with active authorized streams and movable DMs", () => {
   const roster = [
     row("star"),

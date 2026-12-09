@@ -1,3 +1,4 @@
+import { isAskWorkspace } from "../../features/solo/ask-workspace";
 import { workspaceSectionOrder } from "../../features/relay/sidebar-preferences";
 import {
   unreadsFirst,
@@ -356,13 +357,18 @@ export function SoloWorkspaces({
       name: "Chats",
       rows: ordered(
         "",
-        chats.filter((item) => !ids.has(assignmentFor(item) ?? "")),
+        chats.filter(
+          (item) =>
+            !isAskWorkspace(assigned[item.id]) &&
+            !ids.has(assignmentFor(item) ?? ""),
+        ),
       ),
     },
   ].filter(
     (project) =>
-      !workspaceComposition ||
-      workspaceComposition.sections.has(workspaceSectionKey(project.id)),
+      !isAskWorkspace(project.id) &&
+      (!workspaceComposition ||
+        workspaceComposition.sections.has(workspaceSectionKey(project.id))),
   );
   // A collapse request takes effect after the editor closes. Keep its draft and
   // save owner mounted and reachable, including when a save needs recovery.
@@ -568,6 +574,12 @@ export function SoloWorkspaces({
     snapshot.moves?.filter((move) =>
       chats.some((item) => item.id === move.channelId),
     ) ?? [];
+  const moveOrder = workspaceComposition
+    ? order
+    : groups.map(({ id }) => workspaceSectionKey(id));
+  const moveIndexes = moveOrder.flatMap((key, index) =>
+    key.startsWith("group:") && isAskWorkspace(key.slice(6)) ? [] : [index],
+  );
   const entries = visible.map((project) => {
     const sharedFrame = !!workspaceComposition && !!project.id;
     const projectKey = sharedFrame
@@ -576,7 +588,9 @@ export function SoloWorkspaces({
     const groupIndex = workspaceComposition
       ? order.indexOf(projectKey)
       : groups.findIndex((group) => group.id === project.id);
-    const lastIndex = (workspaceComposition ? order.length : groups.length) - 1;
+    const moveIndex = moveIndexes.indexOf(groupIndex);
+    const before = moveIndexes[moveIndex - 1];
+    const after = moveIndexes[moveIndex + 1];
     const reorderable = !!project.id && orderWritable;
     const open =
       !collapsed.includes(project.id) || renamingProject === project.id;
@@ -639,8 +653,10 @@ export function SoloWorkspaces({
                 menuAnchor,
               )}
             <MenuItem
-              disabled={!orderWritable || groupIndex <= 0}
-              onClick={() => moveProject(project.id, groupIndex - 1)}
+              disabled={!orderWritable || before === undefined}
+              onClick={() =>
+                before !== undefined && moveProject(project.id, before)
+              }
             >
               <MenuIcon>
                 <ArrowUpIcon size={14} />
@@ -648,8 +664,10 @@ export function SoloWorkspaces({
               Move up
             </MenuItem>
             <MenuItem
-              disabled={!orderWritable || groupIndex >= lastIndex}
-              onClick={() => moveProject(project.id, groupIndex + 1)}
+              disabled={!orderWritable || after === undefined}
+              onClick={() =>
+                after !== undefined && moveProject(project.id, after)
+              }
             >
               <MenuIcon>
                 <ArrowDownIcon size={14} />

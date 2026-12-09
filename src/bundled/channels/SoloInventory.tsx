@@ -1,3 +1,4 @@
+import { isAskWorkspace } from "../../features/solo/ask-workspace";
 import { useSoloRowActivation } from "../../features/channel-navigation/useSoloRowActivation";
 import { SpringLoadedNavigationItem } from "../../features/channel-navigation/SpringLoadedNavigationItem";
 import { useSpringLoaded } from "../../features/messages/spring-loaded-drag";
@@ -279,6 +280,7 @@ export function SoloInventory({
       (item) =>
         eligibleSolo(item, session.viewer) &&
         !regions.excluded.has(item.id) &&
+        !isAskWorkspace(preferences.data?.assignments[item.id]) &&
         (!workspaceComposition || !starred.has(item.id)) &&
         ownsPlacement(
           regions.managed.has(item.id)
@@ -300,7 +302,7 @@ export function SoloInventory({
     preferences.status === "ready" &&
     !conversations.length &&
     !listedDrafts.length &&
-    !preferences.data?.sections.length;
+    !preferences.data?.sections.some(({ id }) => !isAskWorkspace(id));
   const current = () => !handoff || handoff.session === session;
   const newChat = (project?: string) => {
     if (!current()) return;
@@ -636,6 +638,8 @@ function SoloConversationRow({
           type="button"
           selected={selected}
           data-solo-channel-id={id}
+          data-buzz-link={`buzz://channel/${encodeURIComponent(id)}`}
+          data-buzz-link-label={title}
           data-solo-destination-id={id}
           aria-current={selected ? "page" : undefined}
           aria-describedby={shared ? soloSharedMarkId(id) : undefined}

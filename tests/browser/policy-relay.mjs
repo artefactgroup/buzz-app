@@ -8,6 +8,18 @@ import { createHash } from "node:crypto";
  * The production broker owns all pacing, signing, SSE and retry controls. */
 const REQUEST_PART = Symbol("request part");
 
+// UUIDv5 wire expectation, usable in both native Node and browser test runners.
+function soloPrArtifactId(channel) {
+  const hash = createHash("sha1")
+    .update(Buffer.from(channel.replaceAll("-", ""), "hex"))
+    .update("buzz.solo.pr")
+    .digest();
+  hash[6] = (hash[6] & 0x0f) | 0x50;
+  hash[8] = (hash[8] & 0x3f) | 0x80;
+  const hex = hash.subarray(0, 16).toString("hex");
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
+
 export function policyRelay({
   viewer,
   relayAuthor,
@@ -534,6 +546,21 @@ export function policyRelay({
         )
           return Response.json([]);
         report.queries.push({ community, filter, at: performance.now() });
+        if (filter.kinds?.length === 1 && filter.kinds[0] === 45010) {
+          const channels = filter["#h"];
+          expect(channels.length).toBeGreaterThan(0);
+          expect(channels.length).toBeLessThanOrEqual(100);
+          expect(new Set(channels).size).toBe(channels.length);
+          expect(filter).toEqual({
+            kinds: [45010],
+            artifact: "current",
+            "#h": channels,
+            "#d": channels.map(soloPrArtifactId).sort(),
+            limit: 500,
+          });
+          // These fixture chats have no linked pull request artifacts.
+          return Response.json([]);
+        }
         if (filter.kinds?.includes(20001)) {
           expect(Object.keys(filter).sort()).toEqual([
             "authors",

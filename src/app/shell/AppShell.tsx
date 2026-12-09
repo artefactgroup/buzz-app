@@ -40,6 +40,7 @@ import { CommunityShortcuts } from "./CommunityShortcuts";
 import { MarkAllReadShortcut } from "./MarkAllReadShortcut";
 import type { Appearance } from "../../shared/theme/service";
 import { PageSearch, type SearchServices } from "./PageSearch";
+import { AgentAsk } from "./AgentAsk";
 import { FindInPage } from "./FindInPage";
 import type { NavigationOpenOptions } from "../../features/navigation/controller";
 import { PanelFrame } from "../../features/panels/PanelFrame";
@@ -153,6 +154,9 @@ function AppShellContent({
   const historyRef = useRef<HTMLDivElement>(null);
   const actionsRef = useRef<HTMLDivElement>(null);
   const searchRef = useRef<HTMLDivElement>(null);
+  const connection = useRelayConnection(communities.relay);
+  const canAsk = !!searchServices && connection.status === "ready";
+  // biome-ignore lint/correctness/useExhaustiveDependencies: Adding Ask changes the minimum Search group width, even if the header itself did not resize.
   useLayoutEffect(() => {
     const element = header.current;
     const history = historyRef.current;
@@ -168,17 +172,23 @@ function AppShellContent({
         parseFloat(style.paddingLeft) -
         parseFloat(style.paddingRight);
       const searchStyle = getComputedStyle(search);
-      const controls =
-        history.offsetWidth +
-        actions.offsetWidth +
-        2 * parseFloat(style.columnGap);
+      // Clear the compact override before measuring the regular column gap.
+      element.style.removeProperty("--shell-header-column-gap");
+      const gap = parseFloat(getComputedStyle(element).columnGap);
+      const controls = history.offsetWidth + actions.offsetWidth;
+      const gapBudget =
+        (available - controls - parseFloat(searchStyle.minWidth)) / 2;
+      if (gapBudget >= 0 && gapBudget < gap) {
+        element.style.setProperty(
+          "--shell-header-column-gap",
+          `${gapBudget}px`,
+        );
+      }
       element.dataset.searchFluid = String(
-        available < controls + parseFloat(searchStyle.maxWidth),
+        available < controls + 2 * gap + parseFloat(searchStyle.maxWidth),
       );
       element.style.setProperty("--shell-header-wing", `${wing}px`);
-      element.dataset.searchWrapped = String(
-        available < controls + parseFloat(searchStyle.minWidth),
-      );
+      element.dataset.searchWrapped = String(gapBudget < 0);
     };
     // Header wrapping resizes the workspace below it. Apply it outside resize
     // delivery so timeline observers do not receive a second layout mid-cycle.
@@ -196,14 +206,13 @@ function AppShellContent({
       observer.disconnect();
       if (frame !== undefined) cancelAnimationFrame(frame);
     };
-  }, []);
+  }, [canAsk]);
   const fillsWorkspace = workspace || selected === "settings";
   const [creationContainer, setCreationContainer] =
     useState<HTMLDivElement | null>(null);
   const [creationOpen, setCreationOpen] = useState(false);
   const [switcherOpen, setSwitcherOpen] = useState(false);
   const openSwitcher = useCallback(() => setSwitcherOpen(true), []);
-  const connection = useRelayConnection(communities.relay);
   const owner = navigationOwner(pages, selected);
   const hasNavigation =
     sidebarAvailable ?? legacySidebarAvailable(pages, selected);
@@ -360,6 +369,14 @@ function AppShellContent({
           {navigationControls}
         </div>
         <div ref={searchRef} className="shell-menu-search">
+          {canAsk && (
+            <AgentAsk
+              key={connection.scope}
+              session={connection.session}
+              navigation={searchServices.navigation}
+              extensions={searchServices.conversation}
+            />
+          )}
           <PageSearch
             pages={pages}
             onSelect={onSelect}

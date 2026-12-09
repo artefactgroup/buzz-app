@@ -1,3 +1,4 @@
+import { isAskWorkspace } from "../../features/solo/ask-workspace";
 import { viewerMember } from "../../features/relay/membership";
 import { useContext, useLayoutEffect, useSyncExternalStore } from "react";
 import { channelIcon } from "../../features/channels/channel-icon";
@@ -92,6 +93,7 @@ export function ChannelCompletion({
       const list = session.channels.list();
       const places = (preferences?.snapshot().data?.sections ?? [])
         .flatMap((section) => {
+          if (isAskWorkspace(section.id)) return [];
           const found = rank(section.name, needle);
           return found === undefined ? [] : [{ section, rank: found }];
         })

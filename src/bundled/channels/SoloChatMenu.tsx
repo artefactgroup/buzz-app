@@ -1,3 +1,4 @@
+import { isAskWorkspace } from "../../features/solo/ask-workspace";
 import { useSoloNavigation } from "../../features/channel-navigation/solo-navigation-react";
 import { useSyncExternalStore, type ReactNode } from "react";
 import { conversionLabel } from "../../features/solo/conversion";
@@ -69,7 +70,8 @@ export function SoloChatMenuItems({
     preferences.snapshot,
     preferences.snapshot,
   );
-  const groups = snapshot.data?.sections ?? [];
+  const groups =
+    snapshot.data?.sections.filter(({ id }) => !isAskWorkspace(id)) ?? [];
   const assigned = snapshot.data?.assignments?.[channel.id];
   const grouped = groups.some((group) => group.id === assigned);
   // Archived chats keep only what still applies, including Unarchive.

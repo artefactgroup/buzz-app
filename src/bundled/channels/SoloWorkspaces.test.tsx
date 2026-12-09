@@ -175,6 +175,27 @@ function fixture(projectName = "Work") {
   };
 }
 
+it("hides the Ask workspace and its chats from the Solo list", async () => {
+  const h = fixture();
+  const id = `ask-agent:${"a".repeat(64)}`;
+  h.setSaved({
+    ...h.saved(),
+    sections: [
+      ...h.saved().sections,
+      { id, name: "Chats with an agent", order: 1 },
+    ],
+    assignments: { chat: id },
+  });
+  render(h.view(h.store().queries));
+  expect(
+    await screen.findByRole("button", { name: "Existing chat" }),
+  ).toBeVisible();
+  expect(
+    screen.queryByRole("button", { name: "Chats with an agent" }),
+  ).toBeNull();
+  expect(screen.queryByRole("button", { name: "Planning" })).toBeNull();
+});
+
 it("moves workspaces with the section menu, keeps collapse and filing, and retries failed order", async () => {
   const h = fixture();
   h.setSaved({

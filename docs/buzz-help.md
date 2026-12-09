@@ -452,6 +452,13 @@ if that desktop app is up and running.
 
 ## Agents
 
+- Select your agent’s avatar next to Search to start a private Solo chat.
+  The saved Bestie is the initial selected agent. Switch agents inside the
+  composer or pick a recent chat to continue it in the panel.
+  **Edit list** controls which agents appear without deleting their chats.
+  Ask shows five recent unarchived chats; **See all** shows the rest.
+  New chats archive after seven days without messages. Choose
+  **Chat actions → Move to workspace** to keep one permanently.
 - The existing Bestie conversation appears in **Direct messages**, with its
   history, drafts and workspace filing intact. Saved Bestie links open that
   same conversation. Bestie settings, memory and check-ins keep working.

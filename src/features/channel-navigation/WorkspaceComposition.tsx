@@ -1,3 +1,4 @@
+import { isAskWorkspace } from "../solo/ask-workspace";
 import {
   createContext,
   useContext,
@@ -143,14 +144,15 @@ export function deriveIndependentWorkspaceGroups(
     for (const key of order) {
       if (!key.startsWith("group:")) continue;
       const match = sectionsById.get(key.slice(6));
-      if (!match || groupIds.has(match.id)) continue;
+      if (!match || isAskWorkspace(match.id) || groupIds.has(match.id))
+        continue;
       groups.push(match);
       byId.set(match.id, match);
       groupIds.add(match.id);
     }
   } else {
     for (const item of data.sections) {
-      if (groupIds.has(item.id)) continue;
+      if (isAskWorkspace(item.id) || groupIds.has(item.id)) continue;
       groups.push(item);
       byId.set(item.id, item);
       groupIds.add(item.id);

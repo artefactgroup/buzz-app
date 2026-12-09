@@ -1,3 +1,4 @@
+import { isAskWorkspace } from "../../features/solo/ask-workspace";
 import type { ChannelSummary } from "../../features/relay/contracts";
 import {
   SIDEBAR_PAGES_SECTION,
@@ -267,9 +268,11 @@ export function sidebarSections<T extends ChannelSummary>(
       (chatsOnly && channel.channelType !== "solo")
     )
       continue;
+    const assignment = preferences?.assignments[channel.id];
+    if (isAskWorkspace(assignment)) continue;
     const destination = dormantAssignments.has(channel.id)
       ? undefined
-      : preferences?.assignments[channel.id];
+      : assignment;
     const key = stars.has(channel.id)
       ? "starred"
       : destination && groups.has(destination)
@@ -282,6 +285,7 @@ export function sidebarSections<T extends ChannelSummary>(
   return workspaceSectionOrder(preferences).flatMap((key) => {
     if (key === SIDEBAR_PAGES_SECTION && !pages) return [];
     const group = groups.get(key.slice(6));
+    if (isAskWorkspace(group?.id)) return [];
     const rows = rowsBySection.get(key) ?? [];
     // The Solo heading owns New and its keyboard shortcut, even when every
     // chat is filed in a workspace. Plugins stay reachable in Focus.
