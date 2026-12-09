@@ -454,25 +454,56 @@ if that desktop app is up and running.
 
 - Select your agent’s avatar next to Search to start a private Solo chat.
   Ask opens centered beneath the avatar and shifts inward near a window edge.
-  The saved Bestie is the initial selected agent. Switch agents inside the
-  composer or pick a recent chat to continue it in the panel.
-  **Edit list** controls which agents appear without deleting their chats.
-  Ask shows unarchived chats in one scrolling list. Arrow keys move within
-  your question; Down at the end selects the first recent chat, and Up returns.
+  Pinned agents replace the Bestie sidebar shortcut; its existing DM appears
+  in **Direct messages** again, with the same history and workspace filing.
+  Bestie settings, memory and check-ins keep working; old Bestie destinations
+  open the same conversation in Direct messages. The saved Bestie is the
+  initial selected agent.
+  Switch agents inside the composer or pick a recent Ask chat to continue it in the panel.
+  In the agent picker, **Edit list** opens **Available agents**. Search and
+  check which agents appear, then choose **Done**. Your list stays alphabetical
+  and is saved for this account and community on this device. Hiding an agent
+  keeps its chats and does not change the recipient of your current draft.
+  Write follow-ups in the compact composer below the messages. Each new
+  question moves into view, with the answer underneath.
+  In private Ask chats with your own agents, questions include the channel
+  and visible thread you are viewing,
+  so your agent can understand “this channel” or “this thread” without a link.
+  This does not share the conversation’s messages or give the agent access.
+  Explicit names and links take precedence; answers stay in your agent chat.
+  Ask shows unarchived chats for the selected agent in one scrolling list.
   A dot beside a recent chat means it has unread responses. Reading them in
   Ask clears their unread state, which is shared with Activity.
   If your local agent finishes while you are elsewhere, the usual Solo
   completion toast offers **View** to return to the Ask chat. It stays quiet
   while that chat is open and follows your notification settings.
-  New chats archive after seven days without messages. Choose
-  **Chat actions → Move to workspace** to keep one permanently.
+  Arrow keys move within your question. At the end of the draft, Down selects
+  the first recent chat; Up from that row returns to the question.
+  New Ask chats archive after seven days without messages.
+  Archived chats disappear from the list.
+  To keep a chat, choose **Chat actions → Move to workspace**. This turns off
+  automatic archiving before filing it in an existing or new workspace.
   You can also drag the chat's top bar onto a workspace in the left sidebar.
   Drag a chat's top bar into the right panel's tab strip to dock it there, or
   to the conversation's right edge to open that panel. Escape cancels the drag.
   **Chat actions → Open chat in side panel** does the same without dragging.
-- The existing Bestie conversation appears in **Direct messages**, with its
-  history, drafts and workspace filing intact. Saved Bestie links open that
-  same conversation. Bestie settings, memory and check-ins keep working.
+  You can also drag a link or a sidebar conversation row onto the avatar to
+  prepare a question without sending. Dropping a row there leaves it in its workspace.
+  Drag the agent avatar beside Search onto a message, thread title, sidebar
+  channel or chat, or a link to add a named context link in Ask.
+  Context links use the same icon and underlined name as other composer links.
+  Select a link and press Backspace to remove it; it sends as a normal link.
+  Add your question and send when ready. Press Escape to cancel a drag.
+  If current private-channel membership shows the agent cannot read the source,
+  dragging shows why and does not attach it. Unknown access keeps normal behavior.
+  You can also paste a link into the prompt.
+  Chats started with conversation links remember their sources. Open a source
+  from the first message, or choose **Open your agent chat** in the original
+  message’s **…** or right-click menu to return. If several chats refer to that
+  message, choose one by title.
+  **Post back** on an answer prepares an attributed forward in the source's
+  draft, keeping any note already there. With several sources, choose one.
+  Review the draft and send it yourself; asking never posts back automatically.
 - **Create one** from **Agents → New agent**: pick a harness, a model and
   optionally instructions. A remote harness such as Builderlab needs no setup
   on this computer. Local harnesses need their sign-in or API key in

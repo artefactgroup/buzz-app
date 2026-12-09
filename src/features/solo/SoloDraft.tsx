@@ -1,4 +1,5 @@
 import { hostComposerProvenance } from "../messages/mention-draft";
+import { askSourceDescription } from "./ask-sources";
 import { sendWithOwnerMentions } from "../relay/owner-mentions";
 import { linkedDraftKey, readLinkedChat, type LinkedChat } from "./linked-chat";
 import {
@@ -691,6 +692,7 @@ function SoloDraftEditor({
           {
             admins,
             ...(region ? { labels: [region] } : {}),
+            ...(compact ? { description: askSourceDescription(text) } : {}),
           },
         );
       } catch (reason) {

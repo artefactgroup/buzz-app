@@ -1631,7 +1631,39 @@ it("creates a Solo chat in its single durable outbox command, with validated lif
   );
   for (const ttl of [0, -1, 1.5, 2147483648, NaN])
     expect(() => h.service.create(id, "Work", ttl)).toThrow("duration");
-  expect(h.outbox.send).toHaveBeenCalledTimes(3);
+  h.service.create(
+    id,
+    "Work",
+    undefined,
+    false,
+    [],
+    undefined,
+    [],
+    undefined,
+    "Ask about:\nbuzz://channel/example",
+  );
+  expect(h.outbox.send).toHaveBeenLastCalledWith(
+    command([
+      ["about", "Ask about:\nbuzz://channel/example"],
+      ["t", SOLO_LABEL],
+    ]),
+    undefined,
+    undefined,
+  );
+  expect(() =>
+    h.service.create(
+      id,
+      "Work",
+      undefined,
+      false,
+      [],
+      undefined,
+      [],
+      undefined,
+      "x".repeat(1001),
+    ),
+  ).toThrow("description");
+  expect(h.outbox.send).toHaveBeenCalledTimes(4);
 });
 
 it("creates a NIP-CL system channel with its labels", () => {

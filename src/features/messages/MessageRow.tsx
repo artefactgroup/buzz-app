@@ -5,6 +5,7 @@ import {
 } from "./thread-title-line";
 import { ForwardedMessage } from "./ForwardedMessage";
 import { DownloadImagesMenuItem } from "./MediaDownloadAction";
+import { AskSourceMenuItems } from "../solo/AskSourceMenuItems";
 import { requestWork, isSettledWork } from "../agents/request-work";
 import {
   ActivityDisclosure,
@@ -1470,6 +1471,13 @@ function MessageRowContent({
               media={attachmentList.media}
             />
             {activityItem}
+            {session && !renderMessage && !row.membership && !row.huddle && (
+              <AskSourceMenuItems
+                session={session}
+                message={row}
+                onOpenLink={openLink}
+              />
+            )}
             {actionItems("more", !!target)}
           </>
         ),

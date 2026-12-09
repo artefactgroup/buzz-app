@@ -1,0 +1,27 @@
+.overlay {
+  position: fixed;
+  inset: 0;
+  z-index: var(--layer-tooltip);
+  pointer-events: none;
+}
+.outline {
+  position: fixed;
+  outline: 2px solid var(--border-focus);
+  outline-offset: -2px;
+  border-radius: var(--radius-row);
+}
+.avatar {
+  position: fixed;
+  transform: translate(-50%, -50%);
+}
+.hint {
+  position: fixed;
+  inset-inline-end: var(--space-4);
+  inset-block-end: var(--space-4);
+  max-width: calc(100vw - var(--space-8));
+  padding: var(--space-1) var(--space-2);
+  border: 1px solid var(--border-standard);
+  border-radius: var(--radius-row);
+  background: var(--surface-popover);
+  color: var(--text-standard);
+}

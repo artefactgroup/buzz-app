@@ -26,12 +26,14 @@ import {
   matchesConversation,
 } from "../../features/channel-navigation/routes";
 import type { ConversationExtensions } from "../../features/conversation/contracts";
+import { useAskAgentDrag } from "../../features/solo/useAskAgentDrag";
 import {
   AskConversation,
   askConversationSpring,
 } from "../../features/messages/AskConversation";
 import { buzzLinkTarget } from "../../features/navigation/buzz-links";
 import type { ChannelSummary } from "../../features/relay/contracts";
+import type { MessageComposerProps } from "../../features/messages/MessageComposer";
 import type { Navigation } from "../../features/navigation/controller";
 import { useChannelList } from "../../features/relay/react";
 import { splitPartition } from "../../features/relay/partition";
@@ -80,6 +82,7 @@ export function AgentAsk({
   extensions?: ConversationExtensions | undefined;
 }) {
   const { scope } = session;
+  const notify = useToastNotification();
   const handoff = useChannelNavigation();
   const choices = useAgentChoices(session, true, true);
   const agents = choices.selectable;
@@ -106,6 +109,10 @@ export function AgentAsk({
   const agentOptionsId = useId();
   const agentPicker = useRef<HTMLButtonElement>(null);
   const [busy, setBusy] = useState(false);
+  const [droppedLink, setDroppedLink] = useState<
+    | (NonNullable<MessageComposerProps["droppedLink"]> & { agent: string })
+    | undefined
+  >();
   const trigger = useRef<HTMLButtonElement>(null);
   const content = useRef<HTMLDivElement>(null);
   const [contentNode, setContentNode] = useState<HTMLDivElement | null>(null);
@@ -194,8 +201,35 @@ export function AgentAsk({
       }),
     [session, scope, choices.selectable],
   );
+  const drag = useAskAgentDrag({
+    trigger,
+    session,
+    navigation,
+    enabled: !!active && !busy && !open,
+    agent: active?.pubkey,
+    artwork: active && (
+      <AskAvatar session={session} agent={active} size="default" />
+    ),
+    onDrop: ({ uri: url, label }) => {
+      if (!active) return;
+      const request = {
+        url,
+        ...(label !== undefined ? { label } : {}),
+        agent: active.pubkey,
+        onHandled: () =>
+          setDroppedLink((current) =>
+            current === request ? undefined : current,
+          ),
+      };
+      setDroppedLink(request);
+      setConversation(undefined);
+      openingChat.current = false;
+      setOpen(true);
+    },
+  });
   return (
     <>
+      {drag.overlay}
       {workspaceDrag.feedback}
       <Dialog
         open={open}
@@ -249,6 +283,23 @@ export function AgentAsk({
                 <SparklesIcon size={16} aria-hidden="true" />
               )
             }
+            data-ask-draggable={active ? "" : undefined}
+            style={
+              active
+                ? { touchAction: "none", userSelect: "none", cursor: "grab" }
+                : undefined
+            }
+            title={
+              active
+                ? `Ask ${name} · drag onto an item to ask about it`
+                : undefined
+            }
+            onPointerDown={drag.begin}
+            onClickCapture={drag.suppressClick}
+            onDragStart={(event) => event.preventDefault()}
+            onDragOver={drag.onDragOver}
+            onDragLeave={drag.onDragLeave}
+            onDrop={drag.onDrop}
           />
         }
         bodyLayout="flex"
@@ -349,6 +400,16 @@ export function AgentAsk({
                     agent={conversation.agent}
                     firstSend={conversation.firstSend ?? false}
                     extensions={extensions}
+                    onPostBack={(target) => {
+                      closeForHandoff();
+                      void navigation.open(target).then((result) => {
+                        if (result.status === "failed")
+                          notify(
+                            "The source couldn’t open. Your draft is saved there.",
+                            "error",
+                          );
+                      });
+                    }}
                     onOpenChat={() => openChat(conversation.channel.id)}
                     onArchive={
                       handoff?.session === session && !handoff.lifecycleDialog
@@ -462,6 +523,11 @@ export function AgentAsk({
                           agent: { pubkey: active.pubkey, name },
                         });
                     }}
+                    droppedLink={
+                      droppedLink?.agent === active?.pubkey
+                        ? droppedLink
+                        : undefined
+                    }
                   />
                 )}
               </motion.div>
@@ -492,6 +558,7 @@ function AgentAskContent({
   setBusy,
   onStartFailed,
   showChat,
+  droppedLink,
 }: {
   choices: ReturnType<typeof useAgentChoices>;
   agents: ReturnType<typeof useAgentChoices>["selectable"];
@@ -511,6 +578,7 @@ function AgentAskContent({
   setBusy: (busy: boolean) => void;
   onStartFailed: (channelId: string) => void;
   showChat: (chat: ChannelSummary, firstSend?: boolean) => void;
+  droppedLink: MessageComposerProps["droppedLink"];
 }) {
   const { scope, sidebarPreferences: preferences } = session;
   const recentChatsId = useId();
@@ -621,6 +689,7 @@ function AgentAskContent({
                   </SurfaceButton>
                 ),
                 draftKey: "ask",
+                droppedLink,
                 recipient: { pubkey: active.pubkey, name },
                 onBusyChange: setBusy,
                 onConfirmed: (id) => void fileChat(id, project),
