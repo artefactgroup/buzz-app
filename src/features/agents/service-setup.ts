@@ -1,7 +1,15 @@
-import { createLocalAgentActivity } from "./local-activity";
+// The agents service with an example agent type, over the fakes in
+// `service-testing`, as its test files set it up.
 import { Context } from "@deepseek-ai/cordis";
 import { expect, vi } from "vitest";
-import type { RelayEvent } from "../relay/events";
+import { TypeSafeKeys } from "../../bundled/typesafe/key";
+import { typesafeProvider } from "../../bundled/typesafe";
+import { DecisionsService } from "../decisions/service";
+import { eventDto, type RelayEvent } from "../relay/events";
+import type { LiveBatch } from "../relay/incoming";
+import { keypair, message } from "../relay/testing";
+import type { DeviceSettings } from "../../shared/device-settings";
+import { createLocalAgentActivity } from "./local-activity";
 import type { AgentIdentity } from "./native";
 import {
   type Agent,
@@ -9,23 +17,20 @@ import {
   type AgentType,
   type ConfigBinding,
   type Delivery,
+  type Trigger,
 } from "./service";
-import { DecisionsService } from "../decisions/service";
-import { TypeSafeKeys } from "../../bundled/typesafe/key";
-import { typesafeProvider } from "../../bundled/typesafe";
-import type { AgentStore } from "./state";
-import { memoryStorage } from "./test-fakes";
-import type { DeviceSettings } from "../../shared/device-settings";
 import {
   bot,
   channel,
+  event,
   fakeCommunities,
   fakeNative,
   fakeRelay,
+  proven,
   viewer,
 } from "./service-testing";
-
-// The agents service set up over its fakes, shared by its tests.
+import type { AgentStore } from "./state";
+import { memoryStorage } from "./test-fakes";
 export type Config = { reply: string };
 /** Turns on a plugin that shows Attention, as the Attention plugin does. */
 export const showAttention = (ctx: Context, revision: string) =>
@@ -290,6 +295,9 @@ export async function setup({
   };
 }
 
+/** Lets every pending promise chain finish: a macrotask runs only after the
+ * microtask queue is empty, so this does not depend on how fast runners are. */
+export const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
 /** A relay agent the owner runs on this device. */
 export const echo = {
   pubkey: bot,
@@ -299,3 +307,79 @@ export const echo = {
   name: "Echo",
   deleted: false,
 };
+export const chat = {
+  "watch/chat": {
+    type: "event",
+    interest_id: "default",
+    enabled: true,
+    since: 1,
+    channels: [channel],
+    kinds: [9],
+  },
+} as const;
+export const author = keypair();
+/** An `auth` tag that claims the owner without its signature: it keeps
+ * someone else's mention on the mention path, where only the harness's check
+ * would refuse it. */
+export const forgedAuth = ["auth", viewer, "", "0".repeat(128)];
+/** `author`'s message as the owner's, which its tags direct as a mention:
+ * the same tags on anyone else's are heard as if untagged. */
+export const ownerMessage = (
+  ...args: Parameters<typeof message> extends [unknown, ...infer Rest]
+    ? Rest
+    : never
+) => {
+  const event = { ...eventDto(message(author, ...args)), pubkey: viewer };
+  proven.add(event);
+  return event;
+};
+/** A message in `channel` the relay signed and stored. */
+export const posted = (content: string, created_at: number) =>
+  eventDto(message(author, channel, content, created_at));
+/** What each run heard, a catch-up's events in order. */
+export const heard = (run: {
+  mock: { calls: readonly (readonly unknown[])[] };
+}) =>
+  run.mock.calls.flatMap(([input]) => {
+    const { trigger } = input as { trigger: Trigger };
+    return trigger.type === "catch-up"
+      ? trigger.events.map(({ event }) => event.content)
+      : trigger.type === "timer"
+        ? []
+        : trigger.type === "plugin" ||
+            trigger.type === "attention" ||
+            trigger.type === "source"
+          ? [trigger.text]
+          : [trigger.event.content];
+  });
+/** Each run's trigger type, and how many events a catch-up had. */
+export const turns = (run: {
+  mock: { calls: readonly (readonly unknown[])[] };
+}) =>
+  run.mock.calls.map(([input]) => {
+    const { trigger } = input as { trigger: Trigger };
+    return trigger.type === "catch-up"
+      ? `catch-up ${trigger.slug} ${trigger.events.length}${trigger.skipped ? " skipped" : ""}`
+      : trigger.type;
+  });
+export const nowSeconds = () => Math.floor(Date.now() / 1000);
+
+/** The handle of the agent's next run, from a mention. */
+export async function handleOf(
+  run: ReturnType<typeof vi.fn<(delivery: Delivery<Config>) => void>>,
+  emit: (batch: LiveBatch) => void,
+) {
+  emit({
+    events: [
+      event("hi", {
+        pubkey: viewer,
+        tags: [
+          ["h", channel],
+          ["p", bot],
+        ],
+      }),
+    ],
+  });
+  await vi.waitFor(() => expect(run).toHaveBeenCalled());
+  return run.mock.calls.at(-1)?.[0].agent as Delivery["agent"];
+}

@@ -14,6 +14,7 @@ import type {
   Membership,
   PortableAgents,
 } from "./native";
+import type { AgentConfigStore } from "./agent-config";
 import type { AgentCommunities } from "./service";
 
 export const steps: string[] = [];
@@ -633,4 +634,97 @@ export function fakeNative(identities: AgentIdentity[] = []) {
     keepAwake: vi.fn(async (_: boolean) => {}),
   } satisfies AgentsNative;
   return native;
+}
+
+// The service tests' module mocks. Each test file declares them with vi.mock
+// (see `service.test.ts`), and its factories import what they replace with from
+// here, so every file runs the service over the same fakes.
+
+// Cleanup's channel step has its own coverage (relay-removal); here only its
+// place in the order matters.
+/** Owner messages a test treats as the relay's verified records. */
+export const proven = new WeakSet<object>();
+export const leaveChannels = vi.fn();
+// The viewer's kind 30177 records, as the community's outbox writes them.
+export const records = {
+  publish: vi.fn(),
+  remove: vi.fn(),
+  removeAgent: vi.fn(),
+  unshare: vi.fn(),
+};
+// Each community's config channels, when a test brings them up: the service's
+// own wiring, with the relay's channel work stubbed.
+export const coordinators = {
+  make: undefined as
+    | undefined
+    | ((
+        community: string,
+        store: AgentConfigStore,
+        changed?: () => void,
+      ) => unknown),
+};
+// Agents whose profile proves this owner (NIP-OA), by pubkey, for tests
+// whose owner key signs nothing.
+export const attested = new Map<string, string>();
+
+export const mockedEvents = (actual: typeof import("../relay/events")) => ({
+  ...actual,
+  hasEventProof: (event: Parameters<typeof actual.hasEventProof>[0]) =>
+    proven.has(event) || actual.hasEventProof(event),
+});
+export const mockedCommunityConfig = (
+  actual: typeof import("./community-config"),
+) => ({
+  ...actual,
+  communityConfig: (
+    ...args: Parameters<typeof actual.communityConfig>
+  ): ReturnType<typeof actual.communityConfig> =>
+    coordinators.make
+      ? Promise.resolve(
+          coordinators.make(
+            args[0].community,
+            args[0].store,
+            args[0].changed,
+          ) as never,
+        )
+      : actual.communityConfig(...args),
+});
+export const mockedRelayRemoval = (
+  actual: typeof import("./relay-removal"),
+) => ({
+  // The real archive step, over the fake community's archives.
+  archiveAgent: actual.archiveAgent,
+  removeAgentFromChannels: leaveChannels,
+  publishAgentRecord: records.publish,
+  deleteAgentRecord: records.remove,
+  removeRelayAgent: records.removeAgent,
+});
+export const mockedOwnerAttestation = (
+  actual: typeof import("./owner-attestation"),
+) => ({
+  ...actual,
+  attestedOwner: async (event: Parameters<typeof actual.attestedOwner>[0]) =>
+    attested.get(event.pubkey) ?? actual.attestedOwner(event),
+});
+
+/** Puts the mocks' fakes back before each test, as `beforeEach` does. */
+export function resetMocks() {
+  vi.useRealTimers();
+  steps.length = 0;
+  leaveChannels.mockReset();
+  leaveChannels.mockImplementation(async () => void steps.push("channels"));
+  records.publish.mockReset();
+  records.publish.mockImplementation(async () => {});
+  records.remove.mockReset();
+  records.remove.mockImplementation(async () => void steps.push("record"));
+  records.removeAgent.mockReset();
+  records.removeAgent.mockImplementation(async () => void steps.push("leave"));
+  records.unshare.mockReset();
+  records.unshare.mockImplementation(async () => void steps.push("unshare"));
+}
+/** Undoes what a test changed, as `afterEach` does. */
+export function cleanUp() {
+  vi.useRealTimers();
+  vi.unstubAllEnvs();
+  attested.clear();
 }

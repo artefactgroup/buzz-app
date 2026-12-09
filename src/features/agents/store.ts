@@ -187,6 +187,19 @@ export type AgentRecord = Readonly<{
   /** Where its attention is stored: absent for this record, "relay" for its
    * attention channel, whose set `attention` and `skipped` then mirror. */
   attentionStorage?: "relay";
+  /** The attention channel this device sent the agent's add to, saved
+   * before the add and cleared by the switch (or by an add that failed).
+   * Until then its attention takes no edits here: the community's copy may
+   * already be the one that counts. */
+  attentionJoining?: string;
+  /** The head the move wrote for each slug it staged, saved with
+   * `attentionJoining` and cleared with it. */
+  attentionStaged?: Readonly<Record<string, string>>;
+  /** Runtime removals a move refused (a source that completed, a timer
+   * that ran out): each slug's head as the move staged it. Each is made in
+   * its community at that head only, and kept until it lands or is
+   * refused; an add that failed makes them here. */
+  attentionRefused?: Readonly<Record<string, string>>;
 }>;
 type Stored = { version: 1; agents: Record<string, AgentRecord> };
 
@@ -214,6 +227,13 @@ const group = (value: AttentionValue) =>
 
 /** Reads every record. An attention object a reader would not apply is skipped
  * and reported, never dropped. */
+
+/** Whether `value` maps slugs to head ids. */
+const heads = (value: unknown): value is Record<string, string> =>
+  !!value &&
+  typeof value === "object" &&
+  Object.values(value).every((head) => typeof head === "string");
+
 export function readRecords(storage: AgentStore): Record<string, AgentRecord> {
   const stored: Record<string, AgentRecord> = { ...legacyRecords(storage) };
   for (const key of storage.keys()) {
@@ -227,6 +247,12 @@ export function readRecords(storage: AgentStore): Record<string, AgentRecord> {
     if (read) records[key] = read;
   }
   return records;
+}
+
+/** Whether this device stores a record for `key`, as against the type's
+ * defaults kept in memory until a save. */
+export function hasRecord(storage: AgentStore, key: AgentKey): boolean {
+  return storage.get(recordKey(key)) !== null || key in legacyRecords(storage);
 }
 
 function parsed(text: string | null): unknown {
@@ -413,7 +439,15 @@ function readRecord(
     ...(record.attentionEnabled === true ? { attentionEnabled: true } : {}),
     ...(record.attentionStorage === "relay"
       ? { attentionStorage: "relay" as const }
-      : {}),
+      : typeof record.attentionJoining === "string"
+        ? { attentionJoining: record.attentionJoining }
+        : {}),
+    ...(heads(record.attentionStaged) && {
+      attentionStaged: record.attentionStaged,
+    }),
+    ...(heads(record.attentionRefused) && {
+      attentionRefused: record.attentionRefused,
+    }),
   };
 }
 

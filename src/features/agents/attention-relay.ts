@@ -14,6 +14,7 @@ import {
   ATTENTION_SCHEMA_V2,
   calendar,
   CONTENT_BYTES,
+  group,
   recordProblem,
   settleRecords,
   unstorable,
@@ -580,6 +581,122 @@ export async function publishChange(
   throw new AttentionError("conflict", `${slug} already exists; show it again`);
 }
 
+/** How a relay set differs from `attention`: objects missing or different
+ * there, objects only there, and records it skipped. */
+export function compareAttention(
+  attention: AgentRecord["attention"],
+  set: AttentionSet,
+): AttentionMigration {
+  const sorted = (slugs: Iterable<string>) => [...slugs].sort();
+  const extra = sorted(
+    Object.keys(set.attention).filter((slug) => !attention[slug]),
+  );
+  const named = namedInterests(attention);
+  const different = sorted(
+    Object.values(attention)
+      .filter(
+        ({ slug, value }) =>
+          !set.attention[slug] || !sameValue(set.attention[slug].value, value),
+      )
+      .map(({ slug }) => slug),
+  );
+  const skipped = sorted(Object.keys(set.skipped));
+  return {
+    // The same set, but for an Interest a watch here names, which it keeps.
+    migrated:
+      !different.length &&
+      !skipped.length &&
+      extra.every((slug) => named.has(slug)),
+    different,
+    extra,
+    kept: extra.filter((slug) => named.has(slug)),
+    skipped,
+  };
+}
+
+/** What moving an agent's attention to the relay found. It moved only when
+ * the relay set came back the same as the record. */
+export type AttentionMigration = Readonly<{
+  migrated: boolean;
+  /** Objects the relay is missing or holds another value of. */
+  different: readonly string[];
+  /** Objects only the relay holds. */
+  extra: readonly string[];
+  /** The Interests in `extra` that a watch here names: the move keeps them. */
+  kept: readonly string[];
+  /** Records the relay holds that it could not read. */
+  skipped: readonly string[];
+}>;
+
+/** What makes `set`, the set of an attention channel the agent is not in
+ * (Turning relay storage on, step 2), this device's set: each local object
+ * the community lacks or holds another value of, and a removal of each
+ * readable record only the community holds, but an Interest a watch here
+ * names. Nothing reads that channel (Reading attention, Find), so this
+ * reverts nothing live. */
+export function stagingWrites(
+  attention: AgentRecord["attention"],
+  set: AttentionSet,
+): AttentionEdit[] {
+  const found = compareAttention(attention, set);
+  const kept = Object.fromEntries(
+    found.kept.flatMap((slug) => {
+      const object = set.attention[slug];
+      return object ? [[slug, object]] : [];
+    }),
+  );
+  return ordered(attention, { ...kept, ...attention }, [
+    ...new Set([
+      ...found.different,
+      ...found.extra.filter((slug) => !found.kept.includes(slug)),
+      // A record this app can't read is replaced or removed too: staging is
+      // exactly this device's set.
+      ...found.skipped,
+    ]),
+  ]);
+}
+
+/** The writes for `slugs`, each to its value in `attention` or a removal,
+ * after a check that `after`, the community's objects once they land, stays
+ * within its limits. */
+function ordered(
+  attention: AgentRecord["attention"],
+  after: AgentRecord["attention"],
+  slugs: readonly string[],
+): AttentionEdit[] {
+  // A writer refuses a change over a limit (NIP-AP Limits): count what the
+  // community holds once the move is done, before anything is written.
+  const counts = { Interests: 0, watches: 0 };
+  for (const { value } of Object.values(after)) counts[group(value)]++;
+  for (const [kind, count] of Object.entries(counts))
+    if (count > OBJECT_LIMIT)
+      throw new AttentionError(
+        "invalid",
+        `The move would leave ${count} ${kind} in its community, over the limit of ${OBJECT_LIMIT}; remove some first`,
+      );
+  // Removed watches, Interests, watches, then removed Interests, so a move
+  // that stops leaves no watch without its Interest.
+  return slugs
+    .map((slug) => ({ slug, value: attention[slug]?.value ?? null }))
+    .sort((a, b) =>
+      rank(a) !== rank(b) ? rank(a) - rank(b) : a.slug < b.slug ? -1 : 1,
+    );
+}
+
+/** The slug of each Interest a watch in `attention` names. */
+const namedInterests = (attention: AgentRecord["attention"]) =>
+  new Set(
+    Object.values(attention).flatMap(({ value }) =>
+      value.type === "interest" ? [] : [`interest/${value.interest_id}`],
+    ),
+  );
+
+/** Publish order: removed watches, Interests, watches, removed Interests. */
+const rank = ({ slug, value }: AttentionEdit) => {
+  const interest = slug.startsWith("interest/");
+  return value === null ? (interest ? 3 : 0) : interest ? 1 : 2;
+};
+
 /** The sync filter for one attention channel (Writing attention, step 1). */
 export const syncFilter = (channel: string) => ({
   artifact: "current" as const,
@@ -674,9 +791,12 @@ export function relayAttention(input: {
   reported(): void;
   signal: AbortSignal;
   retryMs?: number;
+  /** A complete set already read from the channel, which runs until the
+   * first sync here replaces it (Reader step 5: a kept complete set). */
+  initial?: AttentionSet;
 }): RelayAttention {
   const { signal, retryMs = 30_000 } = input;
-  let set: AttentionSet | undefined;
+  let set: AttentionSet | undefined = input.initial;
   const unsupported = input.artifactSync
     ? undefined
     : "This community can't store attention";
@@ -831,6 +951,11 @@ export function relayAttention(input: {
     }
     if (run !== generation || signal.aborted) return;
     close();
+    // A kept set from another channel is not this one's.
+    if (set && set.channel !== id) {
+      set = undefined;
+      input.reported();
+    }
     let opened: ArtifactSyncView;
     try {
       opened = input.sync(syncFilter(id));

@@ -465,6 +465,12 @@ async function relayAuthority(fetch, relay, signal) {
     artifactSync: nip11.artifacts?.sync?.version === 1,
     artifactSummaries: nip11.artifacts?.summary?.version === 1,
     artifactFrameBytes: artifactFrameLimit(nip11),
+    // The largest set one sync serves (`artifacts.sync.max_events`).
+    ...(nip11.artifacts?.sync?.version === 1 &&
+    Number.isSafeInteger(nip11.artifacts.sync.max_events) &&
+    nip11.artifacts.sync.max_events > 0
+      ? { artifactSyncMaxEvents: nip11.artifacts.sync.max_events }
+      : {}),
     artifactSupport:
       Array.isArray(nip11.supported_extensions) &&
       nip11.supported_extensions.includes("nip-ar"),
