@@ -8402,7 +8402,6 @@ export class AgentsService extends Service implements Agents {
       const writes = stagingWrites(attention, back);
       if (writes.length) {
         const written = await publish(back, writes);
-        back = await readSet();
         // A removal an earlier try refused belongs to the registration this
         // try wrote for its slug, saved before anything else here can stop.
         // One this try left alone keeps its head: if another writer replaced
@@ -8424,6 +8423,7 @@ export class AgentsService extends Service implements Agents {
               }
             : (current ?? null),
         );
+        back = await readSet();
       }
       // Another writer changed the set meanwhile: nothing switches, and the
       // next try writes it again.
