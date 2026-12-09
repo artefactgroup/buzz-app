@@ -8401,8 +8401,29 @@ export class AgentsService extends Service implements Agents {
       // there, records this app can't read included.
       const writes = stagingWrites(attention, back);
       if (writes.length) {
-        await publish(back, writes);
+        const written = await publish(back, writes);
         back = await readSet();
+        // A removal an earlier try refused belongs to the registration this
+        // try wrote for its slug, saved before anything else here can stop.
+        // One this try left alone keeps its head: if another writer replaced
+        // it, the switch drops it (endMark).
+        const rebound = (refused: Readonly<Record<string, string>>) =>
+          Object.fromEntries(
+            Object.entries(refused).map(([slug, head]) => [
+              slug,
+              written.get(slug)?.head ?? head,
+            ]),
+          );
+        await this.changeNow(key, async (current) =>
+          current?.attentionRefused &&
+          current.attentionStorage !== "relay" &&
+          writes.some((write) => current.attentionRefused?.[write.slug])
+            ? {
+                ...current,
+                attentionRefused: rebound(current.attentionRefused),
+              }
+            : (current ?? null),
+        );
       }
       // Another writer changed the set meanwhile: nothing switches, and the
       // next try writes it again.
@@ -8427,17 +8448,8 @@ export class AgentsService extends Service implements Agents {
             "Another Buzz on this device changed its attention; restart Buzz to move it",
           );
         earlier = current.attentionJoining === channel;
-        // This try staged each value again, so a removal an earlier try
-        // refused belongs to its new head.
-        const refused = Object.fromEntries(
-          Object.keys(current.attentionRefused ?? {}).flatMap((slug) =>
-            staged[slug] ? [[slug, staged[slug]]] : [],
-          ),
-        );
-        const { attentionRefused: _, ...rest } = current;
         return {
-          ...rest,
-          ...(Object.keys(refused).length && { attentionRefused: refused }),
+          ...current,
           attentionJoining: channel,
           attentionStaged: staged,
         };

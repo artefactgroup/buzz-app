@@ -1062,6 +1062,7 @@ it.each([
   ["keeps", "saved again before the write is tried again"],
   ["leaves", "when the community refuses the agent's write"],
   ["switches over", "saved again elsewhere before the switch"],
+  ["restages and switches over", "saved again elsewhere before a restage"],
 ] as const)(
   "%s a spent timer whose removal a move refused, %s",
   async (mode, _when) => {
@@ -1098,13 +1099,13 @@ it.each([
     const real = find.getMockImplementation() as (
       ...args: unknown[]
     ) => Promise<{ members: readonly string[] }[]>;
+    const hidden = async (...args: unknown[]) =>
+      (await real(...args)).map((channel) => ({
+        ...channel,
+        members: channel.members.filter((key) => key !== bot),
+      }));
     f.run.mockImplementationOnce(async () => {
-      find.mockImplementation(async (...args: unknown[]) =>
-        (await real(...args)).map((channel) => ({
-          ...channel,
-          members: channel.members.filter((key) => key !== bot),
-        })),
-      );
+      find.mockImplementation(hidden);
       await expect(f.service.migrateAttention(bot)).rejects.toThrow(
         "The agent is not in its attention channel yet",
       );
@@ -1151,9 +1152,17 @@ it.each([
     };
     // Another writer's registration with the same value, which the switch
     // adopts: the refusal was of the one this device staged.
-    if (mode === "switches over") {
+    if (mode !== "removes" && mode !== "keeps" && mode !== "leaves") {
       await f.seed("watch/once", timer);
       const seeded = f.heads.get(d)?.id;
+      // A try that stages again writes nothing for the same value.
+      if (mode === "restages and switches over") {
+        find.mockImplementation(hidden);
+        await expect(f.service.migrateAttention(bot)).rejects.toThrow(
+          "The agent is not in its attention channel yet",
+        );
+        find.mockImplementation(real);
+      }
       await expect(f.service.migrateAttention(bot)).resolves.toMatchObject({
         migrated: true,
       });
@@ -2228,6 +2237,63 @@ it("takes edits here again after an add that failed", async () => {
   expect(f.roster()).toEqual([viewer]);
   await f.service.save(bot, { attention: { "interest/default": null } });
   expect(f.service.find(bot)?.attention["interest/default"]).toBeUndefined();
+});
+
+it("makes here a removal that waited on a first add that failed, then moves the value saved again", async () => {
+  vi.useFakeTimers({ now: 1_000_000_000 });
+  const timer = {
+    type: "timer" as const,
+    interest_id: "default",
+    prompt: "tick",
+    enabled: true,
+    interval_secs: 60,
+    armed_at: 1_000_000,
+    max_occurrences: 1,
+    expires_at: null,
+  };
+  const f = await relayAttentionSetup({
+    enabled: true,
+    device: {
+      ...deviceHere(),
+      "watch/once": { slug: "watch/once", value: timer, modifiedAt: 1 },
+    },
+  });
+  const admin = f.session.memberAdministration as {
+    run: (...args: unknown[]) => Promise<void>;
+  };
+  const run = admin.run;
+  let fail: (() => void) | undefined;
+  admin.run = () =>
+    new Promise((_, reject) => {
+      fail = () => reject(new Error("refused"));
+    });
+  void f.service.migrateAttention(bot).catch(() => {});
+  await vi.waitFor(() => expect(fail).toBeDefined());
+  // The timer's last task ends while the add is in flight: its removal
+  // waits for the move.
+  f.run.mockImplementationOnce(async () => {});
+  await vi.advanceTimersByTimeAsync(61_000);
+  expect(f.run).toHaveBeenCalledTimes(1);
+  expect(f.service.find(bot)?.attention["watch/once"]).toBeDefined();
+  // The add fails: the removal is made here.
+  fail?.();
+  await vi.waitFor(() =>
+    expect(f.service.find(bot)?.attention["watch/once"]).toBeUndefined(),
+  );
+  // Saved again here, the same value moves and stays.
+  admin.run = run;
+  await f.service.save(bot, { attention: { "watch/once": timer } });
+  const deletes = () =>
+    [...f.agentWrites(), ...f.ownerWrites].filter((written) =>
+      written.tags?.some(([key, value]) => key === "op" && value === "delete"),
+    ).length;
+  const before = deletes();
+  await expect(f.service.migrateAttention(bot)).resolves.toMatchObject({
+    migrated: true,
+  });
+  await vi.advanceTimersByTimeAsync(120_000);
+  expect(deletes()).toBe(before);
+  expect(f.service.find(bot)?.attention["watch/once"]).toBeDefined();
 });
 
 it("adopts another device's finished move over this device's stopped one, writing nothing", async () => {
