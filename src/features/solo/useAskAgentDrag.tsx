@@ -1,6 +1,7 @@
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
   type MouseEvent,
@@ -225,9 +226,15 @@ export function useAskAgentDrag({
       event.stopPropagation();
     }
   };
-  const bounds =
-    dropTarget?.getBoundingClientRect() ??
-    (!preview?.denied && preview?.target?.element.getBoundingClientRect());
+  const outlined = dropTarget ?? (!preview?.denied && preview?.target?.element);
+  useLayoutEffect(() => {
+    const outline = styles.outline;
+    if (!outlined || !outline) return;
+    // Paint with the target so its scroll clipping, masks and overlapping chrome
+    // also apply to the outline. Only the dragged avatar belongs above the app.
+    outlined.classList.add(outline);
+    return () => outlined.classList.remove(outline);
+  }, [outlined]);
   return {
     begin,
     suppressClick,
@@ -257,21 +264,9 @@ export function useAskAgentDrag({
       acceptDrop({ uri });
     },
     overlay:
-      (preview || bounds) &&
+      preview &&
       createPortal(
         <div className={styles.overlay}>
-          {bounds && (
-            <span
-              className={styles.outline}
-              aria-hidden="true"
-              style={{
-                left: bounds.left,
-                top: bounds.top,
-                width: bounds.width,
-                height: bounds.height,
-              }}
-            />
-          )}
           {preview && (
             <>
               <span
