@@ -4,14 +4,15 @@
     position: fixed;
     top: 0;
     left: 0;
-    z-index: 1000;
+    z-index: var(--layer-tooltip);
     pointer-events: none;
     box-sizing: border-box;
     border-radius: var(--radius-pill);
     padding: var(--space-1) var(--space-3);
-    background: var(--affordance-accent);
-    color: var(--text-primary);
-    opacity: 0.85;
+    background: var(--affordance-prominent);
+    color: var(--text-on-prominent);
+    box-shadow: var(--shadow-sm);
+    max-width: calc(100vw - 2 * var(--space-2));
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -19,7 +20,7 @@
   }
   .buzz-tab-drag-insertion {
     position: fixed;
-    z-index: 1000;
+    z-index: var(--layer-tooltip);
     pointer-events: none;
     width: var(--size-drop-line);
     transform: translateX(-50%);
@@ -28,7 +29,7 @@
   }
   .buzz-tab-drag-edge {
     position: fixed;
-    z-index: 1000;
+    z-index: var(--layer-tooltip);
     pointer-events: none;
     width: calc(var(--space-1) / 2);
     height: var(--space-6);
@@ -38,6 +39,10 @@
   }
   .buzz-tabs-tab[data-draggable] {
     cursor: grab;
+  }
+  .buzz-tab-drag-handle {
+    cursor: grab;
+    user-select: none;
   }
 }
 @layer utilities {

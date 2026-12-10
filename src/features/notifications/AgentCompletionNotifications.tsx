@@ -1,9 +1,18 @@
-import { useEffect } from "react";
+import { useEffect, useEffectEvent } from "react";
 import { isTauri } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import type { AppServices } from "../../app/services";
 import { useToastNotification } from "../../shared/design-system/ui/Toast";
 import { splitPartition } from "../relay/partition";
+import {
+  conversationTarget,
+  matchesConversation,
+} from "../channel-navigation/routes";
+import {
+  isAskWorkspace,
+  openAskChat,
+  viewedAskChat,
+} from "../solo/ask-workspace";
 import {
   bindAgentCompletionNotifications,
   completionBody,
@@ -20,16 +29,25 @@ export function AgentCompletionNotifications({
 }: {
   services: Pick<
     AppServices,
-    "agentActivity" | "agents" | "navigation" | "notifications"
+    "agentActivity" | "agents" | "navigation" | "notifications" | "relay"
   >;
 }) {
   const notify = useToastNotification();
+  const showCompletion = useEffectEvent(notify);
   useEffect(
     () =>
       bindAgentCompletionNotifications(services.agentActivity, {
         focused: () =>
           isTauri() ? getCurrentWindow().isFocused() : document.hasFocus(),
-        active: () => services.navigation.snapshot().entry.target,
+        active: () => {
+          const relay = services.relay.snapshot();
+          if (relay.status === "ready") {
+            const channelId = viewedAskChat(relay.session);
+            if (channelId)
+              return conversationTarget(relay.session.scope, channelId);
+          }
+          return services.navigation.snapshot().entry.target;
+        },
         target: (work) => completionTarget(work, splitPartition(work.scope)),
         desktop: (work, target) => {
           const name = agentName(services, work.agent);
@@ -56,18 +74,36 @@ export function AgentCompletionNotifications({
             playNotificationSound(
               resolveCategorySound(preferences.sounds, "agent"),
             );
-          notify(
+          showCompletion(
             completionToast(agentName(services, work.agent), work),
             work.state === "error" ? "error" : "success",
             {
               label: "View",
-              onClick: () =>
-                void services.navigation.open(target, { focus: "composer" }),
+              onClick: () => {
+                const relay = services.relay.snapshot();
+                if (
+                  target.kind === "conversation" &&
+                  !target.threadRootId &&
+                  relay.status === "ready" &&
+                  matchesConversation(
+                    target,
+                    relay.session.scope,
+                    target.channelId,
+                  ) &&
+                  isAskWorkspace(
+                    relay.session.sidebarPreferences.snapshot().data
+                      ?.assignments[target.channelId],
+                  ) &&
+                  openAskChat(relay.session, target.channelId)
+                )
+                  return;
+                void services.navigation.open(target, { focus: "composer" });
+              },
             },
           );
         },
       }),
-    [notify, services],
+    [services],
   );
   return null;
 }

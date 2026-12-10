@@ -6,7 +6,9 @@ export function TabDragFeedback({
   ghost,
   insertion,
   edge,
+  compact = false,
 }: {
+  compact?: boolean | undefined;
   edge?: { x: number; y: number } | undefined;
   label: string;
   ghost: { x: number; y: number; width: number; height: number };
@@ -18,9 +20,11 @@ export function TabDragFeedback({
         className="buzz-tab-drag-title text-body"
         aria-hidden="true"
         style={{
-          transform: `translate3d(${ghost.x}px, ${ghost.y}px, 0)`,
-          width: ghost.width,
-          height: ghost.height,
+          transform: compact
+            ? `translate3d(clamp(var(--space-2), calc(${ghost.x}px + var(--space-3)), calc(100vw - 100% - var(--space-2))), clamp(var(--space-2), calc(${ghost.y}px + var(--space-3)), calc(100vh - 100% - var(--space-2))), 0)`
+            : `translate3d(${ghost.x}px, ${ghost.y}px, 0)`,
+          width: compact ? undefined : ghost.width,
+          height: compact ? undefined : ghost.height,
         }}
       >
         {label}

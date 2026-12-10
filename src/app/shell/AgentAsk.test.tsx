@@ -2,12 +2,13 @@
 import "@testing-library/jest-dom/vitest";
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { ComponentProps } from "react";
 import { readyAgentChoices } from "../../features/agents/test-fakes";
 import type { MessageComposerProps } from "../../features/messages/MessageComposer";
 import type { Navigation } from "../../features/navigation/controller";
 import type { RelaySession } from "../../features/relay/session";
+import { createRelaySession } from "../../features/relay/session";
 import { askWorkspaceId } from "../../features/solo/ask-workspace";
 import { registerAskSidePane } from "../../features/solo/ask-side-pane";
 import type { SoloDraft } from "../../features/solo/SoloDraft";
@@ -38,8 +39,19 @@ vi.mock("../../features/messages/MessageComposer", () => ({
   ),
 }));
 
+beforeEach(() => {
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      observe() {}
+      disconnect() {}
+    },
+  );
+});
+
 afterEach(() => {
   cleanup();
+  vi.unstubAllGlobals();
   sessionStorage.clear();
   localStorage.clear();
 });
@@ -95,6 +107,7 @@ function fixture(recentCount = 0) {
         "archived-chat": askWorkspaceId(first.pubkey),
         "second-chat": askWorkspaceId(second.pubkey),
       },
+      muted: [],
     },
   };
   const history = {
@@ -116,6 +129,7 @@ function fixture(recentCount = 0) {
   const ensure = async () => {};
   const typing = [{ pubkey: second.pubkey, channelId: "second-chat" }];
   const session = {
+    unread: createRelaySession(null).session.unread,
     scope: "wss://ask-inline-agent-picker.test:viewer",
     typing: { subscribe, snapshot: () => typing },
     agentChoices: {

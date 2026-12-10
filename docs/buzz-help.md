@@ -459,8 +459,16 @@ if that desktop app is up and running.
   **Edit list** controls which agents appear without deleting their chats.
   Ask shows unarchived chats in one scrolling list. Arrow keys move within
   your question; Down at the end selects the first recent chat, and Up returns.
+  A dot beside a recent chat means it has unread responses. Reading them in
+  Ask clears their unread state, which is shared with Activity.
+  If your local agent finishes while you are elsewhere, the usual Solo
+  completion toast offers **View** to return to the Ask chat. It stays quiet
+  while that chat is open and follows your notification settings.
   New chats archive after seven days without messages. Choose
   **Chat actions → Move to workspace** to keep one permanently.
+  Drag a chat's top bar into the right panel's tab strip to dock it there, or
+  to the conversation's right edge to open that panel. Escape cancels the drag.
+  **Chat actions → Open chat in side panel** does the same without dragging.
 - The existing Bestie conversation appears in **Direct messages**, with its
   history, drafts and workspace filing intact. Saved Bestie links open that
   same conversation. Bestie settings, memory and check-ins keep working.

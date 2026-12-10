@@ -1,4 +1,6 @@
 import { ChannelCopyLinkMenuItem } from "../../bundled/channels/ChannelCopyLinkMenuItem";
+import { MessageEditScope } from "./MessageEditScope";
+import { Reading, readingPositioned } from "./use-reading";
 import { useLifecycleOffer } from "../../bundled/channels/useLifecycleOffer";
 import { LayoutGroup, motion, useReducedMotion } from "motion/react";
 import { isAskWorkspace } from "../solo/ask-workspace";
@@ -21,6 +23,7 @@ import {
   useRef,
   useState,
   useSyncExternalStore,
+  type PointerEvent,
 } from "react";
 import { avatarMedia } from "../../shared/avatar-source";
 import {
@@ -70,6 +73,7 @@ export function AskConversation({
   onBack,
   onOpenChat,
   onOpenSidePane,
+  onDockDrag,
   onArchive,
   onOpenLink,
 }: {
@@ -82,6 +86,7 @@ export function AskConversation({
   onBack(): void;
   onOpenChat(): void;
   onOpenSidePane?: (() => void) | undefined;
+  onDockDrag?: ((event: PointerEvent<HTMLElement>) => void) | undefined;
   onArchive?: ((channel: ChannelSummary) => void) | undefined;
   onOpenLink(url: string): boolean;
 }) {
@@ -134,6 +139,7 @@ export function AskConversation({
       .catch(() => {});
   }, [session, authors]);
   const scroll = useRef<HTMLElement>(null);
+  const settled = useRef(false);
   const reduceMotion = useReducedMotion();
   const previousRows = useRef<{
     ids: ReadonlySet<string>;
@@ -177,6 +183,7 @@ export function AskConversation({
     };
   });
   useLayoutEffect(() => {
+    settled.current = history.status === "ready" && !history.loadingOlder;
     const node = scroll.current;
     if (!node || !latestId) return;
     const initial = !initialized.current;
@@ -200,7 +207,15 @@ export function AskConversation({
     } else if (initial) {
       node.scrollTop = node.scrollHeight - node.clientHeight;
     }
-  }, [firstSend, history.loadingOlder, latestId, latestPromptId, reduceMotion]);
+    readingPositioned(node);
+  }, [
+    firstSend,
+    history.status,
+    history.loadingOlder,
+    latestId,
+    latestPromptId,
+    reduceMotion,
+  ]);
 
   const activity = (
     <TypingIndicator
@@ -214,201 +229,222 @@ export function AskConversation({
     />
   );
   return (
-    <div className="flex h-[var(--ask-max-height)] min-h-0 flex-col gap-2">
-      <PanelHeader
-        variant="card"
-        title={<PanelHeaderLabel title={channel.name} />}
-        navigation={
-          <IconButton
-            aria-label="Back to Ask"
-            icon={<CaretLeftIcon size={16} aria-hidden="true" />}
-            onClick={onBack}
-          />
-        }
-        actions={
-          <>
-            <MenuRoot modal={false}>
-              <MenuTrigger
-                render={
-                  <IconButton
-                    ref={actionsTrigger}
-                    aria-label="Chat actions"
-                    title="Chat actions"
-                    variant="glass"
-                    shape="round"
-                    size="sm"
-                    icon={<DotsThreeIcon size={16} aria-hidden="true" />}
-                  />
-                }
-              />
-              <MenuPopup aria-label="Chat actions" align="end">
-                {onOpenSidePane && (
-                  <MenuItem onClick={onOpenSidePane}>
-                    <MenuIcon>
-                      <SidebarRightIcon size={14} />
-                    </MenuIcon>
-                    Open chat in side panel
-                  </MenuItem>
-                )}
-                <MenuSubmenu>
-                  <MenuSubmenuTrigger
-                    disabled={
-                      !preferences.writable ||
-                      moving ||
-                      !isAskWorkspace(sidebar.data?.assignments[channel.id])
-                    }
-                  >
-                    <MenuIcon>
-                      <FolderSimpleIcon size={14} />
-                    </MenuIcon>
-                    Move to workspace
-                  </MenuSubmenuTrigger>
-                  <MenuSubmenuPopup aria-label="Move to workspace">
-                    {workspaces.map(({ id, name }) => (
-                      <MenuItem
-                        key={id}
-                        onClick={() => void moveToWorkspace(id)}
-                      >
-                        {name}
-                      </MenuItem>
-                    ))}
-                    <MenuItem onClick={() => setCreatingWorkspace(true)}>
-                      New workspace
-                    </MenuItem>
-                  </MenuSubmenuPopup>
-                </MenuSubmenu>
-                <ChannelCopyLinkMenuItem channelId={channel.id} />
-                {onArchive && !channel.cached && !channel.readOnly && (
-                  <ArchiveAskChat
-                    session={session}
-                    channel={channel}
-                    onArchive={() => onArchive(channel)}
-                  />
-                )}
-              </MenuPopup>
-            </MenuRoot>
-            {creatingWorkspace && (
-              <NewWorkspace
-                session={session}
-                moveConversation
-                finalFocus={actionsTrigger}
-                close={() => setCreatingWorkspace(false)}
-                create={async (section) => {
-                  await keepChat();
-                  await preferences.createAndAssign(channel.id, section);
-                }}
-                onCreated={onOpenChat}
-              />
-            )}
-          </>
-        }
-      />
-      {channel.archived && (
-        <p className="text-body-sm text-subtle">
-          This chat is archived and read-only.
-        </p>
-      )}
-
-      <div className="flex min-h-0 flex-1 flex-col">
-        <LayoutGroup>
-          <motion.section
-            layoutScroll
-            ref={scroll}
-            aria-label="Chat messages"
-            tabIndex={0}
-            className="-mx-3 min-h-0 flex-1 [container-type:size] overflow-y-auto overscroll-contain px-4 [&_[data-conversation-activity]]:ps-1"
-          >
-            {history.status === "error" && (
-              <p className="px-2 text-body-sm text-subtle" role="status">
-                Chat history is unavailable.
-              </p>
-            )}
-            {history.status === "loading" && !history.rows.length && (
-              <p className="px-2 text-body-sm text-subtle" role="status">
-                Loading chat…
-              </p>
-            )}
-            {history.status === "ready" && history.hasMore && (
-              <div>
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  disabled={history.loadingOlder}
-                  onClick={() => {
-                    earlier.current = scroll.current?.scrollHeight;
-                    session.channels.loadOlder(channel.id);
-                  }}
-                >
-                  Load earlier messages
-                </Button>
-              </div>
-            )}
-            <div className="flex min-w-0 flex-col gap-4 py-2">
-              {exchanges.map((exchange) => {
-                const first = exchange[0];
-                const latest = exchange === exchanges.at(-1);
-                const anchor = latest && first?.id === latestPromptId;
-                return (
-                  <div
-                    key={first?.id}
-                    ref={anchor ? promptAnchor : undefined}
-                    className={
-                      anchor && reservePromptSpace
-                        ? "flex min-h-[calc(100cqh-var(--space-4))] flex-col gap-3"
-                        : "flex flex-col gap-3"
-                    }
-                  >
-                    {exchange.map((row) => (
-                      <AskMessage
-                        key={row.id}
-                        row={row}
-                        enter={
-                          !reduceMotion &&
-                          (previous
-                            ? !history.loadingOlder &&
-                              earlier.current === undefined &&
-                              !previous.ids.has(row.id) &&
-                              (row.createdAtMs ?? row.createdAt * 1000) >=
-                                previous.tailTime
-                            : firstSend)
-                        }
-                        session={session}
-                        profiles={profiles}
-                        agent={agent}
-                        extensions={extensions}
-                        onOpenLink={onOpenLink}
-                      />
-                    ))}
-                    {latest && activity}
-                  </div>
-                );
-              })}
-              {exchanges.length === 0 && activity}
-            </div>
-          </motion.section>
-        </LayoutGroup>
-      </div>
-      <div className="shrink-0" data-attachment-drop-zone="">
-        <MessageComposer
-          evidenceOwner={hostComposerProvenance}
+    <MessageEditScope>
+      <div
+        data-reading-surface=""
+        className="flex h-[var(--ask-max-height)] min-h-0 flex-col gap-2"
+      >
+        <Reading
           session={session}
-          scope={session.scope}
           channelId={channel.id}
-          channelName={channel.name}
-          disabled={!!channel.archived || !!channel.readOnly}
-          label={`Message ${agent.name}`}
-          placeholder={`Message ${agent.name}`}
-          compactPresentation
-          soloConversation
-          ownSoloConversation={ownSolo(channel, session.viewer)}
-          requireMention
-          defaultMention={agent}
-          focusRequest={1}
-          extensions={extensions}
-          onOpenLink={onOpenLink}
+          scroller={scroll}
+          settled={settled}
+          latestMessageId={latestId}
+          catchUpMessageId={
+            rows.filter((row) => !row.threadRootId && !row.replyParentId).at(-1)
+              ?.id
+          }
         />
+        <PanelHeader
+          variant="card"
+          title={<PanelHeaderLabel title={channel.name} />}
+          dragHandle={
+            onDockDrag
+              ? { label: "Drag to side panel", onPointerDown: onDockDrag }
+              : undefined
+          }
+          navigation={
+            <IconButton
+              aria-label="Back to Ask"
+              icon={<CaretLeftIcon size={16} aria-hidden="true" />}
+              onClick={onBack}
+            />
+          }
+          actions={
+            <>
+              <MenuRoot modal={false}>
+                <MenuTrigger
+                  render={
+                    <IconButton
+                      ref={actionsTrigger}
+                      aria-label="Chat actions"
+                      title="Chat actions"
+                      variant="glass"
+                      shape="round"
+                      size="sm"
+                      icon={<DotsThreeIcon size={16} aria-hidden="true" />}
+                    />
+                  }
+                />
+                <MenuPopup aria-label="Chat actions" align="end">
+                  {onOpenSidePane && (
+                    <MenuItem onClick={onOpenSidePane}>
+                      <MenuIcon>
+                        <SidebarRightIcon size={14} />
+                      </MenuIcon>
+                      Open chat in side panel
+                    </MenuItem>
+                  )}
+                  <MenuSubmenu>
+                    <MenuSubmenuTrigger
+                      disabled={
+                        !preferences.writable ||
+                        moving ||
+                        !isAskWorkspace(sidebar.data?.assignments[channel.id])
+                      }
+                    >
+                      <MenuIcon>
+                        <FolderSimpleIcon size={14} />
+                      </MenuIcon>
+                      Move to workspace
+                    </MenuSubmenuTrigger>
+                    <MenuSubmenuPopup aria-label="Move to workspace">
+                      {workspaces.map(({ id, name }) => (
+                        <MenuItem
+                          key={id}
+                          onClick={() => void moveToWorkspace(id)}
+                        >
+                          {name}
+                        </MenuItem>
+                      ))}
+                      <MenuItem onClick={() => setCreatingWorkspace(true)}>
+                        New workspace
+                      </MenuItem>
+                    </MenuSubmenuPopup>
+                  </MenuSubmenu>
+                  <ChannelCopyLinkMenuItem channelId={channel.id} />
+                  {onArchive && !channel.cached && !channel.readOnly && (
+                    <ArchiveAskChat
+                      session={session}
+                      channel={channel}
+                      onArchive={() => onArchive(channel)}
+                    />
+                  )}
+                </MenuPopup>
+              </MenuRoot>
+              {creatingWorkspace && (
+                <NewWorkspace
+                  session={session}
+                  moveConversation
+                  finalFocus={actionsTrigger}
+                  close={() => setCreatingWorkspace(false)}
+                  create={async (section) => {
+                    await keepChat();
+                    await preferences.createAndAssign(channel.id, section);
+                  }}
+                  onCreated={onOpenChat}
+                />
+              )}
+            </>
+          }
+        />
+        {channel.archived && (
+          <p className="text-body-sm text-subtle">
+            This chat is archived and read-only.
+          </p>
+        )}
+
+        <div className="flex min-h-0 flex-1 flex-col">
+          <LayoutGroup>
+            <motion.section
+              layoutScroll
+              ref={scroll}
+              aria-label="Chat messages"
+              tabIndex={0}
+              className="-mx-3 min-h-0 flex-1 [container-type:size] overflow-y-auto overscroll-contain px-4 [&_[data-conversation-activity]]:ps-1"
+            >
+              {history.status === "error" && (
+                <p className="px-2 text-body-sm text-subtle" role="status">
+                  Chat history is unavailable.
+                </p>
+              )}
+              {history.status === "loading" && !history.rows.length && (
+                <p className="px-2 text-body-sm text-subtle" role="status">
+                  Loading chat…
+                </p>
+              )}
+              {history.status === "ready" && history.hasMore && (
+                <div>
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    disabled={history.loadingOlder}
+                    onClick={() => {
+                      earlier.current = scroll.current?.scrollHeight;
+                      session.channels.loadOlder(channel.id);
+                    }}
+                  >
+                    Load earlier messages
+                  </Button>
+                </div>
+              )}
+              <div className="flex min-w-0 flex-col gap-4 py-2">
+                {exchanges.map((exchange) => {
+                  const first = exchange[0];
+                  const latest = exchange === exchanges.at(-1);
+                  const anchor = latest && first?.id === latestPromptId;
+                  return (
+                    <div
+                      key={first?.id}
+                      ref={anchor ? promptAnchor : undefined}
+                      className={
+                        anchor && reservePromptSpace
+                          ? "flex min-h-[calc(100cqh-var(--space-4))] flex-col gap-3"
+                          : "flex flex-col gap-3"
+                      }
+                    >
+                      {exchange.map((row) => (
+                        <AskMessage
+                          key={row.id}
+                          row={row}
+                          enter={
+                            !reduceMotion &&
+                            (previous
+                              ? !history.loadingOlder &&
+                                earlier.current === undefined &&
+                                !previous.ids.has(row.id) &&
+                                (row.createdAtMs ?? row.createdAt * 1000) >=
+                                  previous.tailTime
+                              : firstSend)
+                          }
+                          session={session}
+                          profiles={profiles}
+                          agent={agent}
+                          extensions={extensions}
+                          onOpenLink={onOpenLink}
+                        />
+                      ))}
+                      {latest && activity}
+                    </div>
+                  );
+                })}
+                {exchanges.length === 0 && activity}
+              </div>
+            </motion.section>
+          </LayoutGroup>
+        </div>
+        <div className="shrink-0" data-attachment-drop-zone="">
+          <MessageComposer
+            evidenceOwner={hostComposerProvenance}
+            session={session}
+            scope={session.scope}
+            channelId={channel.id}
+            channelName={channel.name}
+            disabled={!!channel.archived || !!channel.readOnly}
+            label={`Message ${agent.name}`}
+            placeholder={`Message ${agent.name}`}
+            compactPresentation
+            soloConversation
+            ownSoloConversation={ownSolo(channel, session.viewer)}
+            requireMention
+            defaultMention={agent}
+            focusRequest={1}
+            extensions={extensions}
+            onOpenLink={onOpenLink}
+          />
+        </div>
       </div>
-    </div>
+    </MessageEditScope>
   );
 }
 
@@ -481,6 +517,7 @@ function AskMessage({
         transition={{ delay: 0.12, duration: 0.2, ease: "easeOut" }}
         className={styles.messageBubble}
         data-ask-message=""
+        data-message-id={row.id}
         data-own={own || undefined}
       >
         <MessageMarkdown

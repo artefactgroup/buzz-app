@@ -1,4 +1,4 @@
-import type { ReactNode, ComponentProps } from "react";
+import type { ReactNode, ComponentProps, PointerEventHandler } from "react";
 import { node, oneOf, pluginProps, str } from "../plugin-props";
 
 /** Shared header frame. Product identity and controls are supplied through slots.
@@ -9,15 +9,39 @@ export function PanelHeader({
   navigation,
   actions,
   variant = "default",
+  dragHandle,
 }: {
   title: ReactNode;
   icon?: ReactNode;
   navigation?: ReactNode;
   actions?: ReactNode;
   variant?: "default" | "compact" | "card";
+  /** The layout owns the gesture; header controls keep their usual actions. */
+  dragHandle?:
+    | { label: string; onPointerDown: PointerEventHandler<HTMLElement> }
+    | undefined;
 }) {
   return (
-    <header data-buzz-ui="" className="panel-header" data-variant={variant}>
+    <header
+      data-buzz-ui=""
+      className={`panel-header${dragHandle ? " buzz-tab-drag-handle" : ""}`}
+      data-variant={variant}
+      data-tab-drag-handle={dragHandle ? "" : undefined}
+      title={dragHandle?.label}
+      onPointerDown={
+        dragHandle
+          ? (event) => {
+              if (
+                (event.target as Element).closest(
+                  'button, a, input, select, textarea, [role="button"], [role="tab"], [contenteditable]',
+                )
+              )
+                return;
+              dragHandle.onPointerDown(event);
+            }
+          : undefined
+      }
+    >
       {navigation}
       <div className="panel-header-title">
         {icon}

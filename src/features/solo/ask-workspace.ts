@@ -11,6 +11,20 @@ export function isAskWorkspace(id: string | undefined) {
 }
 
 const openers = new WeakMap<RelaySession, (channelId: string) => boolean>();
+const views = new WeakMap<RelaySession, { channelId: string }>();
+
+/** A mounted compact conversation overrides the channel behind its window. */
+export function registerAskView(session: RelaySession, channelId: string) {
+  const view = { channelId };
+  views.set(session, view);
+  return () => {
+    if (views.get(session) === view) views.delete(session);
+  };
+}
+
+export function viewedAskChat(session: RelaySession) {
+  return views.get(session)?.channelId;
+}
 
 /** The mounted Ask surface owns opening, including chats moved to a workspace. */
 export function registerAskOpener(

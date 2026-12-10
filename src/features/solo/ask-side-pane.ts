@@ -1,8 +1,15 @@
 import type { RelaySession } from "../relay/session";
+import type { PointerEvent } from "react";
 
 type SidePane = {
   canOpen(channelId: string): boolean;
   open(channelId: string): boolean;
+  beginDrag?(
+    channelId: string,
+    event: PointerEvent<HTMLElement>,
+    dragging: (active: boolean) => void,
+    dropped: () => void,
+  ): (() => void) | undefined;
 };
 
 const panes = new WeakMap<RelaySession, SidePane>();

@@ -1,4 +1,7 @@
 import { test, expect } from "./fixture.mjs";
+import { open } from "./timeline.mjs";
+import { openPage } from "./navigation.mjs";
+import { readJournal } from "./reading.mjs";
 
 const earlier = "33333333-3333-4333-8333-333333333333";
 // Native identity custody is scripted; the composer, send and archive flows stay real.
@@ -48,8 +51,7 @@ test("an Ask chat brings follow-ups into view and disappears after archiving", a
   const ask = page.getByRole("button", { name: "Ask an agent", exact: true });
   const panel = page.getByRole("dialog", { name: "Ask an agent", exact: true });
   const recent = panel.getByRole("button", {
-    name: "Earlier with Honey",
-    exact: true,
+    name: /^Earlier with Honey/,
   });
   await ask.click();
   const draft = panel.getByRole("textbox");
@@ -143,4 +145,397 @@ test("an Ask chat brings follow-ups into view and disappears after archiving", a
   await expect(panel).toHaveCount(0);
   await ask.click();
   await expect(recent).toHaveCount(0);
+});
+
+test.describe("docking an Ask chat", () => {
+  test.use({
+    soloChannels: [earlier, "beta"],
+    ownSoloChannels: [earlier, "beta"],
+  });
+
+  test("the title docks into the side pane with cancellation, insertion and the draft intact", async ({
+    page,
+    app,
+  }, testInfo) => {
+    const agent =
+      "79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798";
+    app.serveMembers(earlier, [agent]);
+    app.serveMembers("beta", [agent]);
+    if (testInfo.project.name === "webkit") {
+      await page.setViewportSize({ width: 900, height: 900 });
+      await page.emulateMedia({ colorScheme: "dark" });
+    }
+    await open(page, app);
+    await expect
+      .poll(() =>
+        page.evaluate(
+          (key) => !!window.localAgentFixture?.services().agents.find(key),
+          agent,
+        ),
+      )
+      .toBe(true);
+    await page.evaluate(
+      async ({ channel, agent }) => {
+        const session = window.localAgentFixture
+          .services()
+          .relay.snapshot().session;
+        await session.sidebarPreferences.ensure();
+        await session.sidebarPreferences.createAndAssign(channel, {
+          id: `ask-agent:${agent}`,
+          name: "Chats with Local tester",
+        });
+      },
+      { channel: earlier, agent },
+    );
+    const ask = page.getByRole("button", { name: "Ask an agent", exact: true });
+    const panel = page.getByRole("dialog", {
+      name: "Ask an agent",
+      exact: true,
+    });
+    const side = page.locator("[data-panel-workspace]");
+    const title = panel.locator("[data-tab-drag-handle]");
+    const composer = panel.getByRole("textbox", {
+      name: "Message Local tester",
+      exact: true,
+    });
+    const reopen = async () => {
+      await ask.click();
+      await panel.getByRole("button", { name: /^Earlier with Honey/ }).click();
+      await expect(title).toBeVisible();
+    };
+    let starts = 0;
+    const begin = async () => {
+      const box = await title.boundingBox();
+      // The blank header space at either end is a handle too.
+      await page.mouse.move(
+        starts++ % 2 ? box.x + box.width - 2 : box.x + 2,
+        box.y + box.height - 2,
+      );
+      await page.mouse.down();
+    };
+    await reopen();
+    await composer.fill("Keep this docking draft");
+    await panel
+      .getByRole("button", { name: "Chat actions", exact: true })
+      .click();
+    await expect(
+      page.getByRole("menu", { name: "Chat actions", exact: true }),
+    ).toBeVisible();
+    await expect(page.locator(".buzz-tab-drag-title")).toHaveCount(0);
+    await page.keyboard.press("Escape");
+    await panel
+      .getByRole("button", { name: "Back to Ask", exact: true })
+      .click();
+    await panel.getByRole("button", { name: /^Earlier with Honey/ }).click();
+    await expect(composer).toHaveText("Keep this docking draft");
+    await title.click();
+    await expect(panel).toHaveAttribute("aria-modal", "true");
+    const main = page.locator("[data-main-workspace]");
+    const bounds = await main.boundingBox();
+    await begin();
+    const headerBounds = await title.boundingBox();
+    await page.mouse.move(
+      headerBounds.x + headerBounds.width / 2,
+      headerBounds.y + headerBounds.height + 80,
+      { steps: 6 },
+    );
+    await expect(page.locator(".buzz-tab-drag-title")).toBeVisible();
+    await page.screenshot({ path: testInfo.outputPath("drag-over-chat.png") });
+    await page.mouse.move(
+      bounds.x + bounds.width - 4,
+      bounds.y + bounds.height / 2,
+      { steps: 8 },
+    );
+    await expect(page.locator(".buzz-tab-drag-edge")).toBeVisible();
+    await expect(side).toHaveCount(0);
+    await page.keyboard.press("Escape");
+    await page.mouse.up();
+    await expect(page.locator(".buzz-tab-drag-title")).toHaveCount(0);
+    await expect(panel).toHaveAttribute("aria-modal", "true");
+    await expect(composer).toHaveText("Keep this docking draft");
+    await begin();
+    await page.mouse.move(
+      bounds.x + bounds.width / 2,
+      bounds.y + bounds.height / 2,
+      { steps: 8 },
+    );
+    await expect(page.locator(".buzz-tab-drag-title")).toBeVisible();
+    await page.mouse.up();
+    await expect(panel).toBeVisible();
+    await expect(side).toHaveCount(0);
+    await begin();
+    await page.mouse.move(
+      bounds.x + bounds.width - 4,
+      bounds.y + bounds.height / 2,
+      { steps: 8 },
+    );
+    await expect(page.locator(".buzz-tab-drag-edge")).toBeVisible();
+    await page.screenshot({ path: testInfo.outputPath("edge-drag.png") });
+    await page.mouse.up();
+    await expect(panel).toHaveCount(0);
+    await expect(
+      side.getByRole("tab", { name: "Earlier with Honey", exact: true }),
+    ).toHaveAttribute("aria-selected", "true");
+    await expect(side.getByRole("textbox")).toHaveText(
+      "Keep this docking draft",
+    );
+    // Return to the split layout before following a link in the main pane;
+    // the narrow side overlay intentionally conceals that pane.
+    if (testInfo.project.name === "webkit")
+      await page.setViewportSize({ width: 1440, height: 950 });
+    const link = app.append(
+      "primary",
+      "alpha",
+      "[Open Beta](buzz://channel/beta)",
+    );
+    await main
+      .locator(`[data-message-id="${link.id}"]`)
+      .getByRole("link", { name: "Open Beta", exact: true })
+      .click();
+    const beta = side.getByRole("tab", { name: "Beta", exact: true });
+    await expect(beta).toBeVisible();
+    await reopen();
+    const header = await side.locator("header").first().boundingBox();
+    await begin();
+    await page.mouse.move(
+      header.x + header.width - 10,
+      header.y + header.height / 2,
+      { steps: 8 },
+    );
+    await expect(page.locator(".buzz-tab-drag-insertion")).toBeVisible();
+    await page.mouse.up();
+    await expect(panel).toHaveCount(0);
+    const tabs = side.locator('[role="tab"][data-tab-value^="conversation:"]');
+    await expect
+      .poll(() =>
+        tabs.evaluateAll((items) => items.map((item) => item.dataset.tabValue)),
+      )
+      .toEqual(["conversation:beta", `conversation:${earlier}`]);
+    await expect(side.getByRole("textbox")).toHaveText(
+      "Keep this docking draft",
+    );
+    // A flat Solo host has no main tab strip, but shares the same edge target.
+    await page.getByRole("button", { name: "Beta", exact: true }).click();
+    await expect(page.locator("[data-solo-focus-pane]")).toBeVisible();
+    const solo = await page.locator("[data-solo-focus-pane]").boundingBox();
+    await reopen();
+    await begin();
+    await page.mouse.move(solo.x + solo.width - 4, solo.y + solo.height / 2, {
+      steps: 8,
+    });
+    await expect(page.locator(".buzz-tab-drag-edge")).toBeVisible();
+    await page.mouse.up();
+    await expect(panel).toHaveCount(0);
+    await expect(
+      side.getByRole("tab", { name: "Earlier with Honey", exact: true }),
+    ).toBeVisible();
+    await expect(side.getByRole("textbox")).toHaveText(
+      "Keep this docking draft",
+    );
+  });
+});
+
+test.describe("unread Ask responses", () => {
+  test.use({
+    readState: true,
+    historyCounts: { alpha: 1, beta: 0, [earlier]: 0 },
+  });
+
+  test("completion stays quiet in Ask and its away toast returns to the compact chat", async ({
+    page,
+    app,
+  }, testInfo) => {
+    const agent =
+      "79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798";
+    app.serveMembers(earlier, [agent]);
+    await page.addInitScript(() => {
+      HTMLMediaElement.prototype.play = async () => {};
+    });
+    await open(page, app);
+    await expect
+      .poll(() =>
+        page.evaluate(
+          (key) => !!window.localAgentFixture?.services().agents.find(key),
+          agent,
+        ),
+      )
+      .toBe(true);
+    await page.evaluate(
+      async ({ channel, agent }) => {
+        const session = window.localAgentFixture
+          .services()
+          .relay.snapshot().session;
+        await session.sidebarPreferences.ensure();
+        await session.sidebarPreferences.createAndAssign(channel, {
+          id: `ask-agent:${agent}`,
+          name: "Chats with Local tester",
+        });
+      },
+      { channel: earlier, agent },
+    );
+    const ask = page.getByRole("button", { name: "Ask an agent", exact: true });
+    const panel = page.getByRole("dialog", {
+      name: "Ask an agent",
+      exact: true,
+    });
+    await ask.click();
+    await panel.getByRole("button", { name: /^Earlier with Honey/ }).click();
+    const composer = panel.getByRole("textbox", {
+      name: "Message Local tester",
+      exact: true,
+    });
+    const send = async (content) => {
+      await composer.fill(content);
+      await panel
+        .getByRole("button", { name: "Send message", exact: true })
+        .click();
+      await expect
+        .poll(
+          () =>
+            app.report.publications.find(
+              ({ event }) => event.kind === 9 && event.content === content,
+            )?.event.id,
+        )
+        .toBeTruthy();
+      const id = app.report.publications.find(
+        ({ event }) => event.kind === 9 && event.content === content,
+      ).event.id;
+      await expect
+        .poll(() =>
+          page.evaluate(
+            (id) => window.localAgentFixture.pending().includes(id),
+            id,
+          ),
+        )
+        .toBe(true);
+      await expect(panel.locator("[data-conversation-activity]")).toBeVisible();
+      return id;
+    };
+    const toast = page
+      .locator('[data-sonner-toast]:not([data-removed="true"])')
+      .filter({ hasText: /Local tester is done/ });
+    const viewed = await send("Finish while I read this chat");
+    await page.evaluate(
+      (id) => window.localAgentFixture.finish(id, true),
+      viewed,
+    );
+    await expect(panel.locator("[data-conversation-activity]")).toHaveCount(0);
+    await panel.screenshot({
+      path: testInfo.outputPath("viewed-completion.png"),
+    });
+    await expect(toast).toHaveCount(0);
+    const away = await send("Finish after I return to Alpha");
+    await page.keyboard.press("Escape");
+    await page.keyboard.press("Escape");
+    await expect(panel).toHaveCount(0);
+    await page.evaluate(
+      (id) => window.localAgentFixture.finish(id, true),
+      away,
+    );
+    await expect(toast).toBeVisible();
+    await page.screenshot({ path: testInfo.outputPath("away-completion.png") });
+    await toast.getByRole("button", { name: "View", exact: true }).click();
+    await expect(
+      panel.getByRole("region", { name: "Chat messages" }),
+    ).toBeVisible();
+    await expect(composer).toBeFocused();
+  });
+
+  test("recent chats and Activity share unread responses and reading", async ({
+    page,
+    app,
+  }, testInfo) => {
+    const agent =
+      "79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798";
+    app.serveMembers(earlier, [agent]);
+    if (testInfo.project.name === "webkit") {
+      await page.setViewportSize({ width: 390, height: 800 });
+      await page.emulateMedia({ colorScheme: "dark" });
+    }
+    await page.goto(app.origin);
+    await expect
+      .poll(() =>
+        page.evaluate(
+          (key) => !!window.localAgentFixture?.services().agents.find(key),
+          agent,
+        ),
+      )
+      .toBe(true);
+    await page.evaluate(
+      async ({ channel, agent }) => {
+        const session = window.localAgentFixture
+          .services()
+          .relay.snapshot().session;
+        await session.sidebarPreferences.ensure();
+        await session.sidebarPreferences.createAndAssign(channel, {
+          id: `ask-agent:${agent}`,
+          name: "Chats with Local tester",
+        });
+      },
+      { channel: earlier, agent },
+    );
+    const ask = page.getByRole("button", { name: "Ask an agent", exact: true });
+    const panel = page.getByRole("dialog", {
+      name: "Ask an agent",
+      exact: true,
+    });
+    const recent = panel.getByRole("button", { name: /^Earlier with Honey/ });
+    const unread = recent.getByRole("img", { name: /unread/ });
+    await ask.click();
+    await expect(recent).toBeVisible();
+    await expect(unread).toHaveCount(0);
+    await page.keyboard.press("Escape");
+    const response = app.append(
+      "primary",
+      earlier,
+      "A response while Ask is closed",
+      true,
+      false,
+    );
+    await ask.click();
+    await expect(unread).toBeAttached();
+    await panel.screenshot({ path: testInfo.outputPath("recent-unread.png") });
+    await page.keyboard.press("Escape");
+    await openPage(page, "Activity");
+    const activity = page.getByRole("region", {
+      name: "Activity",
+      exact: true,
+    });
+    const activityRows = activity
+      .getByRole("list", { name: "Activity", exact: true })
+      .getByRole("listitem");
+    await expect(
+      activityRows.filter({ hasText: response.content }),
+    ).toHaveCount(1);
+    await ask.click();
+    await expect(unread).toBeAttached();
+    await recent.click();
+    await expect(
+      panel.getByText(response.content, { exact: true }),
+    ).toBeInViewport();
+    await expect
+      .poll(
+        async () => (await readJournal(page))?.state.frontiers[earlier] ?? 0,
+      )
+      .toBeGreaterThanOrEqual(response.created_at);
+    await panel
+      .getByRole("button", { name: "Back to Ask", exact: true })
+      .click();
+    await expect(unread).toHaveCount(0);
+    const next = app.append(
+      "primary",
+      earlier,
+      "Another response after reading",
+      true,
+      false,
+    );
+    await expect(unread).toBeAttached();
+    await page.keyboard.press("Escape");
+    const nextRow = activityRows.filter({ hasText: next.content });
+    await expect(nextRow).toHaveCount(1);
+    await nextRow.getByRole("button", { name: /^Mark as read / }).click();
+    await ask.click();
+    await expect(recent).toBeVisible();
+    await expect(unread).toHaveCount(0);
+  });
 });

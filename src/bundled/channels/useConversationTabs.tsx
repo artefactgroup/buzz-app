@@ -780,8 +780,7 @@ export function useConversationTabs({
     ]),
     order: new Set(tabState.tabs.map((tab) => tab.id)),
     closedSideIndex:
-      mainPane &&
-      (!tabState.paneOpen || (rootTabIds.length === 0 && !drawer.side))
+      !tabState.paneOpen || (rootTabIds.length === 0 && !drawer.side)
         ? sideTabs.length
         : undefined,
     canMove: (id, pane) => {

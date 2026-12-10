@@ -43,6 +43,7 @@ import type { RelaySession } from "../../features/relay/session";
 import {
   askWorkspaceId,
   registerAskOpener,
+  registerAskView,
 } from "../../features/solo/ask-workspace";
 import { useSavedAgentState } from "../../features/solo/default-agent";
 import {
@@ -51,6 +52,7 @@ import {
 } from "../../features/solo/ask-agent-list";
 import { SoloDraft } from "../../features/solo/SoloDraft";
 import { compareRecent } from "../../bundled/channels/sidebar-sections";
+import { UnreadBadge } from "../../bundled/channels/UnreadBadge";
 import {
   CaretDownIcon,
   ChatCircleIcon,
@@ -134,6 +136,18 @@ export function AgentAsk({
     return () => observer.disconnect();
   }, [open, reduceMotion, conversation, contentNode]);
   const openingChat = useRef(false);
+  const [docking, setDocking] = useState(false);
+  const dockGesture = useRef<(() => void) | undefined>(undefined);
+  const viewedChat = open ? conversation?.channel.id : undefined;
+  useLayoutEffect(() => {
+    const stopViewing = viewedChat
+      ? registerAskView(session, viewedChat)
+      : undefined;
+    return () => {
+      dockGesture.current?.();
+      stopViewing?.();
+    };
+  }, [session, viewedChat]);
   const canOpenSidePane = useSyncExternalStore(
     subscribeAskSidePane,
     () =>
@@ -209,10 +223,12 @@ export function AgentAsk({
       }}
       title="Ask an agent"
       presentation="search"
+      density={conversation ? "default" : "compact"}
       footerGap={conversation ? "default" : "none"}
       placement="topbar"
       horizontalAnchor={trigger}
-      modal={!!conversation}
+      modal={!!conversation && !docking}
+      dismissOnOutsideClick={!docking}
       trigger={
         <IconButton
           ref={trigger}
@@ -362,6 +378,21 @@ export function AgentAsk({
                             askSidePane(session)?.open(conversation.channel.id)
                           )
                             closeForHandoff();
+                        }
+                      : undefined
+                  }
+                  onDockDrag={
+                    canOpenSidePane
+                      ? (event) => {
+                          dockGesture.current?.();
+                          dockGesture.current = askSidePane(
+                            session,
+                          )?.beginDrag?.(
+                            conversation.channel.id,
+                            event,
+                            setDocking,
+                            closeForHandoff,
+                          );
                         }
                       : undefined
                   }
@@ -559,6 +590,7 @@ function AgentAskContent({
                   <SurfaceButton
                     ref={agentPicker}
                     type="button"
+                    data-size="sm"
                     className="buzz-artwork-picker-trigger motion-safe:transition-transform motion-safe:active:scale-95"
                     aria-label={`Choose agent. Selected: ${name}`}
                     aria-expanded={choosingAgent}
@@ -706,7 +738,7 @@ function AgentAskContent({
                             <NavigationItem
                               key={agent.pubkey}
                               data-ask-option=""
-                              variant="search"
+                              variant="option"
                               label={
                                 <span className="text-label">
                                   {agent.managedName ?? agent.name}
@@ -716,7 +748,7 @@ function AgentAskContent({
                                 <AskAvatar
                                   session={session}
                                   agent={agent}
-                                  size="default"
+                                  size="small"
                                 />
                               }
                               selected={selected}
@@ -768,7 +800,10 @@ function AgentAskContent({
                     aria-labelledby={recentChatsId}
                     className="flex min-h-0 min-w-0 flex-col pe-3 pb-3"
                   >
-                    <div className="palette-list contents">
+                    <div
+                      className="palette-list contents"
+                      data-density="compact"
+                    >
                       <div className="shrink-0">
                         <NavigationSectionHeading>
                           <h3
@@ -784,7 +819,7 @@ function AgentAskContent({
                           <NavigationItem
                             key={chat.id}
                             data-ask-option=""
-                            variant="search"
+                            variant="option"
                             label={
                               <span className="text-label font-normal">
                                 {chat.name}
@@ -800,6 +835,15 @@ function AgentAskContent({
                               </span>
                             }
                             disabled={busy}
+                            trailing={
+                              <UnreadBadge
+                                session={session}
+                                channelId={chat.id}
+                                dm
+                                labelUnread="all"
+                                unreadDot
+                              />
+                            }
                             onClick={() => showChat(chat)}
                           />
                         ))}
