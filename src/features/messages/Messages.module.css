@@ -1167,13 +1167,16 @@ html[data-keyboard-navigation] .attachmentImage:focus-visible {
 }
 .composer[data-query-presentation] .composerPromptAccessory {
   /* Keep controls centered on the first text line as the prompt wraps. */
-  min-block-size: max(var(--size-control), 1lh);
+  min-block-size: max(var(--palette-control-size, var(--size-control)), 1lh);
 }
 .composer[data-query-presentation] .composerInput {
   font: inherit;
   letter-spacing: inherit;
   /* Center the first line against the pickers, even as the prompt grows. */
-  --query-input-padding: max(0px, calc((var(--size-control) - 1lh) / 2));
+  --query-input-padding: max(
+    0px,
+    calc((var(--palette-control-size, var(--size-control)) - 1lh) / 2)
+  );
   padding-block: var(--query-input-padding);
 }
 [data-ask-chat-prompt] .composer[data-query-presentation] .composerContent,

@@ -875,6 +875,9 @@ html[data-keyboard-navigation]
     /* Keep the focus perimeter inside the body scrollport. */
     padding-top: var(--dialog-padding);
   }
+  .buzz-dialog[data-presentation="search"][data-density="compact"] {
+    --dialog-padding: var(--space-2);
+  }
   .buzz-dialog[data-placement="topbar"][data-presentation="search"]:has(
     [data-ask-chat-prompt]
   ),

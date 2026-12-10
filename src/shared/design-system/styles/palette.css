@@ -19,6 +19,13 @@
   box-shadow: none;
 }
 
+/* A featured prompt between an ordinary composer and the Search palette. */
+.palette-field[data-palette-field][data-density="compact"] {
+  @apply text-label font-normal;
+  --palette-control-size: var(--size-control-sm);
+  padding: var(--space-2);
+}
+
 html[data-keyboard-navigation]
   .palette-field[data-palette-field]:has(
     :is(input, [contenteditable]):focus-visible
@@ -42,6 +49,10 @@ html[data-keyboard-navigation]
   .palette-list .navigation-item {
     min-height: calc(var(--space-8) + var(--space-3));
     transition: none;
+  }
+
+  .palette-list[data-density="compact"] .navigation-item {
+    min-height: var(--size-control);
   }
 
   .palette-row-icon {

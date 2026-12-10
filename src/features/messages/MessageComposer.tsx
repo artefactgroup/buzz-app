@@ -5212,6 +5212,7 @@ function Composer({
           ref={form}
           className={`${styles.composer}${queryPresentation ? " palette-field" : ""}`}
           data-palette-field={queryPresentation ? "" : undefined}
+          data-density={queryPresentation ? "compact" : undefined}
           data-composer-surface=""
           data-message-composer=""
           data-thread={!!threadRootId || undefined}

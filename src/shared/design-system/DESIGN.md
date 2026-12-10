@@ -27,6 +27,9 @@ focus perimeter in `styles/palette.css`. SearchField's palette variant and
 MessageComposer's query presentation apply that recipe; keep editor behavior
 in their respective owners. Palette result groups share the list and icon-slot
 recipes there, without inheriting sidebar appearance.
+The compact palette density uses normal-weight 16px/24px prompt text and 8px
+insets with 32px accessories. Pair its compact Dialog frame with option rows
+for a quieter launcher; Search retains the default palette density.
 
 ## Which component
 

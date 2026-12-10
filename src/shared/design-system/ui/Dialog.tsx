@@ -34,6 +34,8 @@ export type DialogProps = {
   artwork?: ReactNode;
   /** Search palettes keep an accessible title without visible header chrome. */
   presentation?: "default" | "search";
+  /** Compact palette framing leaves more emphasis on its input and choices. */
+  density?: "default" | "compact";
   /** Introductory copy belongs in the title lockup, not a body paragraph. */
   description?: ReactNode;
   /** Omit for a header-only message; no empty body spacing is rendered. */
@@ -102,6 +104,7 @@ function MountedDialog({
   title,
   artwork,
   presentation = "default",
+  density = "default",
   description,
   children,
   navigation,
@@ -329,6 +332,7 @@ function MountedDialog({
           className="buzz-dialog gap-0"
           data-placement={placement}
           data-presentation={presentation}
+          data-density={density === "compact" ? density : undefined}
           data-height={height}
           data-body-layout={bodyLayout}
           data-stepped={step ? "" : undefined}
