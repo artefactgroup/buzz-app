@@ -9289,6 +9289,40 @@ it("keeps a failed custom emoji preview to a glyph beside its shortcode label", 
   expect(option).toHaveTextContent(/^:party:$/);
 });
 
+it("replaces the placeholder with a suggestion for an empty draft until it is hidden", async () => {
+  // A suggester that predicts a whole message for an empty draft.
+  function Suggest({ observation, publish }: InlineSuggestionProps) {
+    useEffect(() => {
+      if (observation.text) return;
+      return publish({ text: "Can you review my PR?" }) || undefined;
+    }, [observation, publish]);
+    return null;
+  }
+  const suggesters: readonly Contribution<InlineSuggester>[] = [
+    {
+      id: "next",
+      key: "example.suggester/next",
+      pluginId: "example.suggester",
+      revision: "1",
+      title: "Next message",
+      component: Suggest,
+    },
+  ];
+  const h = mountEmojiTypeahead({
+    snapshot: () => suggesters,
+    subscribe: () => () => {},
+  });
+  const placeholder = () => h.input().querySelector("[data-placeholder]");
+  const suggestion = () =>
+    h.input().querySelector("[data-inline-suggestion]")?.textContent ?? null;
+  act(() => h.input().focus());
+  await waitFor(() => expect(suggestion()).toBe("Can you review my PR?"));
+  expect(placeholder()).toBeNull();
+  fireEvent.keyDown(h.input(), { key: "Escape" });
+  await waitFor(() => expect(suggestion()).toBeNull());
+  expect(placeholder()).not.toBeNull();
+});
+
 it("sends without an unaccepted inline suggestion, and leaves Tab to an open completion list", async () => {
   // A suggester that predicts " please" after any draft.
   function Suggest({ observation, publish }: InlineSuggestionProps) {
