@@ -83,16 +83,6 @@
     gap: var(--space-6);
   }
 
-  .search-palette-group .navigation-section-heading {
-    padding-inline: var(--space-3);
-    min-height: calc(var(--space-6) + var(--space-1));
-  }
-
-  .search-palette-group .navigation-item {
-    min-height: 2.75rem;
-    transition: none;
-  }
-
   .search-palette-group-empty,
   .search-palette-status,
   .search-palette-footer {

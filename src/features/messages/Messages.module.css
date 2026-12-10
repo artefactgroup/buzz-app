@@ -1092,7 +1092,10 @@ html[data-keyboard-navigation] .attachmentImage:focus-visible {
    container with the replies, so in a short window they stop at a quarter of
    it to keep the replies readable. */
 .composer:not([data-thread]) {
-  --composer-input-max-height: max(12rem, 50vh);
+  --composer-input-max-height: var(
+    --composer-input-height-limit,
+    max(12rem, 50vh)
+  );
 }
 .composer[data-thread] {
   --composer-input-max-height: min(12rem, 25vh);
@@ -1121,11 +1124,7 @@ html[data-keyboard-navigation] .attachmentImage:focus-visible {
 .composer[data-query-presentation] {
   --composer-gap: var(--space-2);
   width: 100%;
-  padding-block: 0;
   margin: 0;
-  border: 0;
-  background: transparent;
-  box-shadow: none;
 }
 .composer[data-compact-presentation] {
   --composer-gap: var(--space-2);
@@ -1168,25 +1167,13 @@ html[data-keyboard-navigation] .attachmentImage:focus-visible {
 }
 .composer[data-query-presentation] .composerPromptAccessory {
   /* Keep controls centered on the first text line as the prompt wraps. */
-  min-block-size: max(
-    var(--size-control),
-    calc(var(--text-body-lg) * var(--text-body-lg--line-height))
-  );
+  min-block-size: max(var(--size-control), 1lh);
 }
 .composer[data-query-presentation] .composerInput {
-  @apply text-body-lg;
+  font: inherit;
+  letter-spacing: inherit;
   /* Center the first line against the pickers, even as the prompt grows. */
-  --query-input-padding: max(
-    0px,
-    calc(
-      (
-        var(--size-control) -
-        var(--text-body-lg) *
-        var(--text-body-lg--line-height)
-      ) /
-      2
-    )
-  );
+  --query-input-padding: max(0px, calc((var(--size-control) - 1lh) / 2));
   padding-block: var(--query-input-padding);
 }
 [data-ask-chat-prompt] .composer[data-query-presentation] .composerContent,

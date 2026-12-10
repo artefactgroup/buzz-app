@@ -1,0 +1,54 @@
+@reference "../../styles/globals.css";
+
+/* One palette presentation for native search fields and rich message editors. */
+.palette-field[data-palette-field] {
+  @apply text-body-lg;
+  box-sizing: border-box;
+  font-family: var(--font-sans);
+  padding: var(--space-6) calc(var(--space-3) - 1px);
+  border: 1px solid transparent;
+  border-radius: max(
+    0px,
+    calc(
+      var(--search-palette-radius, calc(var(--radius-panel) + var(--space-1))) -
+      var(--space-3)
+    )
+  );
+  corner-shape: squircle;
+  background: transparent;
+  box-shadow: none;
+}
+
+html[data-keyboard-navigation]
+  .palette-field[data-palette-field]:has(
+    :is(input, [contenteditable]):focus-visible
+  ) {
+  border-color: var(--border-focus);
+}
+
+/* The complete field supplies the focus perimeter, including its accessories. */
+html[data-keyboard-navigation]
+  .palette-field[data-palette-field]
+  :is(input, [contenteditable]):focus-visible {
+  outline: none;
+}
+
+@layer components {
+  .palette-list .navigation-section-heading {
+    padding-inline: var(--space-3);
+    min-height: calc(var(--space-6) + var(--space-1));
+  }
+
+  .palette-list .navigation-item {
+    min-height: calc(var(--space-8) + var(--space-3));
+    transition: none;
+  }
+
+  .palette-row-icon {
+    display: grid;
+    width: var(--space-6);
+    height: var(--space-6);
+    flex-shrink: 0;
+    place-items: center;
+  }
+}

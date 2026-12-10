@@ -22,6 +22,12 @@ and token in both themes.
 - **Keep product behavior out.** Shared components own appearance and generic
   interaction; data, navigation and persistence stay with the feature.
 
+Search and rich query composers share the field typography, insets, shape and
+focus perimeter in `styles/palette.css`. SearchField's palette variant and
+MessageComposer's query presentation apply that recipe; keep editor behavior
+in their respective owners. Palette result groups share the list and icon-slot
+recipes there, without inheriting sidebar appearance.
+
 ## Which component
 
 | You're building | Use |
