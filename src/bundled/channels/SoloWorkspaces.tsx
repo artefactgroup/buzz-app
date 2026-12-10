@@ -995,6 +995,7 @@ export function SoloWorkspaces({
         composed
       ) : (
         <ChannelSidebarDnd
+          scope={session.scope}
           writable={preferences.writable}
           onMove={(id, key) => move(id, key.slice(DROP.length) || undefined)}
           onReorder={(key, over) => {

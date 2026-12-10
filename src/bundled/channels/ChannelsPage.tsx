@@ -2,6 +2,7 @@ import {
   askSidePane,
   registerAskSidePane,
 } from "../../features/solo/ask-side-pane";
+import { registerAskViewContext } from "../../features/solo/ask-view-context";
 import { viewerMember } from "../../features/relay/membership";
 import { splitPartition } from "../../features/relay/partition";
 import { useChannelHistoryFocus } from "./useChannelHistoryFocus";
@@ -3224,6 +3225,66 @@ function ChannelWorkspace({
   const hasPanel = companion || hasChannelPanel;
   const showingChannelPanel = tabState.paneOpen && hasChannelPanel;
   const showingPanel = companion || showingChannelPanel;
+  useLayoutEffect(() =>
+    registerAskViewContext(queries, () => {
+      const connection = relay.snapshot();
+      if (
+        connection.session !== queries ||
+        connection.status !== "ready" ||
+        navigation?.signal.aborted ||
+        !currentId ||
+        current?.cached ||
+        cached ||
+        draft ||
+        composingMessage ||
+        fullscreenMedia ||
+        membersOpen
+      )
+        return;
+      // Retained tabs do not count. A visible side thread takes precedence
+      // over a main thread; each carries its own channel, including cross-links.
+      const sideThread =
+        showingChannelPanel && !companion
+          ? tabState.tabs.find(
+              (tab) =>
+                tab.kind === "thread" &&
+                tabPane(tab) === "side" &&
+                tab.id === selectedTab,
+            )
+          : undefined;
+      const mainThread = tabState.tabs.find(
+        (tab) =>
+          tab.kind === "thread" &&
+          tabPane(tab) === "main" &&
+          tab.id === secondary.selectedMain,
+      );
+      const thread =
+        sideThread?.kind === "thread"
+          ? sideThread
+          : mainThread?.kind === "thread"
+            ? mainThread
+            : undefined;
+      const inline =
+        secondary.selectedMain === "conversation" &&
+        inlineThread &&
+        inlineChannelId
+          ? { channelId: inlineChannelId, rootId: inlineThread }
+          : undefined;
+      if (secondary.selectedMain !== "conversation" && !thread) return;
+      const viewedThread =
+        inline ??
+        (thread
+          ? {
+              channelId: thread.channelId,
+              rootId: rootOfTab(thread),
+            }
+          : undefined);
+      return {
+        channelId: currentId,
+        ...(viewedThread ? { thread: viewedThread } : {}),
+      };
+    }),
+  );
   const highlightedThread =
     showingChannelPanel && !companion
       ? tabState.tabs.find(

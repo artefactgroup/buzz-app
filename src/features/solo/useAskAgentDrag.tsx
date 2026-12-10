@@ -1,4 +1,5 @@
 import {
+  useCallback,
   useEffect,
   useRef,
   useState,
@@ -6,6 +7,7 @@ import {
   type DragEvent,
   type PointerEvent,
   type ReactNode,
+  type RefObject,
 } from "react";
 import { createPortal } from "react-dom";
 import type { Navigation } from "../navigation/controller";
@@ -16,6 +18,7 @@ import { useToastNotification } from "../../shared/design-system/ui/Toast";
 import { askContextTarget, type AskContextTarget } from "./ask-context-target";
 import { parseBuzzLink } from "../navigation/buzz-links";
 import { askContextDenied } from "./ask-context-access";
+import { registerAskChannelDrop } from "./ask-channel-drop";
 import styles from "./AskAgentDrag.module.css";
 
 type Preview = {
@@ -32,6 +35,7 @@ export function useAskAgentDrag({
   enabled,
   agent,
   artwork,
+  trigger,
   onDrop,
 }: {
   session: RelaySession;
@@ -39,24 +43,71 @@ export function useAskAgentDrag({
   enabled: boolean;
   agent: string | undefined;
   artwork: ReactNode;
+  trigger: RefObject<HTMLButtonElement | null>;
   onDrop(resource: { uri: string; label?: string }): void;
 }) {
   const notify = useToastNotification();
   const stop = useRef<() => void>(undefined);
   const ignoreClick = useRef(false);
   const [preview, setPreview] = useState<Preview>();
+  const [dropTarget, setDropTarget] = useState<HTMLButtonElement>();
+  const acceptDrop = useCallback(
+    (resource: { uri: string; label?: string }) => {
+      const link = parseBuzzLink(resource.uri);
+      if (
+        link?.format === "legacy" &&
+        askContextDenied(session.channels.get?.(link.channelId), agent)
+      ) {
+        notify("This agent can’t access this conversation", "error");
+        return;
+      }
+      onDrop(resource);
+    },
+    [session, agent, notify, onDrop],
+  );
+  useEffect(() => {
+    const element = trigger.current;
+    if (!enabled || !element) return;
+    return registerAskChannelDrop(session.scope, {
+      element,
+      hover: (over) => setDropTarget(over ? element : undefined),
+      drop: (id) => {
+        const label = session.channels.get?.(id)?.name;
+        acceptDrop({
+          uri: `buzz://channel/${encodeURIComponent(id)}`,
+          ...(label ? { label } : {}),
+        });
+      },
+    });
+  }, [enabled, trigger, session, acceptDrop]);
   // biome-ignore lint/correctness/useExhaustiveDependencies: An identity or navigation owner change invalidates the gesture.
   useEffect(() => {
     stop.current?.();
     setPreview(undefined);
+    setDropTarget(undefined);
     return () => stop.current?.();
   }, [session, navigation, agent]);
   useEffect(() => {
     if (!enabled) {
       stop.current?.();
       setPreview(undefined);
+      setDropTarget(undefined);
     }
   }, [enabled]);
+  useEffect(() => {
+    if (!dropTarget) return;
+    const clear = () => setDropTarget(undefined);
+    window.addEventListener("dragend", clear);
+    window.addEventListener("drop", clear);
+    window.addEventListener("blur", clear);
+    window.addEventListener("resize", clear);
+    return () => {
+      window.removeEventListener("dragend", clear);
+      window.removeEventListener("drop", clear);
+      window.removeEventListener("blur", clear);
+      window.removeEventListener("resize", clear);
+    };
+  }, [dropTarget]);
 
   const begin = (event: PointerEvent<HTMLButtonElement>) => {
     if (!enabled || event.button !== 0 || !event.isPrimary) return;
@@ -175,7 +226,8 @@ export function useAskAgentDrag({
     }
   };
   const bounds =
-    !preview?.denied && preview?.target?.element.getBoundingClientRect();
+    dropTarget?.getBoundingClientRect() ??
+    (!preview?.denied && preview?.target?.element.getBoundingClientRect());
   return {
     begin,
     suppressClick,
@@ -183,8 +235,18 @@ export function useAskAgentDrag({
       if (!enabled || !carriesLinkDrag(event.dataTransfer)) return;
       event.preventDefault();
       event.dataTransfer.dropEffect = "copy";
+      setDropTarget(event.currentTarget);
+    },
+    onDragLeave(event: DragEvent<HTMLButtonElement>) {
+      if (
+        event.relatedTarget instanceof Node &&
+        event.currentTarget.contains(event.relatedTarget)
+      )
+        return;
+      setDropTarget(undefined);
     },
     onDrop(event: DragEvent<HTMLButtonElement>) {
+      setDropTarget(undefined);
       if (!enabled || !carriesLinkDrag(event.dataTransfer)) return;
       const uri =
         readLinkDrag(event.dataTransfer) ??
@@ -192,18 +254,10 @@ export function useAskAgentDrag({
       if (!uri) return;
       event.preventDefault();
       event.stopPropagation();
-      const link = parseBuzzLink(uri);
-      if (
-        link?.format === "legacy" &&
-        askContextDenied(session.channels.get?.(link.channelId), agent)
-      ) {
-        notify("This agent can’t access this conversation", "error");
-        return;
-      }
-      onDrop({ uri });
+      acceptDrop({ uri });
     },
     overlay:
-      preview &&
+      (preview || bounds) &&
       createPortal(
         <div className={styles.overlay}>
           {bounds && (
@@ -218,20 +272,24 @@ export function useAskAgentDrag({
               }}
             />
           )}
-          <span
-            className={styles.avatar}
-            aria-hidden="true"
-            style={{ left: preview.x, top: preview.y }}
-          >
-            {artwork}
-          </span>
-          <span className={`text-caption ${styles.hint}`} role="status">
-            {preview.denied
-              ? "This agent can’t access this conversation"
-              : preview.target
-                ? `Release to ask about ${preview.target.label}`
-                : "Drop on a message, thread, or linked item · Esc to cancel"}
-          </span>
+          {preview && (
+            <>
+              <span
+                className={styles.avatar}
+                aria-hidden="true"
+                style={{ left: preview.x, top: preview.y }}
+              >
+                {artwork}
+              </span>
+              <span className={`text-caption ${styles.hint}`} role="status">
+                {preview.denied
+                  ? "This agent can’t access this conversation"
+                  : preview.target
+                    ? `Release to ask about ${preview.target.label}`
+                    : "Drop on a message, thread, or linked item · Esc to cancel"}
+              </span>
+            </>
+          )}
         </div>,
         document.body,
       ),

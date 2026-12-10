@@ -1,5 +1,7 @@
 import { hostComposerProvenance } from "../messages/mention-draft";
 import { askSourceDescription } from "./ask-sources";
+import { askViewContext } from "./ask-view-context";
+import type { MessageViewContext } from "../relay/message-view-context";
 import { sendWithOwnerMentions } from "../relay/owner-mentions";
 import { linkedDraftKey, readLinkedChat, type LinkedChat } from "./linked-chat";
 import {
@@ -458,6 +460,7 @@ function SoloDraftEditor({
     draftPicks?: DraftPicks,
     draftPicksRevision?: string | null,
     explicitRecipientIds?: readonly string[],
+    viewContext?: MessageViewContext,
   ) {
     const text = composerMarkdown(draft);
     if (
@@ -581,6 +584,12 @@ function SoloDraftEditor({
       const admins = [
         ...(await ownedSoloAgents(session.profiles, session.viewer, members)),
       ];
+      // Library inclusion alone is not ownership; never attach a view to a
+      // chat whose opening members include another person's agent.
+      const openingView =
+        compact && members.every((member) => admins.includes(member))
+          ? viewContext
+          : undefined;
       if (!mounted.current) return;
       // Read at Send: the region's source may have stopped since.
       const regionOwner = () => {
@@ -733,7 +742,7 @@ function SoloDraftEditor({
             session,
             explicitRecipientIds?.filter((id) => recipients.includes(id)),
             () =>
-              references.length || Object.keys(firstPicks).length
+              references.length || Object.keys(firstPicks).length || openingView
                 ? session.messages.send(
                     channelId,
                     text,
@@ -742,6 +751,7 @@ function SoloDraftEditor({
                     undefined,
                     references,
                     firstPicks,
+                    ...(openingView ? [openingView] : []),
                   )
                 : session.messages.send(
                     channelId,
@@ -1075,6 +1085,7 @@ function SoloDraftEditor({
             draftPicks,
             revision,
             explicitRecipientIds,
+            viewContext,
           ) => {
             void start(
               draft,
@@ -1084,9 +1095,11 @@ function SoloDraftEditor({
               draftPicks,
               revision,
               explicitRecipientIds,
+              viewContext,
             );
           },
         }}
+        getViewContext={compact ? () => askViewContext(session) : undefined}
       />
       {missingAgent && (
         <p role="status">

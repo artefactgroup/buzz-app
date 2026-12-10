@@ -1360,6 +1360,16 @@ export const test = base.extend({
               ? filter.ids.includes(event.id)
               : filter.kinds.includes(event.kind)),
         );
+      if (channelCreation && filter.kinds?.includes(9000) && filter.ids)
+        return report.publications
+          .filter((item) => item.community === community)
+          .map((item) => item.event)
+          .filter(
+            (event) =>
+              event.kind === 9000 &&
+              filter.ids.includes(event.id) &&
+              (!filter.authors || filter.authors.includes(event.pubkey)),
+          );
       if (channelCreation && filter.kinds?.includes(9007))
         return (report.soloCreations ?? []).filter(
           (event) =>
@@ -2385,6 +2395,24 @@ export const test = base.extend({
         report.soloCreations.push(event);
         return;
       }
+      if (channelCreation && event.kind === 9000) {
+        const id = event.tags.find(([key]) => key === "h")?.[1];
+        const creation = report.soloCreations?.find((create) =>
+          create.tags.some(([key, value]) => key === "h" && value === id),
+        );
+        expect(
+          creation,
+          "admin setup belongs to a chat created in this journey",
+        ).toBeDefined();
+        for (const [, member] of event.tags.filter(([key]) => key === "p"))
+          expect(
+            creation.tags.some(
+              ([key, value]) => key === "p" && value === member,
+            ),
+          ).toBe(true);
+        report.publications.push({ community, event });
+        return;
+      }
       if (event.kind === 9) {
         report.publications.push({ community, event });
         const channel = event.tags.find(([name]) => name === "h")?.[1];
@@ -3400,8 +3428,26 @@ export const test = base.extend({
           return { event, plaintext, agent };
         },
         // Answer later kind-0 reads for this key; no live delivery is modeled.
-        serveProfile(key, body) {
-          const event = sign(0, [], JSON.stringify(body), key);
+        serveProfile(key, body, { ownedAgent = false } = {}) {
+          const pubkey = getPublicKey(key);
+          const tags = ownedAgent
+            ? [
+                [
+                  "auth",
+                  viewer,
+                  "",
+                  bytesToHex(
+                    schnorr.sign(
+                      createHash("sha256")
+                        .update(`nostr:agent-auth:${pubkey}:`)
+                        .digest(),
+                      userKey,
+                    ),
+                  ),
+                ],
+              ]
+            : [];
+          const event = sign(0, tags, JSON.stringify(body), key);
           servedProfiles.set(event.pubkey, event);
           return event;
         },

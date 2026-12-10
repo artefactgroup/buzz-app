@@ -29,6 +29,10 @@ import { signedMessageTokenTags } from "../messages/message-tokens";
 import { canClaimThreadTitle } from "../messages/thread-title-line";
 import type { AgentInvocationIntent } from "../agents/session-admission";
 import { PIN_KIND, UNPIN_KIND } from "./pins";
+import {
+  viewContextTags,
+  type MessageViewContext,
+} from "./message-view-context";
 import type { RelaySession } from "./session";
 
 /** The agent service binds its active matcher to each live relay session. */
@@ -508,6 +512,7 @@ export function createMessages(
     attachments: readonly UploadedAttachment[],
     references: readonly string[],
     picks: MentionPicks,
+    viewContext?: MessageViewContext,
   ) => {
     if (!channelId) throw new Error("A channel is required");
     const message = attachmentMessage(content, attachments, relayOrigin);
@@ -522,6 +527,7 @@ export function createMessages(
         ...emojiTags(content),
         ...message.tags,
         ...signedMessageTokenTags(),
+        ...viewContextTags(viewContext),
       ],
     };
   };
@@ -639,6 +645,7 @@ export function createMessages(
       recovery?: OutboxRecovery,
       references: readonly string[] = [],
       picks: MentionPicks = {},
+      viewContext?: MessageViewContext,
     ) {
       const out = writer(9, channelId);
       return out.send(
@@ -649,6 +656,7 @@ export function createMessages(
           attachments,
           references,
           picks,
+          viewContext,
         ),
         ...(recovery ? [recovery] : []),
       );
@@ -688,6 +696,7 @@ export function createMessages(
         references?: readonly string[];
         attachments?: readonly UploadedAttachment[];
         picks?: MentionPicks;
+        viewContext?: MessageViewContext;
       },
     ) {
       const event = prepareForward(channelId, row, authorName, note);
@@ -736,6 +745,7 @@ export function createMessages(
           ...(mediaTarget ? [[MEDIA_TARGET_TAG, mediaTarget]] : []),
           ...emojiTags(note),
           ...caption.tags,
+          ...viewContextTags(options.viewContext),
         ];
         if (byteSize(event) + 160 > OUTBOX_INPUT_MAX_BYTES)
           throw new Error(
