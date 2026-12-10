@@ -257,6 +257,39 @@ it("shows the suggester with the lowest order and refuses invalid or stale publi
   expect(suggested(h.input)).toBe(" first");
 });
 
+it("takes Tab ahead of list indent only while a suggestion shows", async () => {
+  const { service } = await suggesterPlugin({
+    id: "item",
+    answer: (text) => (text.endsWith("two") ? " three" : undefined),
+  });
+  const h = mount(service, "one\ntwo");
+  act(() => {
+    h.input.setSelectionRange(0, 7);
+    h.input.toggleFormat("bullet_list");
+    h.input.setSelectionRange(7, 7);
+  });
+  expect(suggested(h.input)).toBe(" three");
+  expect(h.press("Tab")).toBe(true);
+  expect(h.input.querySelector("ul ul")).toBeNull();
+  expect(h.input.value).toBe("one\ntwo three");
+  expect(h.press("Tab")).toBe(true);
+  expect(h.input.querySelector("ul ul")).not.toBeNull();
+});
+
+it("hides a suggestion when an IME composition starts", async () => {
+  const { service } = await suggesterPlugin({
+    id: "greeting",
+    answer: completeGreeting,
+  });
+  const h = mount(service);
+  h.type("can");
+  expect(suggested(h.input)).not.toBeNull();
+  act(() => {
+    fireEvent.compositionStart(h.input);
+  });
+  expect(suggested(h.input)).toBeNull();
+});
+
 it("replaces the placeholder while a suggestion shows in an empty draft", async () => {
   const { service } = await suggesterPlugin({
     id: "empty",

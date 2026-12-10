@@ -170,16 +170,20 @@ export function ComposerInlineSuggestions({
           : { host, observation: next },
       );
     };
+    // Composed text must not land beside a suggestion.
+    const compose = () => host.observe(undefined);
     // Every editor transaction emits `select`; composition can end without one.
     element.addEventListener("select", observe);
     element.addEventListener("focus", observe);
     element.addEventListener("blur", observe);
+    element.addEventListener("compositionstart", compose);
     element.addEventListener("compositionend", observe);
     observe();
     return () => {
       element.removeEventListener("select", observe);
       element.removeEventListener("focus", observe);
       element.removeEventListener("blur", observe);
+      element.removeEventListener("compositionstart", compose);
       element.removeEventListener("compositionend", observe);
       host.retire();
     };

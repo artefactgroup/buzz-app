@@ -3823,11 +3823,7 @@ export function EditableInput({
         if (!handled) return false;
         editor.dispatch(handled.tr.scrollIntoView());
         if (key === "Tab") separateHistory = true;
-        try {
-          (key === "Tab" ? handled.mark.accept : handled.mark.dismiss)();
-        } catch {
-          /* A suggester callback cannot undo the edit. */
-        }
+        (key === "Tab" ? handled.mark.accept : handled.mark.dismiss)();
         return true;
       },
       sync(next, reset = false) {

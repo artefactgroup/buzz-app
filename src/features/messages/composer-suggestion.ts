@@ -22,8 +22,7 @@ export type SuggestionMark = Readonly<{
 type SuggestionState = Readonly<{
   revision: number;
   mark: SuggestionMark | undefined;
-  /** Escape hides suggestions until the draft changes. */
-  dismissed: number;
+  dismissedRevision: number;
 }>;
 type Shown =
   | Readonly<{ revision: number; mark: SuggestionMark | undefined }>
@@ -50,7 +49,7 @@ export function drawnSuggestion(
   if (
     !value?.mark ||
     value.revision !== annotationRevision(state.doc) ||
-    value.dismissed === value.revision ||
+    value.dismissedRevision === value.revision ||
     !state.selection.empty ||
     state.selection.head !== Selection.atEnd(state.doc).head
   )
@@ -62,14 +61,14 @@ export function suggestionPlugin(className: string) {
   return new Plugin<SuggestionState>({
     key: suggestionKey,
     state: {
-      init: () => ({ revision: 0, mark: undefined, dismissed: 0 }),
+      init: () => ({ revision: 0, mark: undefined, dismissedRevision: 0 }),
       apply(tr, value) {
         const shown = tr.getMeta(suggestionKey) as Shown | undefined;
         if (shown && "dismiss" in shown)
-          return { ...value, dismissed: shown.dismiss };
+          return { ...value, dismissedRevision: shown.dismiss };
         if (shown) return { ...value, ...shown };
         if (!tr.docChanged) return value;
-        return { revision: 0, mark: undefined, dismissed: 0 };
+        return { revision: 0, mark: undefined, dismissedRevision: 0 };
       },
     },
     props: {
@@ -88,7 +87,6 @@ export function suggestionPlugin(className: string) {
               span.textContent = mark.text;
               return span;
             },
-            // The caret stays before the suggestion.
             { side: 1, key: `suggestion:${mark.text}`, ignoreSelection: true },
           ),
         ]);
@@ -105,7 +103,7 @@ export function showSuggestion(
 ): Transaction | undefined {
   if (mark && revision !== annotationRevision(state.doc)) return;
   const value = suggestionKey.getState(state);
-  if (mark && value?.dismissed === revision) return;
+  if (mark && value?.dismissedRevision === revision) return;
   if (!mark && !value?.mark) return;
   return state.tr
     .setMeta(suggestionKey, { revision, mark } satisfies Shown)
