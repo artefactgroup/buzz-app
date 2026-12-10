@@ -3636,6 +3636,9 @@ export function EditableInput({
             separateHistory = savedSeparateHistory;
             emitted.current = savedDraft;
             editor.updateState(saved);
+            // Its suggester may have retired since; the host shows a current one.
+            const clear = showSuggestion(editor.state, 0, undefined);
+            if (clear) editor.dispatch(clear);
             tokenViews();
             selected();
           };
@@ -3821,9 +3824,21 @@ export function EditableInput({
             ? acceptSuggestion(editor.state)
             : dismissSuggestion(editor.state);
         if (!handled) return false;
+        const before = editor.state.doc;
         editor.dispatch(handled.tr.scrollIntoView());
-        if (key === "Tab") separateHistory = true;
-        (key === "Tab" ? handled.mark.accept : handled.mark.dismiss)();
+        if (key === "Escape") {
+          handled.mark.dismiss();
+          return true;
+        }
+        // The length limit can refuse the insertion; then the suggestion is
+        // hidden and not reported as accepted.
+        if (editor.state.doc === before) {
+          const hidden = dismissSuggestion(editor.state);
+          if (hidden) editor.dispatch(hidden.tr);
+          return true;
+        }
+        separateHistory = true;
+        handled.mark.accept();
         return true;
       },
       sync(next, reset = false) {

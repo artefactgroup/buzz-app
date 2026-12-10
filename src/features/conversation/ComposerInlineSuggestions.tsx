@@ -28,10 +28,16 @@ type Lane = Readonly<{
 
 const ordered = (suggesters: readonly Contribution<InlineSuggester>[]) =>
   [...suggesters].sort(
-    (a, b) =>
-      (a.order ?? 0) - (b.order ?? 0) ||
-      (contributionKey(a) < contributionKey(b) ? -1 : 1),
+    (a, b) => (a.order ?? 0) - (b.order ?? 0) || (a.key < b.key ? -1 : 1),
   );
+
+/** A publication stays drawable while the draft and caret match the
+ * observation it answered, even after the caret has moved away and back. */
+const sameCaret = (a: ComposerObservation, b: ComposerObservation) =>
+  a.revision === b.revision &&
+  a.text === b.text &&
+  a.start === b.start &&
+  a.end === b.end;
 
 function quietly(callback: (() => void) | undefined) {
   return () => {
@@ -45,10 +51,7 @@ function quietly(callback: (() => void) | undefined) {
 
 /** Publications for one destination of one editor. Retiring it revokes every
  * outstanding `publish` and clears the suggestion. */
-function createSession(
-  registry: ContributionReader<InlineSuggester>,
-  suppressed: () => boolean,
-) {
+function createSession(registry: ContributionReader<InlineSuggester>) {
   const lanes = new Map<Contribution<InlineSuggester>, Lane>();
   // A failed suggester's timers may still hold `publish`.
   const failed = new Set<Contribution<InlineSuggester>>();
@@ -56,12 +59,15 @@ function createSession(
   let current: ComposerObservation | undefined;
   const show = () => {
     if (!element) return;
-    const chosen = current
+    const observation = current;
+    const chosen = observation
       ? ordered(registry.snapshot())
           .map((suggester) => lanes.get(suggester))
-          .find((lane) => lane?.observation === current)
+          .find((lane) => lane && sameCaret(lane.observation, observation))
       : undefined;
-    if (chosen && current && !suppressed())
+    // The completion list sets this while it shows, and owns Tab then.
+    const listOpen = element.getAttribute("aria-haspopup") === "listbox";
+    if (chosen && current && !listOpen)
       element.showSuggestion(current.revision, chosen.mark);
     else element.showSuggestion(0, undefined);
   };
@@ -72,6 +78,7 @@ function createSession(
     attach(next: ComposerInputElement) {
       element = next;
     },
+    redraw: () => show(),
     observe(observation: ComposerObservation | undefined) {
       if (observation === current) return;
       current = observation;
@@ -127,21 +134,18 @@ type Host = ReturnType<typeof createSession>;
 
 /** Mounts each registered inline suggester against the focused composer's
  * draft and caret, and draws the first valid suggestion. `epoch` names the
- * destination: changing it, or `enabled`, revokes every publication.
- * `suppressed` answers true while a completion list owns the caret. */
+ * destination: changing it, or `enabled`, revokes every publication. */
 export function ComposerInlineSuggestions({
   registry,
   input,
   enabled,
   epoch,
-  suppressed,
   ...context
 }: CompletionContext & {
   registry: ContributionReader<InlineSuggester>;
   input: RefObject<ComposerInputElement | null>;
   enabled: boolean;
   epoch: string;
-  suppressed: () => boolean;
 }) {
   const suggesters = useSyncExternalStore(
     registry.subscribe,
@@ -149,9 +153,9 @@ export function ComposerInlineSuggestions({
     registry.snapshot,
   );
   const live = enabled && suggesters.length > 0;
-  // biome-ignore lint/correctness/useExhaustiveDependencies: A new destination starts a new session; `suppressed` is read when drawing.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: A new destination starts a new session.
   const host = useMemo(
-    () => createSession(registry, () => suppressed()),
+    () => createSession(registry),
     [registry, input, live, epoch],
   );
   const [observed, setObserved] =
@@ -172,19 +176,24 @@ export function ComposerInlineSuggestions({
     };
     // Composed text must not land beside a suggestion.
     const compose = () => host.observe(undefined);
+    // The editor marks composition over only after this listener runs.
+    const settle = () => queueMicrotask(observe);
     // Every editor transaction emits `select`; composition can end without one.
     element.addEventListener("select", observe);
     element.addEventListener("focus", observe);
     element.addEventListener("blur", observe);
     element.addEventListener("compositionstart", compose);
-    element.addEventListener("compositionend", observe);
+    element.addEventListener("compositionend", settle);
+    const list = new MutationObserver(host.redraw);
+    list.observe(element, { attributeFilter: ["aria-haspopup"] });
     observe();
     return () => {
+      list.disconnect();
       element.removeEventListener("select", observe);
       element.removeEventListener("focus", observe);
       element.removeEventListener("blur", observe);
       element.removeEventListener("compositionstart", compose);
-      element.removeEventListener("compositionend", observe);
+      element.removeEventListener("compositionend", settle);
       host.retire();
     };
   }, [input, live, host]);

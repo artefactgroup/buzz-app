@@ -1,7 +1,13 @@
 // @vitest-environment jsdom
 import "@testing-library/jest-dom/vitest";
 import { Context } from "@deepseek-ai/cordis";
-import { act, cleanup, fireEvent, render } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  waitFor,
+} from "@testing-library/react";
 import { useEffect, useState } from "react";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { PluginRuntime } from "../../plugins/runtime";
@@ -23,6 +29,8 @@ async function suggesterPlugin(
   ...suggesters: Readonly<{
     id: string;
     order?: number;
+    /** Withdraw each suggestion when the observation changes (default). */
+    withdraws?: boolean;
     answer(text: string): string | undefined;
   }>[]
 ) {
@@ -30,7 +38,7 @@ async function suggesterPlugin(
   const seen: InlineSuggestionProps[] = [];
   const events: string[] = [];
   const contributions: InlineSuggester[] = suggesters.map(
-    ({ id, order, answer }) => ({
+    ({ id, order, withdraws = true, answer }) => ({
       id,
       title: id,
       ...(order === undefined ? {} : { order }),
@@ -46,7 +54,7 @@ async function suggesterPlugin(
             onAccept: () => events.push(`accept ${id}`),
             onDismiss: () => events.push(`dismiss ${id}`),
           });
-          return withdraw || undefined;
+          return (withdraws && withdraw) || undefined;
         }, [observation, publish]);
         return null;
       },
@@ -64,38 +72,41 @@ async function suggesterPlugin(
     await runtime.dispose();
     await root.fiber.dispose();
   });
-  await act(async () => {
-    runtime.reconcile([
-      {
-        manifest: {
-          id: "example.suggester",
-          name: "Suggester",
-          apiVersion: 1 as const,
-        },
-        enabled: true,
-        source: "external" as const,
-        revision: "one",
-        previous: null,
-        reloadable: true,
-        error: null,
-      },
-    ]);
-    await vi.waitFor(() =>
-      expect(service.inlineSuggestions.snapshot()).toHaveLength(
-        suggesters.length,
-      ),
-    );
-  });
-  return { service, seen, events };
+  const enable = async (enabled: boolean) => {
+    await act(async () => {
+      runtime.reconcile(
+        enabled
+          ? [
+              {
+                manifest: {
+                  id: "example.suggester",
+                  name: "Suggester",
+                  apiVersion: 1 as const,
+                },
+                enabled: true,
+                source: "external" as const,
+                revision: "one",
+                previous: null,
+                reloadable: true,
+                error: null,
+              },
+            ]
+          : [],
+      );
+      await vi.waitFor(() =>
+        expect(service.inlineSuggestions.snapshot()).toHaveLength(
+          enabled ? suggesters.length : 0,
+        ),
+      );
+    });
+  };
+  await enable(true);
+  return { service, seen, events, enable };
 }
 
 const session = {} as ComposerSession;
 
-function mount(
-  service: ConversationService,
-  initial = "",
-  suppressed = () => false,
-) {
+function mount(service: ConversationService, initial = "", maxLength = 16000) {
   const input: { current: ComposerInputElement | null } = { current: null };
   function Composer() {
     const [draft, setDraft] = useState(() => mentionDraft(initial));
@@ -107,7 +118,7 @@ function mount(
           value={draft.text}
           disabled={false}
           placeholder="Draft"
-          maxLength={16000}
+          maxLength={maxLength}
           decorationsFor={() => []}
           onFormatsChange={() => {}}
           onEditLink={() => {}}
@@ -118,7 +129,6 @@ function mount(
           input={input}
           enabled
           epoch="channel"
-          suppressed={suppressed}
           session={session}
           scope="test"
           channelId="channel"
@@ -214,8 +224,7 @@ it("draws only with a collapsed caret at the end and no completion list open", a
     id: "greeting",
     answer: completeGreeting,
   });
-  let listOpen = false;
-  const h = mount(service, "", () => listOpen);
+  const h = mount(service);
   h.type("can");
   expect(suggested(h.input)).not.toBeNull();
   act(() => h.input.setSelectionRange(1, 1));
@@ -227,9 +236,12 @@ it("draws only with a collapsed caret at the end and no completion list open", a
   act(() => h.input.setSelectionRange(3, 3));
   expect(suggested(h.input)).toBe(" you run the tests?");
 
-  listOpen = true;
-  h.type(" ");
-  expect(suggested(h.input)).toBeNull();
+  // A completion list that opens later, without an edit, hides it until it closes.
+  act(() => h.input.setAttribute("aria-haspopup", "listbox"));
+  await waitFor(() => expect(suggested(h.input)).toBeNull());
+  expect(h.press("Tab")).toBe(false);
+  act(() => h.input.removeAttribute("aria-haspopup"));
+  await waitFor(() => expect(suggested(h.input)).toBe(" you run the tests?"));
 });
 
 it("shows the suggester with the lowest order and refuses invalid or stale publications", async () => {
@@ -288,6 +300,87 @@ it("hides a suggestion when an IME composition starts", async () => {
     fireEvent.compositionStart(h.input);
   });
   expect(suggested(h.input)).toBeNull();
+});
+
+it("breaks equal-order ties by contribution key, not registration order", async () => {
+  const { service } = await suggesterPlugin(
+    { id: "zeta", answer: (text) => (text ? " zeta" : undefined) },
+    { id: "alpha", answer: (text) => (text ? " alpha" : undefined) },
+  );
+  const h = mount(service);
+  h.type("a");
+  expect(suggested(h.input)).toBe(" alpha");
+});
+
+it("keeps a published suggestion when the caret moves away and back", async () => {
+  let published = false;
+  const { service } = await suggesterPlugin({
+    id: "once",
+    withdraws: false,
+    answer: (text) => {
+      if (published || text !== "can") return undefined;
+      published = true;
+      return " you";
+    },
+  });
+  const h = mount(service);
+  h.type("can");
+  expect(suggested(h.input)).toBe(" you");
+  act(() => h.input.setSelectionRange(1, 1));
+  expect(suggested(h.input)).toBeNull();
+  act(() => h.input.setSelectionRange(3, 3));
+  expect(suggested(h.input)).toBe(" you");
+});
+
+it("shows the suggestion again after an IME composition is cancelled", async () => {
+  const { service } = await suggesterPlugin({
+    id: "greeting",
+    answer: completeGreeting,
+  });
+  const h = mount(service);
+  h.type("can");
+  act(() => {
+    fireEvent.compositionStart(h.input);
+  });
+  expect(suggested(h.input)).toBeNull();
+  act(() => {
+    fireEvent.compositionEnd(h.input);
+  });
+  await waitFor(() => expect(suggested(h.input)).toBe(" you run the tests?"));
+});
+
+it("does not restore a retired suggester's suggestion with a checkpoint", async () => {
+  const { service, events, enable } = await suggesterPlugin({
+    id: "empty",
+    answer: (text) => (text ? undefined : "Good morning"),
+  });
+  const h = mount(service);
+  expect(suggested(h.input)).toBe("Good morning");
+  let restore = () => {};
+  act(() => {
+    restore = h.input.checkpoint();
+  });
+  h.type("edit");
+  await enable(false);
+  act(() => restore());
+  expect(h.input.value).toBe("");
+  expect(suggested(h.input)).toBeNull();
+  expect(h.press("Tab")).toBe(false);
+  expect(events).toEqual([]);
+});
+
+it("does not report acceptance when the draft cannot take the suggestion", async () => {
+  const { service, events } = await suggesterPlugin({
+    id: "greeting",
+    answer: completeGreeting,
+  });
+  const h = mount(service, "", 5);
+  h.type("can");
+  expect(suggested(h.input)).toBe(" you run the tests?");
+  expect(h.press("Tab")).toBe(true);
+  expect(h.input.value).toBe("can");
+  expect(suggested(h.input)).toBeNull();
+  expect(events).toEqual([]);
 });
 
 it("replaces the placeholder while a suggestion shows in an empty draft", async () => {
