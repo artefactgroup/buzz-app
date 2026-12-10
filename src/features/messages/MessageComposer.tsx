@@ -224,6 +224,7 @@ import {
 } from "../conversation/completion";
 import { useCompletionEditor } from "../conversation/useCompletionEditor";
 import { ComposerAnnotators } from "../conversation/ComposerAnnotators";
+import { ComposerInlineSuggestions } from "../conversation/ComposerInlineSuggestions";
 import { AnnotationMenu } from "./AnnotationMenu";
 import type { AnnotationMenuRequest } from "./composer-dom";
 import { formatMediaTime, mediaTimeReply } from "./media-timecode";
@@ -5196,6 +5197,25 @@ function Composer({
                 threadRootId ?? "",
                 editing.target?.id ?? "",
               ].join("\n")}
+              session={session}
+              scope={scope}
+              channelId={channelId}
+              threadRootId={threadRootId}
+              inviteAgents={agentChoices && !editing.target}
+            />
+          )}
+          {extensions?.inlineSuggestions && (
+            <ComposerInlineSuggestions
+              registry={extensions.inlineSuggestions}
+              input={input}
+              enabled={active && !editingDisabled && !!outbox?.supports(9)}
+              epoch={[
+                scope,
+                channelId,
+                threadRootId ?? "",
+                editing.target?.id ?? "",
+              ].join("\n")}
+              suppressed={() => !!completion.keys.current}
               session={session}
               scope={scope}
               channelId={channelId}

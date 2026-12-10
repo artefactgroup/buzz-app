@@ -43,6 +43,7 @@ import type {
   ComposerAccessory,
   ComposerCompletion,
   ComposerAnnotator,
+  InlineSuggester,
   InlineRenderer,
   LinkRenderer,
   LinkPreviewRenderer,
@@ -127,6 +128,9 @@ export type Conversation = {
   annotators: ContributionReader<ComposerAnnotator>;
   /** Marks on the focused composer's prose; see `ComposerAnnotator`. */
   registerAnnotator(annotator: ComposerAnnotator): void;
+  inlineSuggestions: ContributionReader<InlineSuggester>;
+  /** Text predicted after the focused composer's caret; see `InlineSuggester`. */
+  registerInlineSuggestion(suggester: InlineSuggester): void;
   inline: ContributionReader<InlineRenderer>;
   registerInline(renderer: InlineRenderer): void;
   links: ContributionReader<LinkRenderer>;
@@ -253,6 +257,7 @@ function validate(
     | InlineRenderer
     | ComposerCompletion
     | ComposerAnnotator
+    | InlineSuggester
     | ComposerAccessory
     | LinkRenderer
     | LinkPreviewRenderer
@@ -293,6 +298,8 @@ export class ConversationService extends Service implements Conversation {
   private readonly completionEntries;
   readonly annotators;
   private readonly annotatorEntries;
+  readonly inlineSuggestions;
+  private readonly inlineSuggestionEntries;
   readonly inline;
   private readonly toolEntries;
   private readonly inlineEntries;
@@ -384,6 +391,12 @@ export class ConversationService extends Service implements Conversation {
     this.annotators = {
       snapshot: annotators.snapshot,
       subscribe: annotators.subscribe,
+    };
+    const inlineSuggestions = createContributions<InlineSuggester>(ctx);
+    this.inlineSuggestionEntries = inlineSuggestions;
+    this.inlineSuggestions = {
+      snapshot: inlineSuggestions.snapshot,
+      subscribe: inlineSuggestions.subscribe,
     };
     const inline = createContributions<InlineRenderer>(ctx);
     this.toolEntries = tools;
@@ -682,6 +695,12 @@ export class ConversationService extends Service implements Conversation {
   registerAnnotator(value: ComposerAnnotator) {
     validate(value);
     this.annotatorEntries.register(this.ctx, value);
+  }
+  registerInlineSuggestion(value: InlineSuggester) {
+    validate(value);
+    if (value.order !== undefined && !Number.isFinite(value.order))
+      throw new Error("An inline suggester's order must be a finite number");
+    this.inlineSuggestionEntries.register(this.ctx, value);
   }
   registerInline(value: InlineRenderer) {
     validate(value);

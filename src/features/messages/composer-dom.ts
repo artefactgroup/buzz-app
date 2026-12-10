@@ -2,7 +2,11 @@ import type { MentionDraft, MentionRecipient } from "./mention-draft";
 import type { ComposerResource } from "../conversation/contracts";
 import type { ComposerToken } from "./composer-token";
 import type { AnnotationMark } from "./composer-annotations";
-import type { AnnotationObservation } from "../conversation/contracts";
+import type {
+  AnnotationObservation,
+  ComposerObservation,
+} from "../conversation/contracts";
+import type { SuggestionMark } from "./composer-suggestion";
 
 export const inlineFormats = [
   {
@@ -171,6 +175,12 @@ export type ComposerInputElement = HTMLDivElement & {
   annotationObservation(): AnnotationObservation | null;
   /** Underline validated marks for `revision`; an empty list clears them. */
   showAnnotations(revision: number, marks: readonly AnnotationMark[]): boolean;
+  /** The draft and caret inline suggesters may predict from, or null while
+   * the editor is unfocused, not editable or composing. One object per
+   * document and selection. */
+  suggestionObservation(): ComposerObservation | null;
+  /** Show a validated suggestion for `revision`, or clear it when undefined. */
+  showSuggestion(revision: number, mark: SuggestionMark | undefined): boolean;
   /** Replace a shown mark's text with one of its replacements, in one undo step. */
   replaceAnnotation(
     revision: number,

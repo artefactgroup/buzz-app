@@ -556,6 +556,7 @@ export type ConversationExtensions = Readonly<{
   settings?: LinkPreviewSettings | undefined;
   codeBlocks?: ContributionReader<CodeBlockRenderer>;
   annotators?: ContributionReader<ComposerAnnotator>;
+  inlineSuggestions?: ContributionReader<InlineSuggester>;
   sendGates?: ContributionReader<SendGate>;
   detailsPolicies?: ContributionReader<DetailsPolicy>;
   composerDefaults?: ContributionReader<ComposerDefault>;
@@ -668,6 +669,36 @@ export type ComposerAnnotator = Readonly<{
   id: string;
   title: string;
   component: ComponentType<ComposerAnnotatorProps>;
+}>;
+
+/** One line of text a suggester predicts the person will type next. The host
+ * draws it dimmed after the caret, outside the draft; Tab inserts it in one
+ * undo step and calls `onAccept`, Escape hides it until the draft changes and
+ * calls `onDismiss`. `text` is 1 to 500 characters with no line break. */
+export type InlineSuggestion = Readonly<{
+  text: string;
+  onAccept?: (() => void) | undefined;
+  onDismiss?: (() => void) | undefined;
+}>;
+export type InlineSuggestionProps = CompletionContext &
+  Readonly<{
+    observation: ComposerObservation;
+    /** Shows `suggestion` for this observation, replacing this suggester's
+     * earlier one. Returns false once the draft or caret has changed, the
+     * suggester retired, or the suggestion is invalid; cleanup of the
+     * returned disposer withdraws it. The host draws it only while the caret
+     * is collapsed at the end of the draft and no completion list is open. */
+    publish(suggestion: InlineSuggestion): (() => void) | false;
+  }>;
+/** A headless component that predicts text after the caret of the focused
+ * composer. The host draws one suggestion at a time, from the suggester with
+ * the lowest `order` (default 0), then by contribution key, and owns Tab and
+ * Escape; Enter still sends. */
+export type InlineSuggester = Readonly<{
+  id: string;
+  title: string;
+  order?: number | undefined;
+  component: ComponentType<InlineSuggestionProps>;
 }>;
 
 /** Immutable host-issued evidence, scoped to one live editor observation. */

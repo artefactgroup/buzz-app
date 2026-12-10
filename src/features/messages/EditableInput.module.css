@@ -199,6 +199,12 @@ html[data-keyboard-navigation] .input:focus-visible:not([aria-disabled]) {
   margin: 0;
   accent-color: var(--affordance-prominent);
 }
+.suggestion {
+  color: var(--text-subtle);
+  pointer-events: none;
+  user-select: none;
+  white-space: pre-wrap;
+}
 .annotation {
   text-decoration: underline wavy var(--text-danger);
   text-decoration-skip-ink: none;

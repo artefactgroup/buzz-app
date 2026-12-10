@@ -65,7 +65,10 @@ import type {
   ComposerAnnotator,
   ComposerAnnotatorProps,
   ComposerDefault,
+  ContributionReader,
   InlineRenderer,
+  InlineSuggester,
+  InlineSuggestionProps,
   LinkPreviewRenderer,
 } from "../conversation/contracts";
 import { MENTION_RESOLVE_TIMEOUT_MS } from "../conversation/completion";
@@ -9071,7 +9074,9 @@ it("keeps time fragments literal beside numeric and overlapping emoji", () => {
 });
 
 /** The real Emoji provider; the fixture provider above never publishes an exact match. */
-function mountEmojiTypeahead() {
+function mountEmojiTypeahead(
+  inlineSuggestions?: ContributionReader<InlineSuggester>,
+) {
   // jsdom has no canvas; previews fall back to the uncentred glyph.
   const context = vi
     .spyOn(HTMLCanvasElement.prototype, "getContext")
@@ -9097,6 +9102,7 @@ function mountEmojiTypeahead() {
       tools: none,
       inline: none,
       completions: { snapshot: () => completions, subscribe: () => () => {} },
+      ...(inlineSuggestions ? { inlineSuggestions } : {}),
     },
   });
 }
@@ -9281,6 +9287,46 @@ it("keeps a failed custom emoji preview to a glyph beside its shortcode label", 
   expect(option.querySelector("img")).toBeNull();
   expect(option.querySelector("svg")).toBeInTheDocument();
   expect(option).toHaveTextContent(/^:party:$/);
+});
+
+it("sends without an unaccepted inline suggestion, and leaves Tab to an open completion list", async () => {
+  // A suggester that predicts " please" after any draft.
+  function Suggest({ observation, publish }: InlineSuggestionProps) {
+    useEffect(() => {
+      if (!observation.text) return;
+      return publish({ text: " please" }) || undefined;
+    }, [observation, publish]);
+    return null;
+  }
+  const suggesters: readonly Contribution<InlineSuggester>[] = [
+    {
+      id: "please",
+      key: "example.suggester/please",
+      pluginId: "example.suggester",
+      revision: "1",
+      title: "Please",
+      component: Suggest,
+    },
+  ];
+  const h = mountEmojiTypeahead({
+    snapshot: () => suggesters,
+    subscribe: () => () => {},
+  });
+  const suggestion = () =>
+    h.input().querySelector("[data-inline-suggestion]")?.textContent ?? null;
+  h.setEmoji([]);
+  h.fill("say :smil");
+  await screen.findByRole("option", { name: ":smile:" });
+  expect(suggestion()).toBeNull();
+  fireEvent.keyDown(h.input(), { key: "Tab" });
+  expect(h.input()).toHaveValue("say 😄 ");
+
+  h.fill("ship it");
+  await waitFor(() => expect(suggestion()).toBe(" please"));
+  h.submit();
+  await waitFor(() =>
+    expect(h.messages.send).toHaveBeenCalledWith("channel", "ship it", [], []),
+  );
 });
 
 it("types on after a custom shortcode as a separate word", async () => {
