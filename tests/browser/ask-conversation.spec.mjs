@@ -52,6 +52,20 @@ test("an Ask chat brings follow-ups into view and disappears after archiving", a
     exact: true,
   });
   await ask.click();
+  const draft = panel.getByRole("textbox");
+  await draft.fill(
+    "Keep editing this question as it wraps across several lines. ".repeat(3),
+  );
+  await draft.press("ArrowUp");
+  await draft.press("ArrowUp");
+  await draft.press("ArrowDown");
+  await expect(draft).toBeFocused();
+  await draft.press("ControlOrMeta+ArrowDown");
+  await draft.press("ArrowDown");
+  await expect(recent).toBeFocused();
+  await recent.press("ArrowUp");
+  await expect(draft).toBeFocused();
+  await draft.fill("");
   await recent.click();
   const composer = panel.getByRole("textbox", {
     name: "Message Local tester",

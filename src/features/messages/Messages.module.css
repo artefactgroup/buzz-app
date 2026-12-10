@@ -3765,7 +3765,7 @@ html[data-keyboard-navigation] .rawDiff:focus-visible {
 }
 .messageBubble[data-ask-message] {
   max-width: var(--message-bubble-max-width);
-  --message-radius: var(--radius-panel);
+  --message-radius: var(--radius-container);
   padding: var(--space-2) var(--space-3);
 }
 .messageBubble[data-ask-message] > :is(.text, .plainText) {

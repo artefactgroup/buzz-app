@@ -211,22 +211,20 @@ it("keeps a temporary chat ongoing before filing it, and leaves it in Ask if tha
   );
 });
 
-it("limits recents to five and expands only unarchived chats", async () => {
+it("offers every unarchived recent chat without a reveal action", async () => {
   const { session, navigation } = fixture(5);
   const user = userEvent.setup();
   render(<AgentAsk session={session} navigation={navigation} />);
   await user.click(screen.getByRole("button", { name: "Ask an agent" }));
-  expect(screen.queryByRole("button", { name: "First chat" })).toBeNull();
+  expect(screen.getByRole("button", { name: "First chat" })).toBeVisible();
   expect(screen.queryByRole("button", { name: "Archived chat" })).toBeNull();
   for (let index = 1; index <= 5; index++)
     expect(
       screen.getByRole("button", { name: `Recent chat ${index}` }),
     ).toBeVisible();
-  await user.click(screen.getByRole("button", { name: "See all" }));
-  expect(screen.getByRole("button", { name: "First chat" })).toBeVisible();
-  expect(screen.queryByRole("button", { name: "Archived chat" })).toBeNull();
-  await user.click(screen.getByRole("button", { name: "See fewer" }));
-  expect(screen.queryByRole("button", { name: "First chat" })).toBeNull();
+  expect(
+    screen.queryByRole("button", { name: /See all|See fewer/ }),
+  ).toBeNull();
 });
 
 it("switches between recent chats and agents in the same panel", async () => {

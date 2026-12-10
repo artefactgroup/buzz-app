@@ -67,7 +67,8 @@ import { SearchField } from "../../shared/design-system/ui/SearchField";
 import { IconButton } from "../../shared/design-system/ui/IconButton";
 import { NavigationItem } from "../../shared/design-system/ui/NavigationItem";
 import { NavigationSectionHeading } from "../../shared/design-system/ui/NavigationSection";
-import { SidebarNavigation } from "../../shared/design-system/ui/SidebarNavigation";
+import type { ComposerInputElement } from "../../features/messages/composer-dom";
+import "../../shared/design-system/styles/palette.css";
 import { SurfaceButton } from "../../shared/design-system/ui/SurfaceButton";
 import { useToastNotification } from "../../shared/design-system/ui/Toast";
 import { readView, writeView } from "../../shared/view-state";
@@ -266,9 +267,17 @@ export function AgentAsk({
               )
                 return;
               const prompt =
-                event.currentTarget.querySelector<HTMLElement>(
+                event.currentTarget.querySelector<ComposerInputElement>(
                   '[role="textbox"]',
                 );
+              // Keep native line movement and selections inside the rich editor.
+              if (
+                event.target === prompt &&
+                prompt &&
+                (prompt.selectionStart !== prompt.selectionEnd ||
+                  prompt.selectionEnd !== prompt.value.length)
+              )
+                return;
               const rows = Array.from(
                 event.currentTarget.querySelectorAll<HTMLButtonElement>(
                   "section:not([inert]) button[data-ask-option]:enabled",
@@ -470,7 +479,6 @@ function AgentAskContent({
       selectedAgents === undefined || selectedAgents.includes(agent.pubkey),
   );
   const [agentQuery, setAgentQuery] = useState("");
-  const [showAllChats, setShowAllChats] = useState(false);
   const agentSearch = useRef<HTMLElement>(null);
   const editList = useRef<HTMLButtonElement>(null);
   const wasEditing = useRef(false);
@@ -537,7 +545,8 @@ function AgentAskContent({
     <>
       {active && project ? (
         <>
-          <div className="shrink-0">
+          {/* Leave room for the recent-chat heading and a reachable result. */}
+          <div className="shrink-0 [--composer-input-height-limit:max(1lh,calc(var(--ask-max-height)-3*var(--space-16)))]">
             <SoloDraft
               key={project}
               session={session}
@@ -602,7 +611,7 @@ function AgentAskContent({
               }}
             />
           </div>
-          <div className="relative flex min-h-0 flex-col has-[section]:mt-2 -me-3 empty:pb-3">
+          <div className="relative flex min-h-0 flex-col has-[section]:border-t has-[section]:border-standard has-[section]:pt-3 -me-3 empty:pb-3">
             <AnimatePresence initial={false} mode="popLayout">
               {choosingAgent ? (
                 <AskListFade
@@ -639,7 +648,7 @@ function AgentAskContent({
                           onValueChange={setAgentQuery}
                         />
                       </div>
-                      <div className="grid min-h-0 overflow-y-auto overscroll-contain">
+                      <div className="grid auto-rows-max min-h-0 gap-1 overflow-y-auto overscroll-contain">
                         {matchingAgents.map((agent) => (
                           <div key={agent.pubkey} className="px-3 py-2">
                             <Checkbox
@@ -689,7 +698,7 @@ function AgentAskContent({
                     </>
                   ) : (
                     <>
-                      <div className="grid min-h-0 overflow-y-auto overscroll-contain">
+                      <div className="grid auto-rows-max min-h-0 gap-1 overflow-y-auto overscroll-contain">
                         {visibleAgents.map((agent) => {
                           const selected = agent.pubkey === active.pubkey;
                           return (
@@ -718,7 +727,6 @@ function AgentAskContent({
                               }
                               disabled={busy}
                               onClick={() => {
-                                setShowAllChats(false);
                                 pickAgent(agent.pubkey);
                               }}
                             />
@@ -759,8 +767,8 @@ function AgentAskContent({
                     aria-labelledby={recentChatsId}
                     className="flex min-h-0 min-w-0 flex-col pe-3 pb-3"
                   >
-                    <SidebarNavigation>
-                      <div className="shrink-0 pt-2">
+                    <div className="palette-list contents">
+                      <div className="shrink-0">
                         <NavigationSectionHeading>
                           <h3
                             id={recentChatsId}
@@ -770,42 +778,32 @@ function AgentAskContent({
                           </h3>
                         </NavigationSectionHeading>
                       </div>
-                      <div className="grid min-h-0 overflow-y-auto overscroll-contain">
-                        {(showAllChats ? chats : chats.slice(0, 5)).map(
-                          (chat) => (
-                            <NavigationItem
-                              key={chat.id}
-                              data-ask-option=""
-                              variant="row"
-                              label={chat.name}
-                              icon={
+                      <div className="grid auto-rows-max min-h-0 gap-1 overflow-y-auto overscroll-contain">
+                        {chats.map((chat) => (
+                          <NavigationItem
+                            key={chat.id}
+                            data-ask-option=""
+                            variant="search"
+                            label={
+                              <span className="text-label font-normal">
+                                {chat.name}
+                              </span>
+                            }
+                            icon={
+                              <span className="palette-row-icon">
                                 <ChatCircleIcon
                                   size={16}
                                   className="text-subtle"
                                   aria-hidden="true"
                                 />
-                              }
-                              disabled={busy}
-                              onClick={() => showChat(chat)}
-                            />
-                          ),
-                        )}
+                              </span>
+                            }
+                            disabled={busy}
+                            onClick={() => showChat(chat)}
+                          />
+                        ))}
                       </div>
-                    </SidebarNavigation>
-                    {chats.length > 5 && (
-                      <div className="shrink-0 px-3 pt-2">
-                        <Button
-                          data-ask-option=""
-                          variant="ghost"
-                          size="sm"
-                          disabled={busy}
-                          aria-expanded={showAllChats}
-                          onClick={() => setShowAllChats((current) => !current)}
-                        >
-                          {showAllChats ? "See fewer" : "See all"}
-                        </Button>
-                      </div>
-                    )}
+                    </div>
                   </AskListFade>
                 )
               )}
