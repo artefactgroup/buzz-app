@@ -891,6 +891,10 @@ fn bundled_manifests_for(gateway: Option<&gateway::Native>) -> Vec<Manifest> {
         serde_json::from_str(include_str!("../../../src/bundled/docs/manifest.json"))
             .expect("docs manifest"),
         serde_json::from_str(include_str!(
+            "../../../src/bundled/online-documents/manifest.json"
+        ))
+        .expect("online documents manifest"),
+        serde_json::from_str(include_str!(
             "../../../src/bundled/smart-routing/manifest.json"
         ))
         .expect("smart routing manifest"),

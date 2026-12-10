@@ -154,6 +154,10 @@ Agent Attention UI, Shared compute and Focus illustrations were supplied separat
 by Taylor Ho and resized for the catalog; the generation attribution above does not
 cover these ten assets.
 
+The Online documents illustration (`src/bundled/online-documents/icon.png`) was
+generated separately with Nano Banana 3 (`gemini-nano-banana-3`) and normalized
+for the catalog; the generation attribution above does not cover it.
+
 ## Embedded callback typeface
 
 `src-tauri/src/oauth_callback/inter-latin.woff2` is the unchanged Latin variable

@@ -1,0 +1,9 @@
+{
+  "id": "buzz.online-documents",
+  "name": "Online documents",
+  "apiVersion": 1,
+  "description": "Open Google Docs, Sheets, Slides, Drive, Microsoft 365 and GitHub Markdown links beside the conversation in Buzz's browser view.",
+  "discovery": {
+    "category": "productivity"
+  }
+}

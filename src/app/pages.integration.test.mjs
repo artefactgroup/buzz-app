@@ -135,6 +135,7 @@ test("the app runtime exposes ready bundled pages and removes them on disable", 
         ![
           "buzz.acp",
           "buzz.docs",
+          "buzz.online-documents",
           "buzz.pi",
           "buzz.usage",
           "buzz.reminders",
