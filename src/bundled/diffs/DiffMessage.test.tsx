@@ -75,6 +75,10 @@ function mount(
 it("renders a signed patch, removes its renderer on disable and restores it on re-enable", async () => {
   const h = mount();
   await screen.findByRole("button", { name: "Expand diff" });
+  // The message shell can render while its real lazy viewer is still importing.
+  await act(async () => {
+    await import("./DiffViewer");
+  });
   await vi.waitFor(() =>
     expect(h.container.querySelector("diffs-container")).not.toBeNull(),
   );
