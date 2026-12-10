@@ -255,8 +255,10 @@ export function AgentAsk({
       }
       finalFocus={() => (openingChat.current ? false : trigger.current)}
     >
+      {/* Clip the height reveal so autofocus cannot scroll the dialog body. */}
       {open && (
         <motion.div
+          className="shrink-0 overflow-y-clip"
           initial={false}
           animate={{
             height: panelHeight ?? "auto",
