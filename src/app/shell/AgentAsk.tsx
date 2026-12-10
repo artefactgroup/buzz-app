@@ -211,6 +211,7 @@ export function AgentAsk({
       presentation="search"
       footerGap={conversation ? "default" : "none"}
       placement="topbar"
+      horizontalAnchor={trigger}
       modal={!!conversation}
       trigger={
         <IconButton

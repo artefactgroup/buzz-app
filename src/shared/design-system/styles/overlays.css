@@ -857,6 +857,15 @@ html[data-keyboard-navigation]
     --dialog-top: calc(var(--size-topbar) - var(--space-1));
     transform-origin: top center;
   }
+  .buzz-dialog[data-placement="topbar"][data-horizontal-anchor] {
+    left: clamp(
+      1rem,
+      calc(var(--dialog-anchor-x) - min(20rem, calc(50% - 1rem))),
+      max(1rem, calc(100% - 41rem))
+    );
+    right: auto;
+    margin-inline: 0;
+  }
   .buzz-dialog[data-placement="topbar"][data-motion="default"]:is(
     [data-starting-style],
     [data-ending-style]

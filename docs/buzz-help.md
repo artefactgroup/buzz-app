@@ -453,6 +453,7 @@ if that desktop app is up and running.
 ## Agents
 
 - Select your agent’s avatar next to Search to start a private Solo chat.
+  Ask opens centered beneath the avatar and shifts inward near a window edge.
   The saved Bestie is the initial selected agent. Switch agents inside the
   composer or pick a recent chat to continue it in the panel.
   **Edit list** controls which agents appear without deleting their chats.
