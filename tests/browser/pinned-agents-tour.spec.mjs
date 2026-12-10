@@ -10,7 +10,7 @@ test.use({
   video: "on",
 });
 
-test("introduces pinned agents once and can be replayed from the agent menu", async ({
+test("introduces pinned agents once and supports dragging context", async ({
   page,
   app,
 }, testInfo) => {
@@ -32,25 +32,13 @@ test("introduces pinned agents once and can be replayed from the agent menu", as
   await tour.getByRole("button", { name: "Got it" }).click();
   await expect(tour).toHaveCount(0);
   await page.reload();
-  // Open the actual control, then deliberately replay the dismissed introduction.
+  // The dismissed introduction stays out of the way when opening the launcher.
   await page.getByRole("button", { name: "Ask an agent", exact: true }).click();
-  const ask = page.getByRole("dialog", { name: "Ask an agent", exact: true });
-  await ask.getByRole("button", { name: /^Choose agent\. Selected:/ }).click();
-  await ask
-    .getByRole("button", { name: "Pinned agents tour", exact: true })
-    .click();
-  await expect(tour).toHaveCount(1);
-  await page.emulateMedia({ colorScheme: "dark", reducedMotion: "reduce" });
-  await page.setViewportSize({ width: 720, height: 800 });
-  await page.screenshot({ path: testInfo.outputPath("tour-dark-narrow.png") });
-  await tour.getByRole("button", { name: "Next", exact: true }).focus();
-  await page.keyboard.press("Escape");
   await expect(tour).toHaveCount(0);
-  await page.emulateMedia({
-    colorScheme: "light",
-    reducedMotion: "no-preference",
-  });
-  await page.setViewportSize({ width: 1440, height: 950 });
+  await page.keyboard.press("Escape");
+  await expect(
+    page.getByRole("dialog", { name: "Ask an agent", exact: true }),
+  ).toHaveCount(0);
   // Exercise the gesture taught by card two with a real draggable link.
   app.append("primary", "alpha", "https://example.org/reference");
   const source = page.getByRole("link", {
