@@ -78,6 +78,10 @@ test("message activity opens a grouped preview and the agent's profile without l
       },
     }),
   );
+  // Ask can read these profiles as soon as the agent inventory is available.
+  keys.forEach((key, index) => {
+    app.serveProfile(key, { name: `Agent ${index + 1}`, is_agent: true });
+  });
   await open(page, app);
   await expect.poll(() => app.relay.hasRoute("primary", "observer")).toBe(true);
   const root = app.histories
@@ -97,9 +101,6 @@ test("message activity opens a grouped preview and the agent's profile without l
     exact: true,
   });
   await expect(reply).toBeVisible();
-  keys.forEach((key, index) => {
-    app.serveProfile(key, { name: `Agent ${index + 1}`, is_agent: true });
-  });
   const human = generateSecretKey();
   const publish = (
     key,

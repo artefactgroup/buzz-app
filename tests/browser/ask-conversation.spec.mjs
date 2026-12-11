@@ -30,7 +30,9 @@ test("an Ask chat brings follow-ups into view and disappears after archiving", a
   await expect
     .poll(() =>
       page.evaluate(
-        (key) => !!window.localAgentFixture?.services().agents.find(key),
+        (key) =>
+          !!window.localAgentFixture?.ready() &&
+          !!window.localAgentFixture.services().agents.find(key),
         agent,
       ),
     )
@@ -62,7 +64,12 @@ test("an Ask chat brings follow-ups into view and disappears after archiving", a
   await draft.press("ArrowUp");
   await draft.press("ArrowDown");
   await expect(draft).toBeFocused();
-  await draft.press("ControlOrMeta+ArrowDown");
+  const endOfInput = await page.evaluate(() =>
+    /Mac|iPhone|iPad/.test(navigator.platform)
+      ? "Meta+ArrowDown"
+      : "Control+End",
+  );
+  await draft.press(endOfInput);
   await draft.press("ArrowDown");
   await expect(recent).toBeFocused();
   await recent.press("ArrowUp");
@@ -177,7 +184,9 @@ test.describe("docking an Ask chat", () => {
     await expect
       .poll(() =>
         page.evaluate(
-          (key) => !!window.localAgentFixture?.services().agents.find(key),
+          (key) =>
+            !!window.localAgentFixture?.ready() &&
+            !!window.localAgentFixture.services().agents.find(key),
           agent,
         ),
       )
@@ -456,7 +465,9 @@ test.describe("unread Ask responses", () => {
     await expect
       .poll(() =>
         page.evaluate(
-          (key) => !!window.localAgentFixture?.services().agents.find(key),
+          (key) =>
+            !!window.localAgentFixture?.ready() &&
+            !!window.localAgentFixture.services().agents.find(key),
           agent,
         ),
       )
@@ -557,7 +568,9 @@ test.describe("unread Ask responses", () => {
     await expect
       .poll(() =>
         page.evaluate(
-          (key) => !!window.localAgentFixture?.services().agents.find(key),
+          (key) =>
+            !!window.localAgentFixture?.ready() &&
+            !!window.localAgentFixture.services().agents.find(key),
           agent,
         ),
       )

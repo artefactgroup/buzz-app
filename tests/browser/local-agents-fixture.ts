@@ -119,7 +119,8 @@ export const localAgentPlugin: BundledPlugin = {
   module: {
     inject: ["agents", "relay", "navigation"],
     apply(ctx) {
-      services = { agents: ctx.agents, relay: ctx.relay };
+      const activeServices = { agents: ctx.agents, relay: ctx.relay };
+      services = activeServices;
       ctx.agents.register({
         id: "tester",
         title: "Local tester",
@@ -208,7 +209,7 @@ export const localAgentPlugin: BundledPlugin = {
         stopAgents = ctx.agents.subscribe(ensure);
       ensure();
       ctx.effect(() => () => {
-        services = undefined;
+        if (services === activeServices) services = undefined;
         stopRelay();
         stopAgents();
         for (const row of pending) {
