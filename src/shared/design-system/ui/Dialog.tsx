@@ -65,6 +65,8 @@ export type DialogProps = {
   /** A non-modal panel leaves the rest of the window interactive. */
   modal?: boolean;
   dismissOnOutsideClick?: boolean;
+  /** A drag preview replaces this surface until its layout gesture ends. */
+  dragging?: boolean;
   /** A rendered trigger that shares this dialog’s activation and focus handling. */
   trigger?: ReactElement;
   closeLabel?: string;
@@ -125,6 +127,7 @@ function MountedDialog({
   horizontalAnchor,
   modal = true,
   dismissOnOutsideClick = true,
+  dragging = false,
   trigger,
   closeLabel = "Close",
   size = "default",
@@ -368,6 +371,7 @@ function MountedDialog({
           }
           data-placement={placement}
           data-presentation={presentation}
+          data-dragging={dragging || undefined}
           data-density={density === "compact" ? density : undefined}
           data-height={height}
           data-body-layout={bodyLayout}

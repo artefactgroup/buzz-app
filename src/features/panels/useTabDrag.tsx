@@ -7,12 +7,19 @@ import {
 import { TabDragFeedback } from "../../shared/design-system/ui/TabDragFeedback";
 
 export type DragPane = "main" | "side";
+export type TabDragDropTarget = {
+  element: HTMLElement;
+  drop(): void;
+};
 export type TabDragSource = {
   id: string;
   label: string;
   canMove(pane: DragPane): boolean;
   move(pane: DragPane, index: number): void;
   dragging(active: boolean): void;
+  dropTarget?:
+    | ((hit: Element | null) => TabDragDropTarget | undefined)
+    | undefined;
 };
 export type TabDragHost = {
   attach(element: HTMLDivElement | null): void;
@@ -42,6 +49,7 @@ type Gesture = {
   moved: boolean;
   target?: Target | undefined;
   external?: TabDragSource | undefined;
+  dropTarget?: TabDragDropTarget | undefined;
 };
 
 type Feedback = {
@@ -261,7 +269,15 @@ export function useTabDrag({
         if (direction) list.scrollLeft += direction * 8;
         scrolling ||= previous !== list.scrollLeft;
       }
-      active.target = target(active, point.x, point.y, front);
+      const destination = active.external?.dropTarget?.(hit);
+      if (active.dropTarget?.element !== destination?.element) {
+        active.dropTarget?.element.removeAttribute("data-tab-drop-target");
+        destination?.element.setAttribute("data-tab-drop-target", "");
+      }
+      active.dropTarget = destination;
+      active.target = destination
+        ? undefined
+        : target(active, point.x, point.y, front);
       setPaint({
         label: active.label,
         compact: !!active.external,
@@ -287,10 +303,15 @@ export function useTabDrag({
       delete document.documentElement.dataset.tabDragging;
       setPaint(undefined);
       if (!active) return;
-      if (active.handle.hasPointerCapture(active.pointer))
+      active.dropTarget?.element.removeAttribute("data-tab-drop-target");
+      if (active.moved && active.handle.hasPointerCapture(active.pointer))
         active.handle.releasePointerCapture(active.pointer);
       suppressClick.current = active.moved && !active.external;
       if (active.moved) active.external?.dragging(false);
+      if (!cancelled && active.moved && active.dropTarget) {
+        active.dropTarget.drop();
+        return;
+      }
       const destination = active.target;
       if (
         !cancelled &&
@@ -418,7 +439,9 @@ export function useTabDrag({
         event.button !== 0 ||
         !event.isPrimary ||
         event.pointerType === "touch" ||
-        (!source.canMove("main") && !source.canMove("side"))
+        (!source.canMove("main") &&
+          !source.canMove("side") &&
+          !source.dropTarget)
       )
         return;
       cancel.current();

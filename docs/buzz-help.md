@@ -466,6 +466,7 @@ if that desktop app is up and running.
   while that chat is open and follows your notification settings.
   New chats archive after seven days without messages. Choose
   **Chat actions → Move to workspace** to keep one permanently.
+  You can also drag the chat's top bar onto a workspace in the left sidebar.
   Drag a chat's top bar into the right panel's tab strip to dock it there, or
   to the conversation's right edge to open that panel. Escape cancels the drag.
   **Chat actions → Open chat in side panel** does the same without dragging.

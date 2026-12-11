@@ -303,7 +303,7 @@
   position: relative;
   flex-shrink: 0;
 }
-.channelSection[data-drop-target] {
+.channelSection:is([data-drop-target], [data-tab-drop-target]) {
   border-radius: var(--radius-row);
   background: var(--affordance-panel-hover);
 }
@@ -367,7 +367,11 @@
   > .sectionContent {
   padding-block-end: var(--space-1);
 }
-[data-sidebar-cards] .channelSection[data-sidebar-card][data-drop-target] {
+[data-sidebar-cards]
+  .channelSection[data-sidebar-card]:is(
+    [data-drop-target],
+    [data-tab-drop-target]
+  ) {
   border-radius: var(--radius-container);
 }
 [data-channel-dragging],

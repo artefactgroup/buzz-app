@@ -153,7 +153,7 @@ test.describe("docking an Ask chat", () => {
     ownSoloChannels: [earlier, "beta"],
   });
 
-  test("the title docks into the side pane with cancellation, insertion and the draft intact", async ({
+  test("the header docks in the side pane or keeps the chat in a workspace with its draft intact", async ({
     page,
     app,
   }, testInfo) => {
@@ -161,6 +161,14 @@ test.describe("docking an Ask chat", () => {
       "79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798";
     app.serveMembers(earlier, [agent]);
     app.serveMembers("beta", [agent]);
+    app.setChannelMetadata(earlier, [
+      ["name", "Earlier with Honey"],
+      ["t", "stream"],
+      ["t", "buzz.solo"],
+      ["private"],
+      ["P", app.viewer],
+      ["ttl", "604800"],
+    ]);
     if (testInfo.project.name === "webkit") {
       await page.setViewportSize({ width: 900, height: 900 });
       await page.emulateMedia({ colorScheme: "dark" });
@@ -180,6 +188,10 @@ test.describe("docking an Ask chat", () => {
           .services()
           .relay.snapshot().session;
         await session.sidebarPreferences.ensure();
+        await session.sidebarPreferences.createAndAssign("beta", {
+          id: "saved-chats",
+          name: "Saved chats",
+        });
         await session.sidebarPreferences.createAndAssign(channel, {
           id: `ask-agent:${agent}`,
           name: "Chats with Local tester",
@@ -207,10 +219,12 @@ test.describe("docking an Ask chat", () => {
     const begin = async () => {
       const box = await title.boundingBox();
       // The blank header space at either end is a handle too.
-      await page.mouse.move(
-        starts++ % 2 ? box.x + box.width - 2 : box.x + 2,
-        box.y + box.height - 2,
-      );
+      await title.hover({
+        position: {
+          x: starts++ % 2 ? box.width - 2 : 2,
+          y: box.height - 2,
+        },
+      });
       await page.mouse.down();
     };
     await reopen();
@@ -332,6 +346,93 @@ test.describe("docking an Ask chat", () => {
     await expect(side.getByRole("textbox")).toHaveText(
       "Keep this docking draft",
     );
+    // The same header can keep the chat in a collapsed sidebar workspace.
+    if (testInfo.project.name === "webkit")
+      await page.setViewportSize({ width: 900, height: 900 });
+    const workspace = page.locator(
+      '[data-sidebar-section="group:saved-chats"]',
+    );
+    await workspace.locator("summary").click();
+    await reopen();
+    const destination = await workspace.boundingBox();
+    const hoverWorkspace = async () => {
+      await begin();
+      await page.mouse.move(
+        destination.x + destination.width / 2,
+        destination.y + destination.height / 2,
+        { steps: 10 },
+      );
+      await expect(page.locator(".buzz-tab-drag-title")).toBeVisible();
+      await expect(workspace).toHaveAttribute("data-tab-drop-target", "");
+    };
+    await hoverWorkspace();
+    await page.screenshot({ path: testInfo.outputPath("workspace-drag.png") });
+    await page.keyboard.press("Escape");
+    await page.mouse.up();
+    await expect(workspace).not.toHaveAttribute("data-tab-drop-target");
+    await expect(composer).toHaveText("Keep this docking draft");
+    const placement = () =>
+      page.evaluate(
+        (id) =>
+          window.localAgentFixture
+            .services()
+            .relay.snapshot()
+            .session?.sidebarPreferences.snapshot().data?.assignments[id],
+        earlier,
+      );
+    expect(await placement()).toBe(`ask-agent:${agent}`);
+    // A refused lifetime change must leave the chat and its draft in Ask.
+    await page.route(
+      "**/api/relay/**/channel-details-publish",
+      async (route) => {
+        const event = route.request().postDataJSON();
+        expect(event.kind).toBe(9002);
+        await route.fulfill({
+          status: 200,
+          json: {
+            accepted: false,
+            event_id: event.id,
+            message: "Change refused",
+          },
+        });
+      },
+      { times: 1 },
+    );
+    await hoverWorkspace();
+    await page.mouse.up();
+    await expect(
+      page.getByText("Could not move the chat. Try again."),
+    ).toBeVisible();
+    await expect(composer).toHaveText("Keep this docking draft");
+    expect(await placement()).toBe(`ask-agent:${agent}`);
+    // Filing is also available from pages that have no conversation pane.
+    await panel
+      .getByRole("button", { name: "Back to Ask", exact: true })
+      .click();
+    await page.keyboard.press("Escape");
+    await openPage(page, "Agents");
+    await reopen();
+    await hoverWorkspace();
+    await page.mouse.up();
+    await expect(panel).toHaveCount(0);
+    await expect.poll(placement).toBe("saved-chats");
+    expect(app.report.detailsPublications).toEqual([
+      expect.objectContaining({
+        tags: expect.arrayContaining([
+          ["h", earlier],
+          ["ttl", ""],
+        ]),
+      }),
+    ]);
+    await expect(
+      page.locator("[data-solo-focus-pane]").getByRole("textbox"),
+    ).toHaveText("Keep this docking draft");
+    await expect(workspace).not.toHaveAttribute("data-tab-drop-target");
+    await page.reload();
+    await expect.poll(placement).toBe("saved-chats");
+    await expect(
+      page.locator("[data-solo-focus-pane]").getByRole("textbox"),
+    ).toHaveText("Keep this docking draft");
   });
 });
 

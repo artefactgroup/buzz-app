@@ -33,6 +33,11 @@
     overflow: auto;
     overscroll-behavior: none;
   }
+  /* Keep the source mounted for pointer capture and draft state, while its
+     drag preview leaves the underlying destinations visible and reachable. */
+  .buzz-dialog[data-dragging] {
+    visibility: hidden;
+  }
   .buzz-dialog,
   .buzz-dialog-step {
     border: 1px solid var(--border-standard);

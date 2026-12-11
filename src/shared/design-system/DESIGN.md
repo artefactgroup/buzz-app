@@ -34,6 +34,8 @@ for a quieter launcher; Search retains the default palette density.
 For a draggable floating panel, give `PanelHeader` a `dragHandle` so its whole
 top bar starts the layout owner's gesture while buttons and links stay usable.
 Shared tab-drag feedback must sit above dialogs and use a defined fill/ink pair.
+When a floating dialog is replaced by that preview during a drag, use Dialog's
+`dragging` state so its surface cannot conceal or intercept a destination.
 
 ## Which component
 

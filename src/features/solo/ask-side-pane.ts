@@ -1,5 +1,6 @@
 import type { RelaySession } from "../relay/session";
 import type { PointerEvent } from "react";
+import type { TabDragSource } from "../panels/useTabDrag";
 
 type SidePane = {
   canOpen(channelId: string): boolean;
@@ -9,6 +10,7 @@ type SidePane = {
     event: PointerEvent<HTMLElement>,
     dragging: (active: boolean) => void,
     dropped: () => void,
+    dropTarget?: TabDragSource["dropTarget"],
   ): (() => void) | undefined;
 };
 

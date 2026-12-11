@@ -34,10 +34,7 @@ import {
 import { buzzLinkTarget } from "../../features/navigation/buzz-links";
 import type { ChannelSummary } from "../../features/relay/contracts";
 import type { Navigation } from "../../features/navigation/controller";
-import {
-  useChannelList,
-  useProfileGeneration,
-} from "../../features/relay/react";
+import { useChannelList } from "../../features/relay/react";
 import { splitPartition } from "../../features/relay/partition";
 import type { RelaySession } from "../../features/relay/session";
 import {
@@ -46,10 +43,7 @@ import {
   registerAskView,
 } from "../../features/solo/ask-workspace";
 import { useSavedAgentState } from "../../features/solo/default-agent";
-import {
-  setAskAgentIncluded,
-  useAskAgentList,
-} from "../../features/solo/ask-agent-list";
+import { useAskAgentList } from "../../features/solo/ask-agent-list";
 import { SoloDraft } from "../../features/solo/SoloDraft";
 import { compareRecent } from "../../bundled/channels/sidebar-sections";
 import { UnreadBadge } from "../../bundled/channels/UnreadBadge";
@@ -59,13 +53,9 @@ import {
   CheckIcon,
   SparklesIcon,
 } from "../../shared/design-system/icons";
-import { avatarMedia } from "../../shared/avatar-source";
-import { Avatar } from "../../shared/design-system/ui/Avatar";
 import { Dialog } from "../../shared/design-system/ui/Dialog";
 import { Button } from "../../shared/design-system/ui/Button";
-import { Checkbox } from "../../shared/design-system/ui/Checkbox";
 import { InlineHeader } from "../../shared/design-system/ui/Header";
-import { SearchField } from "../../shared/design-system/ui/SearchField";
 import { IconButton } from "../../shared/design-system/ui/IconButton";
 import { NavigationItem } from "../../shared/design-system/ui/NavigationItem";
 import { NavigationSectionHeading } from "../../shared/design-system/ui/NavigationSection";
@@ -74,8 +64,13 @@ import "../../shared/design-system/styles/palette.css";
 import { SurfaceButton } from "../../shared/design-system/ui/SurfaceButton";
 import { useToastNotification } from "../../shared/design-system/ui/Toast";
 import { readView, writeView } from "../../shared/view-state";
+import { useTabDrag } from "../../features/panels/useTabDrag";
+
+import { AskAgentAvatar as AskAvatar } from "../../features/solo/AskAgentAvatar";
+import { AskAgentChecklist } from "../../features/solo/AskAgentChecklist";
 
 const lastAgentKey = "ask:last-agent";
+const noTabs = new Set<string>();
 
 export function AgentAsk({
   session,
@@ -138,6 +133,14 @@ export function AgentAsk({
   const openingChat = useRef(false);
   const [docking, setDocking] = useState(false);
   const dockGesture = useRef<(() => void) | undefined>(undefined);
+  const workspaceDrag = useTabDrag({
+    visit: session,
+    navigationSignal: navigation.snapshot().attempt.signal,
+    movable: noTabs,
+    order: noTabs,
+    canMove: () => false,
+    move() {},
+  });
   const viewedChat = open ? conversation?.channel.id : undefined;
   useLayoutEffect(() => {
     const stopViewing = viewedChat
@@ -148,13 +151,13 @@ export function AgentAsk({
       stopViewing?.();
     };
   }, [session, viewedChat]);
-  const canOpenSidePane = useSyncExternalStore(
+  const sidePane = useSyncExternalStore(
     subscribeAskSidePane,
-    () =>
-      !!conversation &&
-      (askSidePane(session)?.canOpen(conversation.channel.id) ?? false),
-    () => false,
+    () => askSidePane(session),
+    () => undefined,
   );
+  const canOpenSidePane =
+    !!conversation && (sidePane?.canOpen(conversation.channel.id) ?? false);
   const closeForHandoff = () => {
     openingChat.current = true;
     setOpen(false);
@@ -195,269 +198,281 @@ export function AgentAsk({
     [session, scope, choices.selectable],
   );
   return (
-    <Dialog
-      open={open}
-      onOpenChange={(next) => {
-        if (next) openingChat.current = false;
-        else {
-          setEditingAgents(false);
-          setChoosingAgent(false);
-          setConversation(undefined);
-        }
-        setOpen(next);
-      }}
-      preventClose={busy}
-      onEscape={() => {
-        if (editingAgents) {
-          setEditingAgents(false);
-          return true;
-        }
-        if (conversation) {
-          setConversation(undefined);
-          return true;
-        }
-        if (!choosingAgent || busy) return false;
-        setChoosingAgent(false);
-        agentPicker.current?.focus();
-        return true;
-      }}
-      title="Ask an agent"
-      presentation="search"
-      density={conversation ? "default" : "compact"}
-      footerGap={conversation ? "default" : "none"}
-      placement="topbar"
-      horizontalAnchor={trigger}
-      modal={!!conversation && !docking}
-      dismissOnOutsideClick={!docking}
-      trigger={
-        <IconButton
-          ref={trigger}
-          data-agent-ask={scope}
-          size="sm"
-          shape="round"
-          variant="glass"
-          aria-label="Ask an agent"
-          icon={
-            active ? (
-              <span className={open ? "opacity-60" : undefined}>
-                <AskAvatar session={session} agent={active} size="small" />
-              </span>
-            ) : (
-              <SparklesIcon size={16} aria-hidden="true" />
-            )
+    <>
+      {workspaceDrag.feedback}
+      <Dialog
+        open={open}
+        onOpenChange={(next) => {
+          if (next) openingChat.current = false;
+          else {
+            setEditingAgents(false);
+            setChoosingAgent(false);
+            setConversation(undefined);
           }
-        />
-      }
-      bodyLayout="flex"
-      initialFocus={() =>
-        content.current?.querySelector<HTMLElement>('[role="textbox"]') ??
-        content.current
-      }
-      finalFocus={() => (openingChat.current ? false : trigger.current)}
-    >
-      {/* Clip the height reveal so autofocus cannot scroll the dialog body. */}
-      {open && (
-        <motion.div
-          className="shrink-0 overflow-y-clip"
-          initial={false}
-          animate={{
-            height: panelHeight ?? "auto",
-          }}
-          transition={reduceMotion ? { duration: 0 } : askConversationSpring}
-        >
-          {/* biome-ignore lint/a11y/noStaticElementInteractions: Delegate arrow-key navigation. */}
-          <div
-            ref={attachContent}
-            tabIndex={-1}
-            className="flex max-h-[var(--ask-max-height)] [--ask-max-height:min(var(--ask-height),calc(var(--dialog-available-height)-2*var(--dialog-padding)-2px))] [--ask-height:min(24rem,60dvh)] data-[expanded]:[--ask-height:min(40rem,85dvh)] min-h-0 flex-col gap-2"
-            data-expanded={!!conversation || choosingAgent || undefined}
-            onKeyDown={(event) => {
-              if (
-                busy ||
-                editingAgents ||
-                event.defaultPrevented ||
-                event.nativeEvent.isComposing ||
-                event.nativeEvent.keyCode === 229 ||
-                event.altKey ||
-                event.ctrlKey ||
-                event.metaKey ||
-                event.shiftKey ||
-                (event.key !== "ArrowDown" && event.key !== "ArrowUp")
+          setOpen(next);
+        }}
+        preventClose={busy}
+        onEscape={() => {
+          if (editingAgents) {
+            setEditingAgents(false);
+            return true;
+          }
+          if (conversation) {
+            setConversation(undefined);
+            return true;
+          }
+          if (!choosingAgent || busy) return false;
+          setChoosingAgent(false);
+          agentPicker.current?.focus();
+          return true;
+        }}
+        title="Ask an agent"
+        presentation="search"
+        density={conversation ? "default" : "compact"}
+        footerGap={conversation ? "default" : "none"}
+        placement="topbar"
+        horizontalAnchor={trigger}
+        modal={!!conversation && !docking}
+        dismissOnOutsideClick={!docking}
+        dragging={docking}
+        trigger={
+          <IconButton
+            ref={trigger}
+            data-agent-ask={scope}
+            size="sm"
+            shape="round"
+            variant="glass"
+            aria-label="Ask an agent"
+            icon={
+              active ? (
+                <span className={open ? "opacity-60" : undefined}>
+                  <AskAvatar session={session} agent={active} size="small" />
+                </span>
+              ) : (
+                <SparklesIcon size={16} aria-hidden="true" />
               )
-                return;
-              const prompt =
-                event.currentTarget.querySelector<ComposerInputElement>(
-                  '[role="textbox"]',
-                );
-              // Keep native line movement and selections inside the rich editor.
-              if (
-                event.target === prompt &&
-                prompt &&
-                (prompt.selectionStart !== prompt.selectionEnd ||
-                  prompt.selectionEnd !== prompt.value.length)
-              )
-                return;
-              const rows = Array.from(
-                event.currentTarget.querySelectorAll<HTMLButtonElement>(
-                  "section:not([inert]) button[data-ask-option]:enabled",
-                ),
-              );
-              const index =
-                event.target instanceof HTMLButtonElement
-                  ? rows.indexOf(event.target)
-                  : -1;
-              const down = event.key === "ArrowDown";
-              const next =
-                down &&
-                (event.target === prompt ||
-                  (choosingAgent && event.target === agentPicker.current))
-                  ? rows[0]
-                  : index < 0
-                    ? undefined
-                    : down
-                      ? rows[index + 1]
-                      : index === 0
-                        ? prompt
-                        : rows[index - 1];
-              if (!next) return;
-              event.preventDefault();
-              next.focus();
+            }
+          />
+        }
+        bodyLayout="flex"
+        initialFocus={() =>
+          content.current?.querySelector<HTMLElement>('[role="textbox"]') ??
+          content.current
+        }
+        finalFocus={() => (openingChat.current ? false : trigger.current)}
+      >
+        {/* Clip the height reveal so autofocus cannot scroll the dialog body. */}
+        {open && (
+          <motion.div
+            className="shrink-0 overflow-y-clip"
+            initial={false}
+            animate={{
+              height: panelHeight ?? "auto",
             }}
+            transition={reduceMotion ? { duration: 0 } : askConversationSpring}
           >
-            <motion.div
-              key={conversation?.channel.id ?? "recent"}
-              className="flex min-h-0 flex-col"
-              initial={reduceMotion ? false : { opacity: 0.75 }}
-              animate={{ opacity: 1 }}
-              transition={{
-                duration: reduceMotion ? 0 : 0.18,
-                ease: "easeOut",
+            {/* biome-ignore lint/a11y/noStaticElementInteractions: Delegate arrow-key navigation. */}
+            <div
+              ref={attachContent}
+              tabIndex={-1}
+              className="flex max-h-[var(--ask-max-height)] [--ask-max-height:min(var(--ask-height),calc(var(--dialog-available-height)-2*var(--dialog-padding)-2px))] [--ask-height:min(24rem,60dvh)] data-[expanded]:[--ask-height:min(40rem,85dvh)] min-h-0 flex-col gap-2"
+              data-expanded={!!conversation || choosingAgent || undefined}
+              onKeyDown={(event) => {
+                if (
+                  busy ||
+                  editingAgents ||
+                  event.defaultPrevented ||
+                  event.nativeEvent.isComposing ||
+                  event.nativeEvent.keyCode === 229 ||
+                  event.altKey ||
+                  event.ctrlKey ||
+                  event.metaKey ||
+                  event.shiftKey ||
+                  (event.key !== "ArrowDown" && event.key !== "ArrowUp")
+                )
+                  return;
+                const prompt =
+                  event.currentTarget.querySelector<ComposerInputElement>(
+                    '[role="textbox"]',
+                  );
+                // Keep native line movement and selections inside the rich editor.
+                if (
+                  event.target === prompt &&
+                  prompt &&
+                  (prompt.selectionStart !== prompt.selectionEnd ||
+                    prompt.selectionEnd !== prompt.value.length)
+                )
+                  return;
+                const rows = Array.from(
+                  event.currentTarget.querySelectorAll<HTMLButtonElement>(
+                    "section:not([inert]) button[data-ask-option]:enabled",
+                  ),
+                );
+                const index =
+                  event.target instanceof HTMLButtonElement
+                    ? rows.indexOf(event.target)
+                    : -1;
+                const down = event.key === "ArrowDown";
+                const next =
+                  down &&
+                  (event.target === prompt ||
+                    (choosingAgent && event.target === agentPicker.current))
+                    ? rows[0]
+                    : index < 0
+                      ? undefined
+                      : down
+                        ? rows[index + 1]
+                        : index === 0
+                          ? prompt
+                          : rows[index - 1];
+                if (!next) return;
+                event.preventDefault();
+                next.focus();
               }}
             >
-              {conversation ? (
-                <AskConversation
-                  key={conversation.channel.id}
-                  session={session}
-                  channel={
-                    channelList.channels.find(
-                      ({ id }) => id === conversation.channel.id,
-                    ) ?? conversation.channel
-                  }
-                  agent={conversation.agent}
-                  firstSend={conversation.firstSend ?? false}
-                  extensions={extensions}
-                  onOpenChat={() => openChat(conversation.channel.id)}
-                  onArchive={
-                    handoff?.session === session && !handoff.lifecycleDialog
-                      ? (chat) => {
-                          closeForHandoff();
-                          handoff.openLifecycle(
-                            chat,
-                            "archive",
-                            trigger.current ?? undefined,
-                            undefined,
-                            {
-                              close() {},
-                              depart() {
-                                if (
-                                  matchesConversation(
-                                    navigation.snapshot().entry.target,
-                                    scope,
-                                    chat.id,
-                                  )
-                                )
-                                  handoff.openSuccessor.current?.(chat.id);
-                              },
-                            },
-                          );
-                        }
-                      : undefined
-                  }
-                  onOpenSidePane={
-                    canOpenSidePane
-                      ? () => {
-                          if (
-                            askSidePane(session)?.open(conversation.channel.id)
-                          )
+              <motion.div
+                key={conversation?.channel.id ?? "recent"}
+                className="flex min-h-0 flex-col"
+                initial={reduceMotion ? false : { opacity: 0.75 }}
+                animate={{ opacity: 1 }}
+                transition={{
+                  duration: reduceMotion ? 0 : 0.18,
+                  ease: "easeOut",
+                }}
+              >
+                {conversation ? (
+                  <AskConversation
+                    key={conversation.channel.id}
+                    session={session}
+                    channel={
+                      channelList.channels.find(
+                        ({ id }) => id === conversation.channel.id,
+                      ) ?? conversation.channel
+                    }
+                    agent={conversation.agent}
+                    firstSend={conversation.firstSend ?? false}
+                    extensions={extensions}
+                    onOpenChat={() => openChat(conversation.channel.id)}
+                    onArchive={
+                      handoff?.session === session && !handoff.lifecycleDialog
+                        ? (chat) => {
                             closeForHandoff();
-                        }
-                      : undefined
-                  }
-                  onDockDrag={
-                    canOpenSidePane
-                      ? (event) => {
-                          dockGesture.current?.();
-                          dockGesture.current = askSidePane(
-                            session,
-                          )?.beginDrag?.(
-                            conversation.channel.id,
-                            event,
-                            setDocking,
-                            closeForHandoff,
-                          );
-                        }
-                      : undefined
-                  }
-                  onBack={() => setConversation(undefined)}
-                  onOpenLink={(url) => {
-                    const community = splitPartition(scope);
-                    const target = community && buzzLinkTarget(url, community);
-                    if (!target) return false;
-                    openingChat.current = true;
-                    setConversation(undefined);
-                    setOpen(false);
-                    void navigation.open(target);
-                    return true;
-                  }}
-                />
-              ) : (
-                <AgentAskContent
-                  choices={choices}
-                  agents={agents}
-                  saved={saved}
-                  active={active}
-                  name={name}
-                  pickAgent={(pubkey) => {
-                    pickAgent(pubkey);
-                    setEditingAgents(false);
-                    setChoosingAgent(false);
-                    content.current
-                      ?.querySelector<HTMLElement>('[role="textbox"]')
-                      ?.focus();
-                  }}
-                  choosingAgent={choosingAgent}
-                  editingAgents={editingAgents}
-                  setEditingAgents={setEditingAgents}
-                  toggleAgentPicker={() => {
-                    setEditingAgents(false);
-                    setChoosingAgent((current) => !current);
-                  }}
-                  agentPicker={agentPicker}
-                  agentOptionsId={agentOptionsId}
-                  session={session}
-                  extensions={extensions}
-                  busy={busy}
-                  setBusy={setBusy}
-                  onStartFailed={(channelId) => {
-                    setConversation((current) =>
-                      current?.channel.id === channelId ? undefined : current,
-                    );
-                  }}
-                  showChat={(channel, firstSend) => {
-                    if (active)
-                      setConversation({
-                        channel,
-                        firstSend,
-                        agent: { pubkey: active.pubkey, name },
-                      });
-                  }}
-                />
-              )}
-            </motion.div>
-          </div>
-        </motion.div>
-      )}
-    </Dialog>
+                            handoff.openLifecycle(
+                              chat,
+                              "archive",
+                              trigger.current ?? undefined,
+                              undefined,
+                              {
+                                close() {},
+                                depart() {
+                                  if (
+                                    matchesConversation(
+                                      navigation.snapshot().entry.target,
+                                      scope,
+                                      chat.id,
+                                    )
+                                  )
+                                    handoff.openSuccessor.current?.(chat.id);
+                                },
+                              },
+                            );
+                          }
+                        : undefined
+                    }
+                    onOpenSidePane={
+                      canOpenSidePane
+                        ? () => {
+                            if (
+                              askSidePane(session)?.open(
+                                conversation.channel.id,
+                              )
+                            )
+                              closeForHandoff();
+                          }
+                        : undefined
+                    }
+                    onDockDrag={(event, dropTarget) => {
+                      dockGesture.current?.();
+                      const pane = askSidePane(session);
+                      dockGesture.current =
+                        pane?.beginDrag?.(
+                          conversation.channel.id,
+                          event,
+                          setDocking,
+                          closeForHandoff,
+                          dropTarget,
+                        ) ??
+                        workspaceDrag.beginExternal(event, {
+                          id: conversation.channel.id,
+                          label: conversation.channel.name,
+                          canMove: () => false,
+                          move() {},
+                          dragging: setDocking,
+                          dropTarget,
+                        });
+                    }}
+                    onBack={() => setConversation(undefined)}
+                    onOpenLink={(url) => {
+                      const community = splitPartition(scope);
+                      const target =
+                        community && buzzLinkTarget(url, community);
+                      if (!target) return false;
+                      openingChat.current = true;
+                      setConversation(undefined);
+                      setOpen(false);
+                      void navigation.open(target);
+                      return true;
+                    }}
+                  />
+                ) : (
+                  <AgentAskContent
+                    choices={choices}
+                    agents={agents}
+                    saved={saved}
+                    active={active}
+                    name={name}
+                    pickAgent={(pubkey) => {
+                      pickAgent(pubkey);
+                      setEditingAgents(false);
+                      setChoosingAgent(false);
+                      content.current
+                        ?.querySelector<HTMLElement>('[role="textbox"]')
+                        ?.focus();
+                    }}
+                    choosingAgent={choosingAgent}
+                    editingAgents={editingAgents}
+                    setEditingAgents={setEditingAgents}
+                    toggleAgentPicker={() => {
+                      setEditingAgents(false);
+                      setChoosingAgent((current) => !current);
+                    }}
+                    agentPicker={agentPicker}
+                    agentOptionsId={agentOptionsId}
+                    session={session}
+                    extensions={extensions}
+                    busy={busy}
+                    setBusy={setBusy}
+                    onStartFailed={(channelId) => {
+                      setConversation((current) =>
+                        current?.channel.id === channelId ? undefined : current,
+                      );
+                    }}
+                    showChat={(channel, firstSend) => {
+                      if (active)
+                        setConversation({
+                          channel,
+                          firstSend,
+                          agent: { pubkey: active.pubkey, name },
+                        });
+                    }}
+                  />
+                )}
+              </motion.div>
+            </div>
+          </motion.div>
+        )}
+      </Dialog>
+    </>
   );
 }
 
@@ -512,7 +527,6 @@ function AgentAskContent({
     (agent) =>
       selectedAgents === undefined || selectedAgents.includes(agent.pubkey),
   );
-  const [agentQuery, setAgentQuery] = useState("");
   const agentSearch = useRef<HTMLElement>(null);
   const editList = useRef<HTMLButtonElement>(null);
   const wasEditing = useRef(false);
@@ -521,11 +535,6 @@ function AgentAskContent({
     else if (wasEditing.current) editList.current?.focus();
     wasEditing.current = editingAgents;
   }, [editingAgents]);
-  const matchingAgents = orderedAgents.filter((agent) =>
-    (agent.managedName ?? agent.name)
-      .toLocaleLowerCase()
-      .includes(agentQuery.trim().toLocaleLowerCase()),
-  );
   const project = active ? askWorkspaceId(active.pubkey) : undefined;
   const list = useChannelList(session.channels);
   const sidebar = useSyncExternalStore(
@@ -675,60 +684,14 @@ function AgentAskContent({
                         <p className="text-body-sm text-subtle">
                           Choose which agents appear in this list.
                         </p>
-                        <SearchField
-                          inputRef={agentSearch}
-                          label="Search agents"
-                          placeholder="Search agents"
-                          value={agentQuery}
-                          onValueChange={setAgentQuery}
-                        />
                       </div>
-                      <div className="grid auto-rows-max min-h-0 gap-1 overflow-y-auto overscroll-contain">
-                        {matchingAgents.map((agent) => (
-                          <div key={agent.pubkey} className="px-3 py-2">
-                            <Checkbox
-                              disabled={busy}
-                              checked={
-                                selectedAgents === undefined ||
-                                selectedAgents.includes(agent.pubkey)
-                              }
-                              onCheckedChange={(included) => {
-                                if (
-                                  !setAskAgentIncluded(
-                                    scope,
-                                    agent.pubkey,
-                                    included,
-                                    agents.map(({ pubkey }) => pubkey),
-                                  )
-                                )
-                                  notify(
-                                    "Couldn’t save your agent list. Try again.",
-                                    "error",
-                                  );
-                              }}
-                              label={
-                                <span className="flex min-w-0 items-center gap-2">
-                                  <AskAvatar
-                                    session={session}
-                                    agent={agent}
-                                    size="small"
-                                  />
-                                  <span className="text-label break-words">
-                                    {agent.managedName ?? agent.name}
-                                  </span>
-                                </span>
-                              }
-                            />
-                          </div>
-                        ))}
-                        {matchingAgents.length === 0 && (
-                          <p
-                            role="status"
-                            className="px-3 py-2 text-body-sm text-subtle"
-                          >
-                            No agents match your search.
-                          </p>
-                        )}
+                      <div className="min-h-0 overflow-y-auto overscroll-contain px-3">
+                        <AskAgentChecklist
+                          session={session}
+                          agents={agents}
+                          disabled={busy}
+                          inputRef={agentSearch}
+                        />
                       </div>
                     </>
                   ) : (
@@ -785,7 +748,6 @@ function AgentAskContent({
                           size="sm"
                           disabled={busy}
                           onClick={() => {
-                            setAgentQuery("");
                             setEditingAgents(true);
                           }}
                         >
@@ -882,39 +844,6 @@ function AskListFade(props: ComponentProps<typeof motion.section>) {
       animate={{ opacity: 1 }}
       exit={{ opacity: 0 }}
       transition={{ duration: reduceMotion ? 0 : 0.16 }}
-    />
-  );
-}
-
-function AskAvatar({
-  session,
-  agent,
-  size = "compact",
-}: {
-  session: RelaySession;
-  agent: ReturnType<typeof useAgentChoices>["selectable"][number];
-  size?: "compact" | "small" | "default";
-}) {
-  const { profiles } = session;
-  const generation = useProfileGeneration(profiles);
-  const picture = useSyncExternalStore(
-    profiles.subscribe,
-    () => profiles.snapshot().get(agent.pubkey)?.picture,
-  );
-  useEffect(() => {
-    void generation;
-    void profiles.ensure([agent.pubkey]).catch(() => {});
-  }, [profiles, agent.pubkey, generation]);
-  const source =
-    avatarMedia(picture, session.media) ??
-    avatarMedia(agent.avatar, session.media);
-  return (
-    <Avatar
-      src={source}
-      fallback={agent.managedName ?? agent.name}
-      alt=""
-      shape="squircle"
-      size={size}
     />
   );
 }

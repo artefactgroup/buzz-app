@@ -4,6 +4,7 @@ import { Reading, readingPositioned } from "./use-reading";
 import { useLifecycleOffer } from "../../bundled/channels/useLifecycleOffer";
 import { LayoutGroup, motion, useReducedMotion } from "motion/react";
 import { isAskWorkspace } from "../solo/ask-workspace";
+import type { TabDragSource } from "../panels/useTabDrag";
 import { NewWorkspace } from "../solo/NewWorkspace";
 import {
   MenuIcon,
@@ -86,7 +87,12 @@ export function AskConversation({
   onBack(): void;
   onOpenChat(): void;
   onOpenSidePane?: (() => void) | undefined;
-  onDockDrag?: ((event: PointerEvent<HTMLElement>) => void) | undefined;
+  onDockDrag?:
+    | ((
+        event: PointerEvent<HTMLElement>,
+        dropTarget: TabDragSource["dropTarget"],
+      ) => void)
+    | undefined;
   onArchive?: ((channel: ChannelSummary) => void) | undefined;
   onOpenLink(url: string): boolean;
 }) {
@@ -99,6 +105,7 @@ export function AskConversation({
     sidebar.data?.sections?.filter(({ id }) => !isAskWorkspace(id)) ?? [];
   const [creatingWorkspace, setCreatingWorkspace] = useState(false);
   const [moving, setMoving] = useState(false);
+  const movePending = useRef(false);
   const actionsTrigger = useRef<HTMLButtonElement>(null);
   const notify = useToastNotification();
   const keepChat = async () => {
@@ -113,6 +120,8 @@ export function AskConversation({
       await details.save(current, { ...current, ttlSeconds: undefined });
   };
   const moveToWorkspace = async (id: string) => {
+    if (movePending.current) return;
+    movePending.current = true;
     setMoving(true);
     try {
       await keepChat();
@@ -121,8 +130,27 @@ export function AskConversation({
     } catch {
       notify("Could not move the chat. Try again.", "error");
     } finally {
+      movePending.current = false;
       setMoving(false);
     }
+  };
+  const workspaceDropTarget: TabDragSource["dropTarget"] = (hit) => {
+    const element = hit?.closest<HTMLElement>(
+      '[data-sidebar-card][data-sidebar-section^="group:"]',
+    );
+    const id = element?.dataset.sidebarSection?.slice(6);
+    const current = preferences.snapshot().data;
+    if (
+      !element ||
+      !id ||
+      !preferences.writable ||
+      movePending.current ||
+      !isAskWorkspace(current?.assignments[channel.id]) ||
+      isAskWorkspace(id) ||
+      !current?.sections.some((section) => section.id === id)
+    )
+      return;
+    return { element, drop: () => void moveToWorkspace(id) };
   };
   const history = useChannelWindow(session.channels, channel.id);
   const profiles = useSyncExternalStore(
@@ -250,7 +278,11 @@ export function AskConversation({
           title={<PanelHeaderLabel title={channel.name} />}
           dragHandle={
             onDockDrag
-              ? { label: "Drag to side panel", onPointerDown: onDockDrag }
+              ? {
+                  label: "Drag to a workspace or side panel",
+                  onPointerDown: (event) =>
+                    onDockDrag(event, workspaceDropTarget),
+                }
               : undefined
           }
           navigation={
