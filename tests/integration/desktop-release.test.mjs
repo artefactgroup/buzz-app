@@ -99,6 +99,15 @@ test("Secure Enclave entitlements and the provisioning profile apply only when t
   assert.match(step.run, /entitlements=src-tauri\/entitlements\.plist\n/);
   assert.match(step.run, /if \[\[ -n "\$PROFILE_BASE64" \]\]; then/);
   assert.match(step.run, /BUZZ_PROVISIONING_PROFILE=/);
+  // Developer ID profiles grant the team wildcard, not the exact group.
+  assert.equal(step.env.TEAM_ID, "EYF346PHUG");
+  assert.match(step.run, /grep -qxF -e " {4}\$TEAM_ID\.\*" -e " {4}\$APP_ID"/);
+  // The signed app's profile must list the certificate that signed it.
+  const verify = jobs.build.steps.find(
+    (step) => step.name === "Verify release DMG",
+  );
+  assert.match(verify.run, /codesign -d --extract-certificates=/);
+  assert.match(verify.run, /DeveloperCertificates/);
   const plain = readFileSync(
     join(root, "src-tauri/entitlements.plist"),
     "utf8",

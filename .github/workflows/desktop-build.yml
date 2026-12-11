@@ -127,6 +127,7 @@ jobs:
         id: profile
         env:
           PROFILE_BASE64: ${{ secrets.MACOS_PROVISIONING_PROFILE }}
+          TEAM_ID: EYF346PHUG
           APP_ID: EYF346PHUG.xyz.block.buzz.desktop
         run: |
           set -euo pipefail
@@ -138,7 +139,9 @@ jobs:
             security cms -D -i "$profile" > "$RUNNER_TEMP/profile.plist"
             value() { /usr/libexec/PlistBuddy -c "Print :$1" "$RUNNER_TEMP/profile.plist"; }
             test "$(value Entitlements:com.apple.application-identifier)" = "$APP_ID" || { echo "::error::The profile is not for $APP_ID"; exit 1; }
-            value Entitlements:keychain-access-groups | grep -qxF "    $APP_ID" || { echo "::error::The profile does not allow the $APP_ID keychain group"; exit 1; }
+            # Developer ID profiles grant the team's groups as a wildcard; the
+            # signed app still claims only the exact group.
+            value Entitlements:keychain-access-groups | grep -qxF -e "    $TEAM_ID.*" -e "    $APP_ID" || { echo "::error::The profile does not allow the $APP_ID keychain group"; exit 1; }
             test "$(plutil -extract ExpirationDate raw -o - "$RUNNER_TEMP/profile.plist")" \> "$(date -u +%Y-%m-%dT%H:%M:%SZ)" || { echo '::error::The profile has expired'; exit 1; }
             entitlements=src-tauri/entitlements.secure-enclave.plist
             enabled=true
@@ -206,6 +209,19 @@ jobs:
             test "$(/usr/libexec/PlistBuddy -c 'Print :com.apple.application-identifier' "$RUNNER_TEMP/signed-entitlements.plist")" = EYF346PHUG.xyz.block.buzz.desktop || { echo '::error::Signed app is missing its application identifier'; exit 1; }
             test "$(/usr/libexec/PlistBuddy -c 'Print :com.apple.developer.team-identifier' "$RUNNER_TEMP/signed-entitlements.plist")" = EYF346PHUG || { echo '::error::Signed app is missing its team identifier'; exit 1; }
             test "$(/usr/libexec/PlistBuddy -c 'Print :keychain-access-groups:0' "$RUNNER_TEMP/signed-entitlements.plist")" = EYF346PHUG.xyz.block.buzz.desktop || { echo '::error::Signed app is missing its keychain access group'; exit 1; }
+            # macOS refuses to launch the app unless its embedded profile lists the
+            # certificate that signed it, and nothing here launches the app.
+            security cms -D -i "$app/Contents/embedded.provisionprofile" > "$RUNNER_TEMP/embedded-profile.plist"
+            codesign -d --extract-certificates="$RUNNER_TEMP/signer-" "$app"
+            leaf=$(base64 -i "$RUNNER_TEMP/signer-0" | tr -d '\n')
+            count=$(plutil -extract DeveloperCertificates raw -o - "$RUNNER_TEMP/embedded-profile.plist")
+            authorized=false
+            for ((i = 0; i < count; i++)); do
+              if [[ "$(plutil -extract "DeveloperCertificates.$i" raw -o - "$RUNNER_TEMP/embedded-profile.plist" | tr -d '\n')" == "$leaf" ]]; then
+                authorized=true
+              fi
+            done
+            [[ "$authorized" = true ]] || { echo '::error::The provisioning profile does not list the certificate that signed the app'; exit 1; }
           fi
           goose="$app/Contents/Resources/bin/goose-acp"
           test -x "$goose" || { echo '::error::Signed app is missing goose-acp'; exit 1; }
