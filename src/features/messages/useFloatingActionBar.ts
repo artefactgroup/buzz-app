@@ -302,7 +302,7 @@ export function useFloatingActionBar(
     const scroller = messageActionScroller(row);
     let header: HTMLElement | null = null;
     const threadRoot =
-      row.parentElement?.matches("[data-thread-rows] > [data-message-id]") ??
+      row.parentElement?.matches("[data-thread-root] > [data-message-id]") ??
       false;
     const workspaceSelector = "[data-main-workspace], [data-panel-workspace]";
     const workspace = row.closest(workspaceSelector);

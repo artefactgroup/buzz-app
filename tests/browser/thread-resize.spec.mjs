@@ -671,15 +671,13 @@ test.describe("exact history resize ownership", () => {
       }
       if (shift === "contraction after reading") {
         // Above the original message and every reply, where it is part of
-        // the scroll range at once.
-        await history
-          .locator(`[data-message-id="${app.exact.root.id}"]`)
-          .evaluate((el) => {
-            const spacer = document.createElement("div");
-            spacer.dataset.contraction = "";
-            spacer.style.height = "1200px";
-            el.before(spacer);
-          });
+        // the scroll range at once, even while the root is held.
+        await history.locator("[data-thread-rows]").evaluate((el) => {
+          const spacer = document.createElement("div");
+          spacer.dataset.contraction = "";
+          spacer.style.height = "1200px";
+          el.prepend(spacer);
+        });
         await settle(page, history);
       }
       const y = () =>

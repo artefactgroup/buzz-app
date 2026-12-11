@@ -22,6 +22,7 @@ import { useWorkPlaces } from "../conversation/typing-presentation";
 import { RelayedRunPreview } from "./RelayedRunPreview";
 import { DayDivider } from "./MessageTimestamp";
 import { MessageLoading } from "./MessageLoading";
+import { LoadingRegion } from "../../shared/design-system/ui/LoadingRegion";
 import { workflowLabel } from "../relay/workflow-attribution";
 import { usePanelTabHost } from "../panels/PanelWorkspace";
 import { moveMessageSelection } from "./message-selection";
@@ -1089,10 +1090,15 @@ function ThreadMessages({
               if (child.dataset.messageId) {
                 if (child.getBoundingClientRect().bottom > top) return child;
               } else {
+                // A held root keeps its full height out of sight: no anchor.
                 for (const row of child.querySelectorAll<HTMLElement>(
                   "[data-message-id]",
                 )) {
-                  if (row.getBoundingClientRect().bottom > top) return row;
+                  if (
+                    !row.closest("[data-held-root]") &&
+                    row.getBoundingClientRect().bottom > top
+                  )
+                    return row;
                 }
               }
             }
@@ -2104,7 +2110,8 @@ function ThreadMessages({
           .map((id) =>
             element.querySelector<HTMLElement>(`[data-message-id="${id}"]`),
           )
-          .find((row) => row);
+          // A held root is out of sight: its place is lost, not restored.
+          .find((row) => row && !row.closest("[data-held-root]"));
       if (anchor && !row) {
         revealed.current = undefined;
         setLostPlace(navigation.signal);
@@ -2897,6 +2904,25 @@ function ThreadMessages({
   const targetUnavailable =
     snapshot.targetStatus === "unavailable" && !selectionNotice;
   const historyError = !!snapshot.error && !showOlderPageStatus;
+  // The root waits for the oldest reply, so a reader scrolling up never lands
+  // on it above replies still missing. A link to a reply holds it through the
+  // first read too, so it never shows and then hides. A link or reveal of the
+  // root shows it; a reopen that only focuses the tab does not.
+  const linkedRoot =
+    (!!revealSelected ||
+      (navigation?.target.kind === "conversation" &&
+        navigation.target.threadRootId !== messageId)) &&
+    snapshot.targetStatus !== undefined &&
+    snapshot.root?.id === messageId;
+  const firstRead =
+    snapshot.status === "idle" ||
+    (snapshot.status === "loading" && snapshot.readKind === "refresh");
+  const rootHeld =
+    !!snapshot.root &&
+    !linkedRoot &&
+    (snapshot.canLoadMore ||
+      snapshot.limited ||
+      (snapshot.targetStatus !== undefined && firstRead));
   const focusArchivedHistory = useCallback(() => {
     const history = scroller.current;
     if (
@@ -2927,7 +2953,9 @@ function ThreadMessages({
   // A first window that leaves less than a screen above the reader is demand
   // for the next page by itself: its root would otherwise sit right above the
   // newest replies, with the earlier ones missing between them until a
-  // scroll. It reads once per thread, still following the latest reply.
+  // scroll. A held root counts at its full height, so opening reads as much
+  // as it would with the root shown, unless what shows cannot scroll at all.
+  // It reads once per thread, still following the latest reply.
   // Only then can a quick-opening sheet draw the thread: read, positioned,
   // and with its reply box mounted if one is coming.
   const filled = useRef<string | undefined>(undefined);
@@ -2947,8 +2975,10 @@ function ThreadMessages({
       )
         return false;
       measuredFill.current = [snapshot.root, snapshot.replies];
-      if (element.scrollHeight - element.clientHeight >= element.clientHeight)
-        return false;
+      const held = element.querySelector<HTMLElement>("[data-held-root]");
+      const hidden = held ? held.scrollHeight - held.clientHeight : 0;
+      const above = element.scrollHeight - element.clientHeight;
+      if (above >= 1 && above + hidden >= element.clientHeight) return false;
       filled.current = messageId;
       captureOlderAnchor(element, true);
       void view.loadMore();
@@ -3173,53 +3203,64 @@ function ThreadMessages({
               >
                 {snapshot.root && intro}
                 {snapshot.root ? (
-                  <MessageRow
-                    viewer={session.viewer}
-                    extensions={extensions}
-                    session={session}
-                    scope={scope}
-                    onReply={soloConversation ? undefined : focusReply}
-                    stackNext={
-                      joinsLive && snapshot.root.id === lastMessage?.id
+                  <HeldRoot
+                    held={rootHeld}
+                    loading={
+                      snapshot.status === "loading" &&
+                      snapshot.readKind === "older" &&
+                      !snapshot.recovering
                     }
-                    row={snapshot.root}
-                    latest={rootLatest}
-                    conversationKind={conversationKind}
-                    onExpandDetails={expandDetails}
-                    onAutoOpenDetails={openedDetails}
-                    detailsState={detailsState}
-                    representedAgents={stableActivity.agents(
-                      snapshot.root.id,
-                      rootPresentation.representedAgents.get(snapshot.root.id),
-                    )}
-                    repliedAgents={stableActivity.agents(
-                      `replied:${snapshot.root.id}`,
-                      rootReplies.repliedAgents.get(snapshot.root.id),
-                    )}
-                    anchoredAgents={stableActivity.agents(
-                      `anchored:${snapshot.root.id}`,
-                      workPlaces.after.get(snapshot.root.id),
-                    )}
-                    recordedActivity={stableActivity.activity(
-                      snapshot.root.id,
-                      rootActivity,
-                      "history",
-                    )}
-                    profile={profiles.get(snapshot.root.authorId)}
-                    participantProfiles={profiles}
-                    agentPubkeys={agentPubkeys}
-                    media={session.media}
-                    onOpenLink={onOpenLink}
-                    canOpenLink={canOpenLink}
-                    day={false}
-                    layout="thread"
-                    retry={session.messages.retry}
-                    mediaMode="thread"
-                    mediaSeek={mediaSeek}
-                    {...(onOpenMediaReview
-                      ? { onOpenMediaReview: openRootMedia }
-                      : {})}
-                  />
+                  >
+                    <MessageRow
+                      viewer={session.viewer}
+                      extensions={extensions}
+                      session={session}
+                      scope={scope}
+                      onReply={soloConversation ? undefined : focusReply}
+                      stackNext={
+                        joinsLive && snapshot.root.id === lastMessage?.id
+                      }
+                      row={snapshot.root}
+                      latest={rootLatest}
+                      conversationKind={conversationKind}
+                      onExpandDetails={expandDetails}
+                      onAutoOpenDetails={openedDetails}
+                      detailsState={detailsState}
+                      representedAgents={stableActivity.agents(
+                        snapshot.root.id,
+                        rootPresentation.representedAgents.get(
+                          snapshot.root.id,
+                        ),
+                      )}
+                      repliedAgents={stableActivity.agents(
+                        `replied:${snapshot.root.id}`,
+                        rootReplies.repliedAgents.get(snapshot.root.id),
+                      )}
+                      anchoredAgents={stableActivity.agents(
+                        `anchored:${snapshot.root.id}`,
+                        workPlaces.after.get(snapshot.root.id),
+                      )}
+                      recordedActivity={stableActivity.activity(
+                        snapshot.root.id,
+                        rootActivity,
+                        "history",
+                      )}
+                      profile={profiles.get(snapshot.root.authorId)}
+                      participantProfiles={profiles}
+                      agentPubkeys={agentPubkeys}
+                      media={session.media}
+                      onOpenLink={onOpenLink}
+                      canOpenLink={canOpenLink}
+                      day={false}
+                      layout="thread"
+                      retry={session.messages.retry}
+                      mediaMode="thread"
+                      mediaSeek={mediaSeek}
+                      {...(onOpenMediaReview
+                        ? { onOpenMediaReview: openRootMedia }
+                        : {})}
+                    />
+                  </HeldRoot>
                 ) : snapshot.status !== "loading" && !snapshot.recovering ? (
                   targetUnavailable ? (
                     // One notice, with its recovery beside it, when nothing loaded.
@@ -3497,6 +3538,37 @@ function ThreadMessages({
       )}
       {arrivalAnnouncement}
     </MessageEditScope>
+  );
+}
+/** Keeps a held root's place, hidden, so the replies below it sit where they
+ * will once it shows. */
+function HeldRoot({
+  held,
+  loading,
+  children,
+}: {
+  held: boolean;
+  loading: boolean;
+  children: ReactNode;
+}) {
+  // One tree either way, so revealing the root keeps its row and media.
+  return (
+    <div className={held ? styles.threadRootHeld : styles.threadRoot}>
+      <div
+        className={held ? styles.threadRootPlaceholder : styles.threadRoot}
+        data-thread-root=""
+        data-held-root={held ? "" : undefined}
+        inert={held}
+        aria-hidden={held || undefined}
+      >
+        {children}
+      </div>
+      {held && (
+        <LoadingRegion pending={loading} label="Loading earlier replies…">
+          {null}
+        </LoadingRegion>
+      )}
+    </div>
   );
 }
 /** Within the reach of bottom follow. A mouse-wheel glide is judged where it

@@ -1497,6 +1497,19 @@ html[data-keyboard-navigation] .attachmentImage:focus-visible {
     opacity: 0;
   }
 }
+.threadRoot {
+  display: contents;
+}
+/* A held root takes one loading row; it stays laid out so its height is known. */
+.threadRootHeld {
+  position: relative;
+}
+.threadRootPlaceholder {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  visibility: hidden;
+}
 .threadHistoryPageStatus {
   display: flex;
   align-items: center;

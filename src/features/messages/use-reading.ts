@@ -206,6 +206,8 @@ export function useReading({
         !covered(bounds, covers) &&
         row.dataset.membershipRow === undefined &&
         row.dataset.huddleRow === undefined &&
+        // A held root keeps its box but is out of sight.
+        !row.closest("[data-held-root]") &&
         bounds.height > 0 &&
         bounds.width > 0 &&
         bounds.top >= Math.max(viewport.top, 0) - 1 &&
