@@ -7,7 +7,6 @@ import type { RelayData } from "../../features/relay/service";
 import { useChannelList, useRelayConnection } from "../../features/relay/react";
 import { useSavedAgentState } from "../../features/solo/default-agent";
 import { useAgentChoices } from "../../features/agents/use-choices";
-import { canMessageAgent } from "../../features/agents/choices";
 import { bestieChat } from "../../bundled/bestie/chat";
 import type { Tours } from "../../features/tours/service";
 import { useTourTurn } from "../../features/tours/react";
@@ -181,7 +180,7 @@ export function PinnedAgentsIntroduction({
     saved.read &&
     !saved.error &&
     list.status === "ready" &&
-    choices.selectable.some(canMessageAgent);
+    choices.selectable.length > 0;
   useLayoutEffect(() => {
     const element = document.querySelector("[data-agent-ask]");
     setAnchor(
@@ -207,7 +206,7 @@ export function PinnedAgentsIntroduction({
       tours={tours}
       bestie={bestie}
       session={session}
-      agents={choices.selectable.filter(canMessageAgent)}
+      agents={choices.selectable}
       onDismiss={() => setReplayScope(undefined)}
     />
   );

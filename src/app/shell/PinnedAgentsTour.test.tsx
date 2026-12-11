@@ -47,6 +47,7 @@ it.each([false, true])(
       { pubkey: agent, name: "Agent" },
       { pubkey: second, name: "Second agent" },
     ]);
+    for (const choice of choices.selectable) choice.managed = false;
     const list = {
       status: "ready",
       channels: withDm
