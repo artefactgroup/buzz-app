@@ -20,7 +20,6 @@ import {
   type ComponentProps,
   type RefObject,
 } from "react";
-import { canMessageAgent } from "../../features/agents/choices";
 import { useAgentChoices } from "../../features/agents/use-choices";
 import {
   conversationTarget,
@@ -84,7 +83,7 @@ export function AgentAsk({
   const { scope } = session;
   const handoff = useChannelNavigation();
   const choices = useAgentChoices(session, true, true);
-  const agents = choices.selectable.filter(canMessageAgent);
+  const agents = choices.selectable;
   const saved = useSavedAgentState(session, scope);
   const [picked, setPicked] = useState(() => readView(scope, lastAgentKey, ""));
   const active =
@@ -175,9 +174,8 @@ export function AgentAsk({
         const channel = session.channels.get?.(channelId);
         if (!channel || channel.cached || channel.channelType !== "solo")
           return false;
-        const agent = choices.selectable.find(
-          (choice) =>
-            canMessageAgent(choice) && channel.members?.includes(choice.pubkey),
+        const agent = choices.selectable.find((choice) =>
+          channel.members?.includes(choice.pubkey),
         );
         if (!agent) return false;
         setPicked(agent.pubkey);

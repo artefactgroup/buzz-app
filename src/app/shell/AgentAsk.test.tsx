@@ -60,6 +60,7 @@ function fixture(recentCount = 0) {
   const first = { pubkey: "a".repeat(64), name: "First agent" };
   const second = { pubkey: "b".repeat(64), name: "Second agent" };
   const choices = readyAgentChoices([first, second]);
+  for (const choice of choices.selectable) choice.managed = false;
   const list = {
     status: "ready",
     channels: [
