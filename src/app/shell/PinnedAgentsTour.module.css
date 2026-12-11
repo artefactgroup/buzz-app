@@ -1,25 +1,33 @@
-.scene {
+.overview {
   display: grid;
-  gap: var(--space-3);
-  color: var(--text-subtle);
-  text-align: center;
+  gap: var(--space-5);
 }
 
-.gestures {
+.topic {
+  display: grid;
+  grid-template-columns: calc(var(--space-16) + var(--space-8)) minmax(0, 1fr);
+  align-items: center;
+  gap: var(--space-4);
+}
+
+.illustration {
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: var(--space-3);
+  gap: var(--space-2);
+  min-block-size: var(--space-16);
+  color: var(--text-accent);
 }
 
-.link {
+.copy {
   display: grid;
-  place-items: center;
-  inline-size: var(--space-10);
-  block-size: var(--space-10);
-  border-radius: var(--radius-chip);
-  background: var(--surface-panel);
-  color: var(--text-accent);
+  gap: var(--space-1);
+}
+
+.bestie {
+  border-block-start: 1px solid var(--border-standard);
+  padding-block-start: var(--space-3);
+  color: var(--text-subtle);
 }
 
 .source {
@@ -51,5 +59,17 @@
 @media (prefers-reduced-motion: reduce) {
   .source {
     animation: none;
+  }
+}
+
+@media (max-width: 30rem) {
+  .topic {
+    grid-template-columns: var(--space-16) minmax(0, 1fr);
+    gap: var(--space-3);
+  }
+
+  .illustration {
+    flex-wrap: wrap;
+    gap: var(--space-1);
   }
 }

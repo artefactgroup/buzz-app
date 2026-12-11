@@ -151,8 +151,8 @@ export const COMPONENTS: readonly ComponentDefinition[] = [
     purpose:
       "Introduce a shipped change with a few short pages beside the feature they explain.",
     behavior:
-      "Composes the shared popover surface. Opens without taking focus and ignores outside clicks so work can continue; Escape and Close dismiss it. Each page pairs a decorative visual with a title and optional description. Dots show progress, Back and Next page through, and the forward action carries the device accent. Arrow keys page while focus is inside. Callers own when it appears and remember that it was seen.",
-    variants: ["single page", "multi-page", "final page"],
+      "Composes the shared popover surface. Opens without taking focus and ignores outside clicks so work can continue; Escape and Close dismiss it. Pages support a decorative visual, title, description and feature-owned content. The overview layout is wider with one content scroller and persistent actions. Dots show progress; callers may name each forward action. Arrow keys page outside form controls. Callers own eligibility and persistence.",
+    variants: ["single page", "multi-page", "final page", "overview"],
     status: "proposed",
     collection: "components",
     source: "shared/design-system/ui/Tour.tsx",

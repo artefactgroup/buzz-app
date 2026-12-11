@@ -1,7 +1,7 @@
 import { test, expect } from "./fixture.mjs";
 
 // Real shell anchoring, nonmodal interaction and persisted dismissal need a
-// browser. The conditional Bestie page is covered at the component layer.
+// browser. The conditional Bestie note is covered at the component layer.
 test.use({
   pinnedAgentsTour: true,
   localAgentActivity: true,
@@ -24,12 +24,28 @@ test("introduces pinned agents once and supports dragging context", async ({
     page.getByRole("button", { name: "Ask an agent", exact: true }),
   ).toBeVisible();
   await page.screenshot({ path: testInfo.outputPath("tour-start.png") });
-  await tour.getByRole("button", { name: "Next", exact: true }).click();
-  await page.screenshot({ path: testInfo.outputPath("tour-context.png") });
-  await tour.getByRole("button", { name: "Next", exact: true }).click();
-  await expect(tour.getByRole("button", { name: "Got it" })).toBeVisible();
-  await page.screenshot({ path: testInfo.outputPath("tour-keep.png") });
-  await tour.getByRole("button", { name: "Got it" }).click();
+  await tour
+    .getByRole("button", { name: "Choose your agents", exact: true })
+    .click();
+  const search = tour.getByRole("searchbox", { name: "Search agents" });
+  const agent = tour.getByRole("checkbox").first();
+  await expect(agent).toBeChecked();
+  await agent.uncheck();
+  await search.fill("no-agent-with-this-name");
+  await page.keyboard.press("ArrowLeft");
+  await expect(search).toBeFocused();
+  await expect(tour.getByRole("status")).toHaveText(
+    "No agents match your search.",
+  );
+  await tour.getByRole("button", { name: "Clear search agents" }).click();
+  await expect(agent).not.toBeChecked();
+  await tour.getByRole("button", { name: "Back", exact: true }).click();
+  await tour
+    .getByRole("button", { name: "Choose your agents", exact: true })
+    .click();
+  await expect(agent).not.toBeChecked();
+  await page.screenshot({ path: testInfo.outputPath("tour-agents.png") });
+  await tour.getByRole("button", { name: "Done", exact: true }).click();
   await expect(tour).toHaveCount(0);
   await page.reload();
   // The dismissed introduction stays out of the way when opening the launcher.

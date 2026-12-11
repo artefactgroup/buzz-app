@@ -1,5 +1,8 @@
 import { useEffect, useLayoutEffect, useState } from "react";
 import type { PagesReader } from "../../features/pages/service";
+import type { RelaySession } from "../../features/relay/session";
+import type { AgentChoicesSnapshot } from "../../features/agents/choices";
+import { AskAgentChecklist } from "../../features/solo/AskAgentChecklist";
 import type { RelayData } from "../../features/relay/service";
 import { useChannelList, useRelayConnection } from "../../features/relay/react";
 import { useSavedAgentState } from "../../features/solo/default-agent";
@@ -9,11 +12,6 @@ import { bestieChat } from "../../bundled/bestie/chat";
 import type { Tours } from "../../features/tours/service";
 import { useTourTurn } from "../../features/tours/react";
 import { Tour, type TourPage } from "../../shared/design-system/ui/Tour";
-import {
-  SchematicCard,
-  SchematicRow,
-  SchematicScene,
-} from "../../shared/design-system/ui/Schematic";
 import { Avatar } from "../../shared/design-system/ui/Avatar";
 import {
   ArchiveIcon,
@@ -22,6 +20,7 @@ import {
   LinkIcon,
   PointerIcon,
   RobotIcon,
+  SidebarRightIcon,
 } from "../../shared/design-system/icons";
 import { BESTIE_PAGE } from "./bestie-context";
 import {
@@ -43,126 +42,107 @@ function Agent() {
   );
 }
 
-function Scene({ kind }: { kind: "start" | "context" | "keep" | "bestie" }) {
+function Overview({ bestie }: { bestie: boolean }) {
   return (
-    <SchematicScene still>
-      <div className={styles.scene} data-scene={kind}>
-        {kind === "context" ? (
-          <>
-            <div className={styles.gestures}>
-              <span className={styles.source}>
-                <span className={styles.link}>
-                  <LinkIcon />
-                </span>
-                <PointerIcon className={styles.pointer} />
-              </span>
-              <ArrowRightIcon />
-              <Agent />
-            </div>
-            <div className={styles.gestures}>
-              <span className={styles.source}>
-                <Agent />
-                <PointerIcon className={styles.pointer} />
-              </span>
-              <ArrowRightIcon />
-              <SchematicCard>
-                <SchematicRow lead="chat" tone="accent" />
-              </SchematicCard>
-            </div>
-          </>
-        ) : (
-          <>
-            <div className={styles.gestures}>
-              {kind === "keep" ? <ChatCircleIcon /> : <Agent />}
-              <ArrowRightIcon />
-              {kind === "bestie" ? (
-                <Agent />
-              ) : kind === "keep" ? (
-                <ArchiveIcon />
-              ) : (
-                <ChatCircleIcon />
-              )}
-            </div>
-            <SchematicCard>
-              <SchematicRow lead="chat" tone="accent" />
-              <SchematicRow lead={kind === "bestie" ? "person" : "chat"} />
-            </SchematicCard>
-            {kind === "bestie" && (
-              <span className="text-caption">Direct messages</span>
-            )}
-            {kind === "keep" && (
-              <span className="text-caption">Move to workspace</span>
-            )}
-          </>
-        )}
-      </div>
-    </SchematicScene>
+    <div className={styles.overview}>
+      <section className={styles.topic}>
+        <div className={styles.illustration} aria-hidden="true">
+          <span className={styles.source}>
+            <LinkIcon size={24} />
+            <PointerIcon size={16} className={styles.pointer} />
+          </span>
+          <ArrowRightIcon size={16} />
+          <Agent />
+        </div>
+        <div className={styles.copy}>
+          <h3 className="text-label">Add context</h3>
+          <p className="text-body-sm text-subtle">
+            Drag a link to an agent, or drag the agent onto a message or
+            channel.
+          </p>
+        </div>
+      </section>
+      <section className={styles.topic}>
+        <div className={styles.illustration} aria-hidden="true">
+          <ChatCircleIcon size={24} />
+          <ArrowRightIcon size={16} />
+          <SidebarRightIcon size={24} />
+        </div>
+        <div className={styles.copy}>
+          <h3 className="text-label">Keep working</h3>
+          <p className="text-body-sm text-subtle">
+            Come back when your agent replies, or drag the chat to the side
+            panel to keep it open.
+          </p>
+        </div>
+      </section>
+      <section className={styles.topic}>
+        <div className={styles.illustration} aria-hidden="true">
+          <ChatCircleIcon size={24} />
+          <ArrowRightIcon size={16} />
+          <ArchiveIcon size={24} />
+        </div>
+        <div className={styles.copy}>
+          <h3 className="text-label">Save a chat</h3>
+          <p className="text-body-sm text-subtle">
+            Quick chats archive automatically. Move a chat to a workspace to
+            keep it.
+          </p>
+        </div>
+      </section>
+      {bestie && (
+        <p className={`${styles.bestie} text-body-sm`}>
+          Your existing Bestie chat is in Direct messages.
+        </p>
+      )}
+    </div>
   );
 }
 
-const pages: readonly TourPage[] = [
-  {
-    id: "start",
-    title: "Start a quick chat with your agents",
-    description:
-      "Pin your favorite agents and start a temporary chat from anywhere.",
-    visual: <Scene kind="start" />,
-  },
-  {
-    id: "context",
-    title: "Ask about a message or channel",
-    description:
-      "Drag a link to the agent or drag the agent onto anything in the app.",
-    visual: <Scene kind="context" />,
-  },
-  {
-    id: "keep",
-    title: "Keep it going, or not",
-    description:
-      "Chats archive automatically. Move one to a workspace to keep it going.",
-    visual: <Scene kind="keep" />,
-  },
-];
-const bestiePage: TourPage = {
-  id: "bestie",
-  title: "Your Bestie is here",
-  description: (
-    <>
-      Pinned agents replace the bestie shortcut. Your bestie DMs are back in{" "}
-      <strong>Direct messages</strong>.
-    </>
-  ),
-  visual: <Scene kind="bestie" />,
-};
-
-/** The shared Tour owns the controls; only the affected account gets page four. */
+/** Ask owns the overview and roster; Tour owns the nonmodal frame and navigation. */
 export function PinnedAgentsTour({
   anchor,
   tours,
   bestie,
+  session,
+  agents,
   onDismiss,
 }: {
   anchor: Element;
   tours: Tours;
   bestie: boolean;
+  session: RelaySession;
+  agents: AgentChoicesSnapshot["selectable"];
   onDismiss(): void;
 }) {
-  // A late inventory update must not add/remove a page during the tour.
-  const [shownPages] = useState(() =>
-    bestie ? [...pages, bestiePage] : pages,
-  );
+  // Late inventory changes must not rewrite the transition note mid-introduction.
+  const [showBestie] = useState(bestie);
+  const pages: readonly TourPage[] = [
+    {
+      id: "overview",
+      title: "Quick chats with your favorite agents",
+      description: "Start a private chat from anywhere in Buzz.",
+      content: <Overview bestie={showBestie} />,
+      forwardLabel: "Choose your agents",
+    },
+    {
+      id: "agents",
+      title: "Choose your agents",
+      description:
+        "Choose as many or as few as you want. You can change this in Edit list.",
+      content: <AskAgentChecklist session={session} agents={agents} />,
+    },
+  ];
   return (
     <Tour
       open
       label="Pinned agents tour"
+      layout="overview"
       anchor={anchor}
       side="bottom"
       align="start"
-      pages={shownPages}
-      backdrop={{
-        src: "/tour-card-bg.mp4",
-        poster: "/tour-card-bg-poster.jpg",
-      }}
+      pages={pages}
+      finishLabel="Done"
       onDismiss={() => {
         tours.end(pinnedAgentsTourKey);
         onDismiss();
@@ -226,6 +206,8 @@ export function PinnedAgentsIntroduction({
       anchor={anchor}
       tours={tours}
       bestie={bestie}
+      session={session}
+      agents={choices.selectable.filter(canMessageAgent)}
       onDismiss={() => setReplayScope(undefined)}
     />
   );

@@ -42,7 +42,11 @@ it.each([false, true])(
     });
     const tours = new ToursService(root, seen);
     tours.declare({ key: pinnedAgentsTourKey, kind: "whats-new" });
-    const choices = readyAgentChoices([{ pubkey: agent, name: "Agent" }]);
+    const second = "c".repeat(64);
+    const choices = readyAgentChoices([
+      { pubkey: agent, name: "Agent" },
+      { pubkey: second, name: "Second agent" },
+    ]);
     const list = {
       status: "ready",
       channels: withDm
@@ -51,6 +55,11 @@ it.each([false, true])(
     };
     const session = {
       scope,
+      profiles: {
+        snapshot: () => new Map(),
+        subscribe,
+        ensure: async () => {},
+      },
       channels: { list: () => list, subscribeList: subscribe, ensureList() {} },
       agentChoices: {
         snapshot: () => choices,
@@ -83,14 +92,31 @@ it.each([false, true])(
     expect(
       screen.getByRole("dialog", { name: "Pinned agents tour" }),
     ).toBeVisible();
-    await user.click(screen.getByRole("button", { name: "Next" }));
-    await user.click(screen.getByRole("button", { name: "Next" }));
-    if (withDm) {
-      expect(screen.queryByRole("button", { name: "Got it" })).toBeNull();
-      await user.click(screen.getByRole("button", { name: "Next" }));
-      expect(screen.getByText("Your Bestie is here")).toBeVisible();
-    }
-    await user.click(screen.getByRole("button", { name: "Got it" }));
+    expect(
+      screen.queryByText("Your existing Bestie chat is in Direct messages.") !==
+        null,
+    ).toBe(withDm);
+    await user.click(
+      screen.getByRole("button", { name: "Choose your agents" }),
+    );
+    expect(screen.getByRole("checkbox", { name: "Agent" })).toBeChecked();
+    await user.click(screen.getByRole("checkbox", { name: "Second agent" }));
+    const search = screen.getByRole("searchbox", { name: "Search agents" });
+    await user.type(search, "Second");
+    await user.keyboard("{ArrowLeft}");
+    expect(search).toHaveFocus();
+    expect(screen.queryByRole("checkbox", { name: "Agent" })).toBeNull();
+    expect(
+      screen.getByRole("checkbox", { name: "Second agent" }),
+    ).not.toBeChecked();
+    await user.click(screen.getByRole("button", { name: "Back" }));
+    await user.click(
+      screen.getByRole("button", { name: "Choose your agents" }),
+    );
+    expect(
+      screen.getByRole("checkbox", { name: "Second agent" }),
+    ).not.toBeChecked();
+    await user.click(screen.getByRole("button", { name: "Done" }));
     expect(seen.has(pinnedAgentsTourKey)).toBe(true);
     expect(
       screen.queryByRole("dialog", { name: "Pinned agents tour" }),
@@ -100,6 +126,12 @@ it.each([false, true])(
     expect(
       screen.getAllByRole("dialog", { name: "Pinned agents tour" }),
     ).toHaveLength(1);
+    await user.click(
+      screen.getByRole("button", { name: "Choose your agents" }),
+    );
+    expect(
+      screen.getByRole("checkbox", { name: "Second agent" }),
+    ).not.toBeChecked();
     await user.click(screen.getByRole("button", { name: "Close" }));
     expect(
       screen.queryByRole("dialog", { name: "Pinned agents tour" }),

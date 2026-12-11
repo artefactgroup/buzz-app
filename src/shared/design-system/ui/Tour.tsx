@@ -1,6 +1,7 @@
 import type { PopoverRoot as BasePopoverRoot } from "@base-ui/react/popover";
 import {
   useId,
+  useLayoutEffect,
   useRef,
   useState,
   type ComponentProps,
@@ -22,7 +23,11 @@ export type TourPage = {
   title: string;
   description?: ReactNode;
   /** Decorative illustration, usually a Schematic scene. Hidden from assistive tech. */
-  visual: ReactNode;
+  visual?: ReactNode;
+  /** Feature-owned supporting content or controls, outside the description. */
+  content?: ReactNode;
+  /** The action that advances from this page. */
+  forwardLabel?: string;
 };
 
 type TourProps = {
@@ -37,6 +42,8 @@ type TourProps = {
   pages: readonly TourPage[];
   /** Names the tour for assistive tech, such as "What's new in the sidebar". */
   label: string;
+  /** A wider introduction with a bounded content region and persistent actions. */
+  layout?: "pages" | "overview";
   /** A looping video behind every page's illustration. It keeps playing
    * across pages, and reduced motion holds its poster frame. */
   backdrop?: { src: string; poster?: string };
@@ -60,6 +67,7 @@ export function Tour({
   pages,
   label,
   backdrop,
+  layout = "pages",
   side = "right",
   align = "end",
   sideOffset = 12,
@@ -77,7 +85,14 @@ export function Tour({
   const drag = useRef<{ id: number; x: number; y: number } | null>(null);
   const grab = (event: PointerEvent<HTMLDivElement>) => {
     if (event.button !== 0) return;
-    if ((event.target as Element).closest("button, a, input")) return;
+    const target = event.target as Element;
+    if (
+      target.closest(
+        "button, a, input, textarea, select, label, [contenteditable], [role=checkbox]",
+      ) ||
+      (layout === "overview" && !target.closest("[data-tour-drag-handle]"))
+    )
+      return;
     drag.current = {
       id: event.pointerId,
       x: event.clientX - offset.x,
@@ -99,6 +114,8 @@ export function Tour({
   // to Next; Next, replaced by the choice, to the question itself, so no
   // stray press answers it and both answers are a Tab away.
   const focused = useRef(false);
+  const heading = useRef<HTMLDivElement>(null);
+  const enterContent = useRef(false);
   const forward = (target: HTMLElement | null) => {
     if (!target || !focused.current) return;
     focused.current = false;
@@ -108,10 +125,19 @@ export function Tour({
   const last = index >= pages.length - 1;
   const choice = last && declineLabel !== undefined;
   const page = pages[Math.min(index, pages.length - 1)];
+  useLayoutEffect(() => {
+    if (enterContent.current) {
+      enterContent.current = false;
+      heading.current?.focus();
+    }
+  });
   if (!page) return null;
   const go = (next: number) => {
     focused.current = !!tour.current?.contains(document.activeElement);
-    setIndex(Math.max(0, Math.min(pages.length - 1, next)));
+    const target = Math.max(0, Math.min(pages.length - 1, next));
+    enterContent.current =
+      focused.current && target !== index && pages[target]?.content != null;
+    setIndex(target);
   };
   const change = (
     next: boolean,
@@ -143,6 +169,7 @@ export function Tour({
         sideOffset={sideOffset}
         alignOffset={alignOffset}
         elevation="overlay"
+        data-tour-layout={layout}
         initialFocus={false}
         finalFocus={false}
         role="dialog"
@@ -156,67 +183,87 @@ export function Tour({
         onPointerUp={release}
         onPointerCancel={release}
         onKeyDown={(event) => {
+          if (
+            (event.target as Element).closest(
+              "input, textarea, select, [contenteditable], [role=checkbox]",
+            )
+          )
+            return;
           if (event.key === "ArrowRight") go(index + 1);
           if (event.key === "ArrowLeft") go(index - 1);
         }}
       >
-        <div ref={tour} data-buzz-ui="" className="buzz-tour">
+        <div
+          ref={tour}
+          data-buzz-ui=""
+          data-layout={layout}
+          className="buzz-tour"
+        >
           <span id={labelId} className="sr-only">
             {label}
           </span>
-          <div
-            className="buzz-tour-stage"
-            data-backdrop={backdrop ? "" : undefined}
-            aria-hidden="true"
-          >
-            {/* The backdrop sits outside the per-page key, so it plays on
+          <div className="buzz-tour-content">
+            {page.visual != null && (
+              <div
+                className="buzz-tour-stage"
+                data-backdrop={backdrop ? "" : undefined}
+                aria-hidden="true"
+              >
+                {/* The backdrop sits outside the per-page key, so it plays on
                 through page changes instead of restarting. */}
-            {backdrop && (
-              <video
-                className="buzz-tour-backdrop"
-                src={backdrop.src}
-                poster={backdrop.poster}
-                autoPlay={!reducedMotion}
-                loop
-                muted
-                playsInline
-                disablePictureInPicture
-                preload={reducedMotion ? "none" : "auto"}
-                tabIndex={-1}
-              />
-            )}
-            {/* A fresh scene per page restarts its loop, so the fade stays in
+                {backdrop && (
+                  <video
+                    className="buzz-tour-backdrop"
+                    src={backdrop.src}
+                    poster={backdrop.poster}
+                    autoPlay={!reducedMotion}
+                    loop
+                    muted
+                    playsInline
+                    disablePictureInPicture
+                    preload={reducedMotion ? "none" : "auto"}
+                    tabIndex={-1}
+                  />
+                )}
+                {/* A fresh scene per page restarts its loop, so the fade stays in
                 step with the motion instead of carrying over mid-loop. */}
-            <div key={page.id} className="buzz-tour-visual">
-              {page.visual}
-            </div>
-          </div>
-          <span className="buzz-tour-close">
-            {/* Over the backdrop video, Close takes the glass used over media
-                so it reads on any frame. */}
-            <IconButton
-              aria-label="Close"
-              icon={<XIcon />}
-              variant={backdrop ? "media" : "ghost"}
-              size="xs"
-              onClick={() => onDismiss("dismissed")}
-            />
-          </span>
-          {/* The page change is announced through the title and step count.
-              The question takes focus instead, which reads it once. */}
-          <div
-            ref={choice ? forward : undefined}
-            className="buzz-tour-copy"
-            aria-live={choice ? "off" : "polite"}
-            tabIndex={choice ? -1 : undefined}
-          >
-            <PopoverTitle>{page.title}</PopoverTitle>
-            {page.description != null && (
-              <PopoverDescription>{page.description}</PopoverDescription>
+                <div key={page.id} className="buzz-tour-visual">
+                  {page.visual}
+                </div>
+              </div>
             )}
-            <span className="sr-only">
-              Step {index + 1} of {pages.length}
+            <span className="buzz-tour-close">
+              {/* Over the backdrop video, Close takes the glass used over media
+                so it reads on any frame. */}
+              <IconButton
+                aria-label="Close"
+                icon={<XIcon />}
+                variant={backdrop && page.visual != null ? "media" : "ghost"}
+                size="xs"
+                onClick={() => onDismiss("dismissed")}
+              />
             </span>
+            {/* The page change is announced through the title and step count.
+              The question takes focus instead, which reads it once. */}
+            <div
+              ref={(node) => {
+                heading.current = node;
+                if (choice) forward(node);
+              }}
+              className="buzz-tour-copy"
+              data-tour-drag-handle=""
+              aria-live={choice || page.content != null ? "off" : "polite"}
+              tabIndex={choice || page.content != null ? -1 : undefined}
+            >
+              <PopoverTitle>{page.title}</PopoverTitle>
+              {page.description != null && (
+                <PopoverDescription>{page.description}</PopoverDescription>
+              )}
+              <span className="sr-only">
+                Step {index + 1} of {pages.length}
+              </span>
+            </div>
+            {page.content}
           </div>
           {/* A choice is the last page's answer, not a step, so it sits with
               the question and the footer keeps Back meaning back. */}
@@ -265,7 +312,7 @@ export function Tour({
                   size="sm"
                   onClick={() => (last ? onDismiss("finished") : go(index + 1))}
                 >
-                  {last ? finishLabel : "Next"}
+                  {last ? finishLabel : (page.forwardLabel ?? "Next")}
                 </Button>
               )}
             </span>
