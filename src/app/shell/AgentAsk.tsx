@@ -59,7 +59,6 @@ import { IconButton } from "../../shared/design-system/ui/IconButton";
 import { NavigationItem } from "../../shared/design-system/ui/NavigationItem";
 import { NavigationSectionHeading } from "../../shared/design-system/ui/NavigationSection";
 import type { ComposerInputElement } from "../../features/messages/composer-dom";
-import "../../shared/design-system/styles/palette.css";
 import { SurfaceButton } from "../../shared/design-system/ui/SurfaceButton";
 import { useToastNotification } from "../../shared/design-system/ui/Toast";
 import { readView, writeView } from "../../shared/view-state";
