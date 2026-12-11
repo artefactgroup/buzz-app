@@ -383,10 +383,12 @@ test.describe("docking an Ask chat", () => {
     const placement = () =>
       page.evaluate(
         (id) =>
-          window.localAgentFixture
-            .services()
-            .relay.snapshot()
-            .session?.sidebarPreferences.snapshot().data?.assignments[id],
+          window.localAgentFixture?.ready()
+            ? window.localAgentFixture
+                .services()
+                .relay.snapshot()
+                .session?.sidebarPreferences.snapshot().data?.assignments[id]
+            : null,
         earlier,
       );
     expect(await placement()).toBe(`ask-agent:${agent}`);
