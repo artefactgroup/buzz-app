@@ -1,5 +1,6 @@
 @import "./composer.css" layer(components);
 @import "./tab-drag.css";
+@import "./palette.css";
 
 @property --navigation-heading-actions-width {
   syntax: "<percentage>";

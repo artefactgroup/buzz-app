@@ -1,5 +1,4 @@
 import { createPortal } from "react-dom";
-import "../../shared/design-system/styles/palette.css";
 import { ForwardDisclosure } from "./ForwardDisclosure";
 import { pastedForward } from "./forward-clipboard";
 import {

@@ -1,5 +1,3 @@
-@reference "../../styles/globals.css";
-
 /* One palette presentation for native search fields and rich message editors. */
 .palette-field[data-palette-field] {
   @apply text-body-lg;

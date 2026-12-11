@@ -1,5 +1,4 @@
 import "../styles/search-field.css";
-import "../styles/palette.css";
 import { Field } from "./Field";
 import { InputGroup } from "./InputGroup";
 import { Input } from "@base-ui/react/input";
