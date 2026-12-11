@@ -4692,10 +4692,15 @@ it("keeps active Team drags out of the Solo row context", async () => {
   );
   expect(screen.getByText("Solo: idle")).toBeInTheDocument();
   expect(screen.getByRole("button", { name: "Solo probe row" })).toBeVisible();
-  fireEvent.pointerUp(document);
-  // dnd-kit swallows clicks for 50 ms after a drag ends; let it clear before
-  // the next test clicks a channel row.
-  await act(() => new Promise((resolve) => setTimeout(resolve, 60)));
+  // The drag sensor releases its document click guard on a timer. Finish that
+  // teardown here so it cannot consume the next test's first row click.
+  vi.useFakeTimers();
+  try {
+    fireEvent.pointerUp(document);
+    act(() => vi.runOnlyPendingTimers());
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 it("selects a channel row whose click drifts, and moves it only on a longer pull", async () => {
