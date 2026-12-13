@@ -1,12 +1,14 @@
 // @vitest-environment node
 import { expect, it, test, vi } from "vitest";
-import type { Pi } from "./pi";
 import { explainTurn, PiSetup, shownModels } from "./setup";
 
 /** A Pi host that answers every request with `reply`. */
 const pi = (reply: () => Promise<unknown>) => {
   const request = vi.fn(reply);
-  return { request, host: { request } as unknown as Pick<Pi, "request"> };
+  return {
+    request,
+    host: { request } as unknown as ConstructorParameters<typeof PiSetup>[0],
+  };
 };
 const SETTINGS = "buzz://settings?section=agents&provider=buzz.pi%2Fpi";
 

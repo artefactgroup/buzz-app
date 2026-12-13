@@ -843,6 +843,7 @@ it("does not save a replacement key while removing the saved one", async () => {
   const { SettingsTab } = createTabs({
     setup: new PiSetup({
       request: request as unknown as typeof pi.request,
+      signIn: pi.signIn,
     }),
     runtime: fakeRuntime(),
   });
