@@ -21,6 +21,11 @@ import type {
 import { LinkThreadTabContext } from "../../features/conversation/LinkLabelContext";
 import { MessageMarkdown } from "../../features/messages/MessageMarkdown";
 import { setThreadPlacementPreference } from "../../features/messages/thread-preferences";
+import {
+  setReplyTarget,
+  replyTarget,
+  threadDraftKey,
+} from "../../features/messages/reply-target";
 import { PanelsService } from "../../features/panels/service";
 import type { ChannelMessage } from "../../features/relay/contracts";
 import type { RelaySession } from "../../features/relay/session";
@@ -72,6 +77,7 @@ vi.mock("./ConversationTab", async () => {
       trailing,
       canOpenLink,
       openLink,
+      openThread,
       sheet,
     }: {
       intro?: import("react").ReactNode;
@@ -83,6 +89,7 @@ vi.mock("./ConversationTab", async () => {
       parent?: { label: string; open(): void };
       canOpenLink(target: string): boolean;
       openLink(target: string): boolean;
+      openThread(id: string, root: string, intent?: "reply"): void;
       sheet?: import("react").ReactNode;
     }) => (
       <div
@@ -94,6 +101,19 @@ vi.mock("./ConversationTab", async () => {
         data-reply={tab.kind === "thread" ? tab.replyRequest : undefined}
       >
         {intro}
+        {tab.kind === "conversation" && (
+          <>
+            <button type="button" onClick={() => openThread("root", "root")}>
+              View replies
+            </button>
+            <button
+              type="button"
+              onClick={() => openThread("root", "root", "reply")}
+            >
+              Reply to root
+            </button>
+          </>
+        )}
         {tab.kind} in {channel.name}
         {trailing?.content({ expanded: false, toggle() {} })}
         {tab.messageId === panelLinkMessage.id && (
@@ -209,7 +229,13 @@ function fixture(visits?: boolean) {
       ensure: () => Promise.resolve(),
     },
   } as unknown as RelaySession;
-  const connection = { status: "ready", session, scope: "origin:viewer" };
+  const connection = {
+    status: "ready",
+    session,
+    scope: "origin:viewer",
+    viewer: "viewer",
+    origin: "origin",
+  };
   const host = {
     relay: { snapshot: () => connection },
     panels: {
@@ -888,17 +914,26 @@ it("opens a registered panel inline, dismisses it on return to chat and respects
     />
   );
   try {
-    const plugin = root.extend({
-      pluginOwner: { id: "items", revision: "one" },
-    });
-    const fiber = plugin.plugin((ctx) => {
-      ctx.panels.register({
-        id: "item",
-        title: "Item",
-        matches: (target) => target === panelTarget,
-        component: () => <p>Item details</p>,
-      });
-    });
+    const register = () =>
+      root
+        .extend({
+          pluginOwner: { id: "items", revision: "one" },
+        })
+        .plugin((ctx) => {
+          ctx.panels.register({
+            id: "item",
+            title: "Item",
+            matches: (target) => target === panelTarget,
+            component: () => <p>Item details</p>,
+          });
+          ctx.panels.register({
+            id: "second",
+            title: "Second",
+            matches: (target) => target === "example-plugin://second",
+            component: () => <p>Second details</p>,
+          });
+        });
+    const fiber = register();
     await act(() => fiber.await());
     const page = render(view(true));
     const open = () => workspace.current?.openPanel?.(panelTarget);
@@ -911,6 +946,29 @@ it("opens a registered panel inline, dismisses it on return to chat and respects
     expect(
       within(await screen.findByRole("dialog")).getByText("Item details"),
     ).toBeVisible();
+    const fallback = root
+      .extend({ pluginOwner: { id: "fallback", revision: "one" } })
+      .plugin((ctx) => {
+        ctx.panels.register({
+          id: "fallback",
+          title: "Fallback",
+          order: 10,
+          inline: false,
+          matches: (target) => target === panelTarget,
+          component: () => <p>Fallback content</p>,
+        });
+      });
+    await act(() => fallback.await());
+    expect(screen.getByText("Item details")).toBeVisible();
+    await act(() => fiber.dispose());
+    expect(screen.queryByRole("dialog")).toBeNull();
+    const restored = register();
+    await act(() => restored.await());
+    expect(screen.queryByRole("dialog")).toBeNull();
+    act(() => {
+      expect(open()).toBe(true);
+    });
+    expect(await screen.findByRole("dialog")).toBeVisible();
     page.rerender(view(true, "another"));
     expect(screen.queryByText("Item details")).toBeNull();
     page.rerender(view(true));
@@ -938,6 +996,18 @@ it("opens a registered panel inline, dismisses it on return to chat and respects
       expect(open()).toBe(true);
     });
     expect(await screen.findByText("Item details")).toBeVisible();
+    expect(screen.getByRole("tab", { name: /Item/ })).toBeVisible();
+    page.rerender(view(false, "another"));
+    act(() => {
+      expect(workspace.current?.openPanel?.("example-plugin://second")).toBe(
+        true,
+      );
+    });
+    expect(await screen.findByText("Second details")).toBeVisible();
+    expect(screen.queryByRole("tab", { name: /Item/ })).toBeNull();
+    page.rerender(view(false));
+    expect(await screen.findByText("Item details")).toBeVisible();
+    expect(screen.queryByRole("tab", { name: /Second/ })).toBeNull();
     expect(screen.queryByRole("dialog")).toBeNull();
   } finally {
     cleanup();
@@ -962,4 +1032,27 @@ it("an embedded reader keeps its own recipient without a workspace tab strip", (
   );
   expect(screen.getByText("Composer addressed to editor")).toBeVisible();
   expect(screen.queryByRole("tablist")).toBeNull();
+});
+
+it("an embedded channel preserves a child target on view and clears it on explicit Reply", () => {
+  const f = fixture();
+  cleanup();
+  const scope = "origin:viewer";
+  const key = threadDraftKey("alpha", "root");
+  setReplyTarget(f.session, scope, key, "child");
+  render(
+    <ConversationWorkspace
+      embedded
+      id="related"
+      session={f.session}
+      scope={scope}
+      target={{ channelId: "alpha" }}
+      label="Related"
+      host={f.host}
+    />,
+  );
+  fireEvent.click(screen.getByRole("button", { name: "View replies" }));
+  expect(replyTarget(f.session, scope, key)).toBe("child");
+  fireEvent.click(screen.getByRole("button", { name: "Reply to root" }));
+  expect(replyTarget(f.session, scope, key)).toBeUndefined();
 });

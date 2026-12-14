@@ -429,6 +429,25 @@ it("allocation failure exposes an effective retry rather than leaving a spinner"
   expect(h.thread).toHaveBeenCalledTimes(2);
   expect(h.view.refresh).toHaveBeenCalledOnce();
 });
+it("offers retry beside the alternate body before the root loads", () => {
+  const h = messagesHarness();
+  const props: ThreadPanelProps = h.props;
+  props.body = () => <p>Outline</p>;
+  h.snapshot.root = undefined;
+  h.snapshot.status = "error";
+  h.snapshot.error = "offline";
+  h.render();
+  expect(screen.getByText("Outline")).toBeVisible();
+  expect(screen.getByRole("alert")).toHaveTextContent("offline");
+  fireEvent.click(screen.getByRole("button", { name: "Retry thread" }));
+  expect(h.view.refresh).toHaveBeenCalledTimes(2);
+  h.snapshot.root = row;
+  h.snapshot.status = "ready";
+  h.snapshot.error = undefined;
+  h.render();
+  expect(screen.queryByRole("button", { name: "Retry thread" })).toBeNull();
+  expect(screen.getByRole("region", { name: "Composer" })).toBeVisible();
+});
 it("offers error-only retry and no routine history controls", () => {
   const h = messagesHarness();
   h.render();

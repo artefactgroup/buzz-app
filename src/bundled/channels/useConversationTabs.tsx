@@ -350,7 +350,11 @@ export function useConversationTabs({
       fallbackFocus?.current?.focus({ preventScroll: true });
   }, [inlinePanelKey, fallbackFocus]);
   const mounted = useRef(false);
-  const visit = useMemo(() => ({ queries, currentId }), [queries, currentId]);
+  const { storeKey } = tabState;
+  const visit = useMemo(
+    () => ({ queries, currentId, storeKey }),
+    [queries, currentId, storeKey],
+  );
   const liveVisit = useRef(visit);
   useLayoutEffect(() => {
     mounted.current = true;
@@ -382,12 +386,10 @@ export function useConversationTabs({
   );
   const entryList = useRef<Opening[]>(entries);
   const opening = useRef<Opening | undefined>(opened);
-  const renderedChannel = useRef({ currentId, queries });
-  if (
-    renderedChannel.current.currentId !== currentId ||
-    renderedChannel.current.queries !== queries
-  ) {
-    renderedChannel.current = { currentId, queries };
+  // Page workspaces can switch tab stores without changing channels.
+  const renderedVisit = useRef(visit);
+  if (renderedVisit.current !== visit) {
+    renderedVisit.current = visit;
     entryList.current = entries;
     opening.current = opened;
   }

@@ -72,7 +72,10 @@ import {
 } from "./useConversationFocus";
 import { openFromTab } from "../../features/panels/opening-pane";
 import { ConversationTab as ConversationReader } from "./ConversationTab";
-import { panelOpening } from "../../features/panels/service";
+import {
+  panelOpening,
+  type RegisteredPanel,
+} from "../../features/panels/service";
 import { coveringDock, useCoveredByDock } from "./useCoveredByDock";
 import { Panel } from "../../shared/design-system/ui/Panel";
 import styles from "./Channels.module.css";
@@ -211,7 +214,7 @@ function EmbeddedReader({
               navigator={host.navigation}
               canOpenLink={canOpenLink ?? (() => false)}
               openLink={onOpenLink}
-              openThread={(messageId, threadRootId) => {
+              openThread={(messageId, threadRootId, intent) => {
                 const relay = host.relay.snapshot();
                 if (
                   relay.status !== "ready" ||
@@ -220,6 +223,13 @@ function EmbeddedReader({
                   !relay.origin
                 )
                   return;
+                if (intent === "reply")
+                  setReplyTarget(
+                    session,
+                    scope,
+                    threadDraftKey(channel.id, threadRootId),
+                    undefined,
+                  );
                 void host.navigation?.open({
                   scope: {
                     viewer: relay.viewer,
@@ -754,10 +764,16 @@ export function PageTabs({
       );
     };
   });
-  const [layerState, setLayer] = useState<{ owner: string; open: OpenLayer }>();
+  const [layerState, setLayer] = useState<{
+    owner: string;
+    open: OpenLayer;
+    panel?: RegisteredPanel;
+  }>();
   const layer =
     body &&
     layerState?.owner === sheetOwner &&
+    (layerState.open.target === undefined ||
+      host.panels.resolve(layerState.open.target) === layerState.panel) &&
     !sheet &&
     primaryChannel &&
     secondary.canOpenConversation(primaryChannel.id)
@@ -766,9 +782,15 @@ export function PageTabs({
   useLayoutEffect(() => {
     if (layerState && !layer) setLayer(undefined);
   }, [layerState, layer]);
-  const showLayer = (open: OpenLayer) => {
+  const showLayer = (
+    open: OpenLayer,
+    panel = open.target === undefined
+      ? undefined
+      : host.panels.resolve(open.target),
+  ) => {
+    if (open.target !== undefined && !panel) return;
     setAsideCloses((count) => count + 1);
-    setLayer({ owner: sheetOwner, open });
+    setLayer({ owner: sheetOwner, open, ...(panel && { panel }) });
   };
   const openPanel = useRef<(target: string) => boolean>(() => false);
   useLayoutEffect(() => {
@@ -802,11 +824,14 @@ export function PageTabs({
           },
         ) === "inline"
       ) {
-        showLayer({
-          channelId: primaryChannel.id,
-          rootId: primaryTarget?.threadId,
-          target,
-        });
+        showLayer(
+          {
+            channelId: primaryChannel.id,
+            rootId: primaryTarget?.threadId,
+            target,
+          },
+          entry.panel,
+        );
       } else {
         setLayer(undefined);
         secondary.open(entry, true);
@@ -826,7 +851,7 @@ export function PageTabs({
         current.target,
         current.rootId,
       );
-      if (!entry) return;
+      if (!entry || entry.panel !== layerState?.panel) return;
       const close = () => address.dismiss(current);
       const content = secondary.renderLayerPanel(entry, {
         close,

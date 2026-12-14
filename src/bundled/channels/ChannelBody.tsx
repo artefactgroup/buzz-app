@@ -107,12 +107,11 @@ export const ChannelBody = memo(function ChannelBody({
         presented: true,
       });
   }, [cached, navigation, window.status]);
-  if (body && !holding)
-    return body(window.rows.slice(-WORKSPACE_BODY_RECENT_ROWS));
   // While recovery retries this timeline's head read, its notice is the one
   // report, after the quiet delay; the empty timeline waits.
-  if (window.status === "error" && !window.rows.length && !headRecovers)
-    return (
+  const failure = window.status === "error" &&
+    !window.rows.length &&
+    !headRecovers && (
       <div
         className={`${styles.empty} ${styles.timelinePlaceholder}`}
         role="alert"
@@ -126,6 +125,14 @@ export const ChannelBody = memo(function ChannelBody({
         </Button>
       </div>
     );
+  if (body && !holding)
+    return (
+      <>
+        {body(window.rows.slice(-WORKSPACE_BODY_RECENT_ROWS))}
+        {failure}
+      </>
+    );
+  if (failure) return failure;
   if (holding || (window.status !== "ready" && !window.rows.length))
     return (
       <div

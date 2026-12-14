@@ -56,7 +56,7 @@ let releases = 0;
  * workspace `id`, not to the target it shows, until a release confirms one. */
 export function ReplyHold({
   id,
-  held,
+  held: requested,
   target,
   session,
   channelId,
@@ -74,6 +74,9 @@ export function ReplyHold({
   channelId: string;
   children: ReactNode;
 }) {
+  // A nested workspace inherits the send restriction, but owns its draft
+  // and releases it only once both destinations have been confirmed.
+  const held = useReplyHold().held || requested;
   const visit = `${id}\n${target}`;
   const last = workspaces.get(id);
   let release = last?.release;

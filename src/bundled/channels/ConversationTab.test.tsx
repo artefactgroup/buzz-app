@@ -570,6 +570,10 @@ function openingAt(rows: { id: string; threadRootId?: string }[]) {
     error: undefined,
   };
   const listeners = new Set<() => void>();
+  const settle = () => {
+    window = { ...window, status: "ready", rows };
+    for (const listener of listeners) listener();
+  };
   const session = {
     unread: unreadEvidence,
     live: {
@@ -584,7 +588,9 @@ function openingAt(rows: { id: string; threadRootId?: string }[]) {
         listeners.add(listener);
         return () => listeners.delete(listener);
       },
-      ensure: () => {},
+      ensure: () => {
+        if (window.status === "error") settle();
+      },
       loadOlder: () => {},
     },
   } as unknown as RelaySession;
@@ -600,12 +606,13 @@ function openingAt(rows: { id: string; threadRootId?: string }[]) {
   };
   return {
     props,
-    settle() {
+    fail() {
       act(() => {
-        window = { ...window, status: "ready", rows };
+        window = { ...window, status: "error" };
         for (const listener of listeners) listener();
       });
     },
+    settle: () => act(settle),
   };
 }
 
@@ -918,7 +925,9 @@ it("keeps the held draft while recent messages load and releases it in the same 
   );
   const page = render(view(true));
   const composer = screen.getByText("Composer content");
-  c.settle();
+  c.fail();
+  expect(screen.getByText("Recent")).toBeVisible();
+  fireEvent.click(screen.getByRole("button", { name: "Retry messages" }));
   expect(screen.getByText("Recent 1,2,3,4,5,6,7,8")).toBeVisible();
   expect(composer).toHaveAttribute("data-held", "true");
   page.rerender(view(false));

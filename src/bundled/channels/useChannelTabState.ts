@@ -1137,6 +1137,7 @@ export function useChannelTabState(
   return useMemo(
     () => ({
       ...state,
+      storeKey: key,
       selection: selectionOf(state),
       // Synchronous actions need the selection before React rerenders.
       getSelected,
@@ -1166,6 +1167,7 @@ export function useChannelTabState(
     }),
     [
       state,
+      key,
       getSelected,
       getMainSelected,
       getSelection,

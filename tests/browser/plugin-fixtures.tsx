@@ -723,6 +723,7 @@ export const fixturePlugins: readonly BundledPlugin[] = [
                   trailing?: "none" | "short" | "long";
                   aside?: AsideSize;
                   hold?: boolean;
+                  embeddedChannel?: string;
                   /** The message the trailing card is about. */
                   source?: WorkspaceMessageTarget;
                   /** Each item gets its own workspace, as an item page does. */
@@ -730,6 +731,7 @@ export const fixturePlugins: readonly BundledPlugin[] = [
                 })
               : undefined;
           // A page confirming its target holds replies until it releases them.
+          const [innerHold, setInnerHold] = useState(true);
           const [replyHold, setReplyHold] = useState<boolean>();
           useEffect(() => {
             window.fixtureReplyHold = setReplyHold;
@@ -740,6 +742,7 @@ export const fixturePlugins: readonly BundledPlugin[] = [
           const held =
             ctx.conversation.workspaceSlots?.replyHold === true &&
             (replyHold ?? !!params?.hold);
+          const embeddedChannel = params?.embeddedChannel;
           const trailing = params?.trailing;
           // A plugin adds or removes its aside in place, as its content arrives.
           const [shownAside, setShownAside] = useState<AsideSize | null>();
@@ -765,6 +768,7 @@ export const fixturePlugins: readonly BundledPlugin[] = [
               hold: ___,
               item: ____,
               source: _____,
+              embeddedChannel: ______,
               ...target
             } = params;
             return target;
@@ -835,6 +839,36 @@ export const fixturePlugins: readonly BundledPlugin[] = [
                   session={connection.session}
                   scope={connection.scope}
                   label="Transcript fixture"
+                  body={
+                    embeddedChannel
+                      ? () => (
+                          <div
+                            style={{
+                              display: "flex",
+                              flexDirection: "column",
+                              flex: 1,
+                              minHeight: 0,
+                            }}
+                          >
+                            <button
+                              type="button"
+                              onClick={() => setInnerHold(false)}
+                            >
+                              Confirm reader
+                            </button>
+                            <Workspace
+                              id="inner-reader"
+                              embedded
+                              session={connection.session}
+                              scope={connection.scope}
+                              label="Embedded conversation"
+                              target={{ channelId: embeddedChannel }}
+                              replyHold={innerHold}
+                            />
+                          </div>
+                        )
+                      : undefined
+                  }
                   target={target as PageTabTarget}
                   ref={workspace}
                   {...(held ? { replyHold: true } : {})}
