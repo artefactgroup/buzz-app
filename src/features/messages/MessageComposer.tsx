@@ -2307,9 +2307,7 @@ function Composer({
     const reasons = unread ? [unreadPicturesNotice(unread)] : [];
     try {
       const before = store.snapshot().length;
-      const left = files.length
-        ? store.add(files, undefined, folders)
-        : [];
+      const left = files.length ? store.add(files, undefined, folders) : [];
       const added = store
         .snapshot()
         .slice(before)
