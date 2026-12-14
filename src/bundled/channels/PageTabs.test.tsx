@@ -901,10 +901,11 @@ it("opens a registered panel inline, dismisses it on return to chat and respects
   });
   const panels = new PanelsService(root);
   const workspace = createRef<ConversationWorkspaceHandle>();
-  const view = (alternate: boolean, id = "outline") => (
+  const view = (alternate: boolean, id = "outline", detail?: string) => (
     <ConversationWorkspace
       ref={workspace}
       id={id}
+      {...(detail && { detail: { target: detail } })}
       body={alternate ? () => <p>Outline</p> : undefined}
       session={f.session}
       scope="origin:viewer"
@@ -935,7 +936,7 @@ it("opens a registered panel inline, dismisses it on return to chat and respects
         });
     const fiber = register();
     await act(() => fiber.await());
-    const page = render(view(true));
+    const page = render(view(true, "detail"));
     const open = () => workspace.current?.openPanel?.(panelTarget);
     setThreadPlacementPreference("main");
     expect(open()).toBe(false);
@@ -965,6 +966,32 @@ it("opens a registered panel inline, dismisses it on return to chat and respects
     const restored = register();
     await act(() => restored.await());
     expect(screen.queryByRole("dialog")).toBeNull();
+    act(() => {
+      expect(open()).toBe(true);
+    });
+    expect(await screen.findByRole("dialog")).toBeVisible();
+    page.rerender(view(true, "detail", "example-plugin://second"));
+    expect(screen.getByRole("dialog")).toBeVisible();
+    page.rerender(view(true, "detail", panelTarget));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.getAllByText("Item details")).toHaveLength(1);
+    expect(screen.getByRole("tab", { name: /Item/ })).toBeVisible();
+
+    page.rerender(view(true, "request"));
+    act(() => {
+      expect(open()).toBe(true);
+    });
+    expect(await screen.findByRole("dialog")).toBeVisible();
+    act(() => {
+      expect(
+        panels.requestOpen({ channelId: "alpha", target: panelTarget }),
+      ).toBe(true);
+    });
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.getAllByText("Item details")).toHaveLength(1);
+    expect(screen.getByRole("tab", { name: /Item/ })).toBeVisible();
+
+    page.rerender(view(true));
     act(() => {
       expect(open()).toBe(true);
     });

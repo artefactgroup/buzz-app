@@ -2980,6 +2980,19 @@ function ThreadMessages({
       void view.loadMore();
     } else void view.refresh();
   };
+  const unavailableNotice = targetUnavailable &&
+    !snapshot.root &&
+    snapshot.status !== "loading" &&
+    !snapshot.recovering && (
+      <div className={styles.threadNotice}>
+        <p role="status">This message isn’t available.</p>
+        {!historyError && (
+          <Button type="button" onClick={() => void view.refresh()}>
+            Try again
+          </Button>
+        )}
+      </div>
+    );
   const readStatus = (historyError ||
     (snapshot.recovering && !showOlderPageStatus)) && (
     <div className={styles.threadStatus} {...statusFocusHandlers}>
@@ -3021,6 +3034,7 @@ function ThreadMessages({
         />
       )}
       {body?.(snapshot.replies.slice(-WORKSPACE_BODY_RECENT_ROWS))}
+      {body && unavailableNotice}
       {body && readStatus}
 
       {/* The reader's scrollport, with its edge material for a sheet. */}
@@ -3196,18 +3210,7 @@ function ThreadMessages({
                   />
                 ) : snapshot.status !== "loading" && !snapshot.recovering ? (
                   targetUnavailable ? (
-                    // One notice, with its recovery beside it, when nothing loaded.
-                    <div className={styles.threadNotice}>
-                      <p role="status">This message isn’t available.</p>
-                      {!historyError && (
-                        <Button
-                          type="button"
-                          onClick={() => void view.refresh()}
-                        >
-                          Try again
-                        </Button>
-                      )}
-                    </div>
+                    !body && unavailableNotice
                   ) : snapshot.missing ||
                     snapshot.replies.length > 0 ||
                     !historyError ? (

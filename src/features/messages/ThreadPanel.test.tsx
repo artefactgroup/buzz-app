@@ -448,6 +448,29 @@ it("offers retry beside the alternate body before the root loads", () => {
   expect(screen.queryByRole("button", { name: "Retry thread" })).toBeNull();
   expect(screen.getByRole("region", { name: "Composer" })).toBeVisible();
 });
+it("recovers an unavailable subthread beside the alternate body", () => {
+  const h = messagesHarness();
+  const props: ThreadPanelProps = h.props;
+  props.body = () => <p>Outline</p>;
+  // With no selected reply the workspace opens at the branch anchor itself.
+  props.subthreadId = props.messageId;
+  props.sourceThreadId = "source";
+  props.threadRootId = "source";
+  h.snapshot.root = undefined;
+  h.snapshot.targetStatus = "unavailable";
+  h.render();
+  expect(screen.getByText("Outline")).toBeVisible();
+  expect(screen.getByText(/isn’t available/i)).toBeVisible();
+  expect(screen.queryByRole("alert")).toBeNull();
+  h.view.refresh.mockImplementationOnce(async () => {
+    h.snapshot.root = { ...row, threadRootId: "source" };
+    h.snapshot.targetStatus = "ready";
+    h.render();
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+  expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+  expect(screen.getByRole("region", { name: "Composer" })).toBeVisible();
+});
 it("offers error-only retry and no routine history controls", () => {
   const h = messagesHarness();
   h.render();

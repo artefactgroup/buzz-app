@@ -773,7 +773,13 @@ export function PageTabs({
     body &&
     layerState?.owner === sheetOwner &&
     (layerState.open.target === undefined ||
-      host.panels.resolve(layerState.open.target) === layerState.panel) &&
+      (layerState.panel &&
+        host.panels.resolve(layerState.open.target) === layerState.panel &&
+        !secondary.hasPanelTab({
+          channelId: layerState.open.channelId,
+          target: layerState.open.target,
+          panel: layerState.panel,
+        }))) &&
     !sheet &&
     primaryChannel &&
     secondary.canOpenConversation(primaryChannel.id)
