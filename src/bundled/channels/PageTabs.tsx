@@ -17,6 +17,12 @@ import type {
   PageTabTarget,
   WorkspaceMessageTarget,
 } from "../../features/conversation/contracts";
+import {
+  LayerAddressContext,
+  type OpenLayer,
+  type LayerAddress,
+} from "../../features/messages/view-layer";
+import { threadPlacementPreference } from "../../features/messages/thread-preferences";
 import { useComposerWrites } from "../../features/messages/composer-writes";
 import {
   setReplyTarget,
@@ -29,6 +35,7 @@ import {
   isBuzzLink,
 } from "../../features/navigation/buzz-links";
 import { LinkThreadTabContext } from "../../features/conversation/LinkLabelContext";
+import { confirmedChannel } from "../../features/conversation/ConfirmedChannel";
 import { useChannelRoster } from "../../features/relay/react";
 import { splitPartition } from "../../features/relay/partition";
 import { channelIcon } from "../../features/channels/channel-icon";
@@ -112,10 +119,86 @@ export function ConversationWorkspace(
       channelId={props.target.channelId}
       composerDefault={props.composerDefault}
     >
-      <PageTabs {...props} workspace={props}>
-        {() => null}
-      </PageTabs>
+      {props.embedded ? (
+        <EmbeddedReader {...props} />
+      ) : (
+        <PageTabs {...props} workspace={props}>
+          {() => null}
+        </PageTabs>
+      )}
     </ReplyHold>
+  );
+}
+
+function EmbeddedReader({
+  session,
+  scope,
+  target,
+  extensions,
+  host,
+  trailing,
+  intro,
+}: ConversationWorkspaceProps & HostProps) {
+  const list = useChannelRoster(session.channels);
+  const { joined } = useChannelLabels(
+    list.channels.filter((c) => !c.huddle && !c.metadataPending),
+    session.profiles,
+    session.names,
+  );
+  const channel = confirmedChannel(
+    target.threadId ? "thread" : "conversation",
+    joined.find((c) => c.id === target.channelId),
+    session.viewer,
+  );
+  if (!channel) return <p role="status">This conversation is unavailable.</p>;
+  const tab: ConversationTab = {
+    id: "conversation",
+    channelId: channel.id,
+    ...(target.threadId
+      ? {
+          kind: "thread" as const,
+          rootId: target.threadId,
+          messageId: target.subthreadId ?? target.threadId,
+        }
+      : { kind: "conversation" as const }),
+  };
+  return (
+    <HeldReplies key={JSON.stringify(target)}>
+      <ConversationReader
+        tab={tab}
+        channel={channel}
+        session={session}
+        scope={scope}
+        extensions={extensions}
+        intro={intro}
+        trailing={trailing}
+        subthreadId={target.subthreadId}
+        active
+        visit={false}
+        navigator={host.navigation}
+        canOpenLink={() => false}
+        openLink={() => false}
+        openThread={(messageId, threadRootId) => {
+          const relay = host.relay.snapshot();
+          if (
+            relay.status !== "ready" ||
+            relay.session !== session ||
+            !relay.viewer ||
+            !relay.origin
+          )
+            return;
+          void host.navigation?.open({
+            scope: { viewer: relay.viewer, communityOrigin: relay.origin },
+            version: 1,
+            kind: "conversation",
+            channelId: channel.id,
+            messageId,
+            threadRootId,
+          });
+        }}
+        close={() => {}}
+      />
+    </HeldReplies>
   );
 }
 
@@ -631,6 +714,79 @@ export function PageTabs({
       );
     };
   });
+  const [layer, setLayer] = useState<OpenLayer>();
+  const openPanel = useRef<(target: string) => boolean>(() => false);
+  useLayoutEffect(() => {
+    openPanel.current = (target) => {
+      if (
+        !mounted.current ||
+        !workspace ||
+        !primaryChannel ||
+        covered ||
+        threadPlacementPreference() === "main"
+      )
+        return false;
+      const entry = panelOpening(
+        host.panels,
+        primaryChannel.id,
+        target,
+        primaryTarget?.threadId,
+      );
+      if (!entry) return false;
+      if (
+        placeOpening(
+          { kind: "panel", panel: entry.panel },
+          {
+            hasTab: secondary.hasPanelTab(entry),
+            canHold:
+              !!workspace.body &&
+              !sheet &&
+              secondary.selectedMain === "conversation",
+          },
+        ) === "inline"
+      ) {
+        setLayer({
+          channelId: primaryChannel.id,
+          rootId: primaryTarget?.threadId,
+          target,
+        });
+      } else secondary.open(entry, true);
+      return true;
+    };
+  });
+  useLayoutEffect(() => {
+    if (!workspace?.body) setLayer(undefined);
+  }, [workspace?.body]);
+  const address: LayerAddress = {
+    open: layer,
+    show: setLayer,
+    dismiss: (current) =>
+      setLayer((old) => (old === current ? undefined : old)),
+    renderPanel: (current) => {
+      const entry = panelOpening(
+        host.panels,
+        current.channelId,
+        current.target,
+        current.rootId,
+      );
+      if (!entry) return;
+      const close = () => setLayer(undefined);
+      const content = secondary.renderLayerPanel(entry, {
+        close,
+        navigate: (target) => openPanel.current(target),
+      });
+      if (!content) return;
+      return {
+        title: entry.panel.title,
+        content,
+        openingTrigger: null,
+        moveToSidePanel: () => {
+          close();
+          secondary.open(entry, true);
+        },
+      };
+    },
+  };
   const closingMessage = useRef(() => {});
   const sheetLeavesFocus = useRef(false);
   useLayoutEffect(() => {
@@ -646,6 +802,7 @@ export function PageTabs({
   useImperativeHandle(
     workspace?.ref,
     () => ({
+      openPanel: (target: string) => openPanel.current(target),
       openMessage: (target) => openingMessage.current(target),
       closeMessage: () => closingMessage.current(),
     }),
@@ -825,106 +982,112 @@ export function PageTabs({
                             primaryChannel &&
                             secondary.canOpenConversation(primaryChannel.id) ? (
                               <HeldReplies key={JSON.stringify(primaryTarget)}>
-                                <ConversationReader
-                                  tab={primaryTab}
-                                  intro={workspace.intro}
-                                  trailing={workspace.trailing}
-                                  subthreadId={primaryTarget?.subthreadId}
-                                  latestRequest={latestRequest}
-                                  active={
-                                    secondary.selectedMain === "conversation" &&
-                                    !covered
-                                  }
-                                  channel={primaryChannel}
-                                  session={session}
-                                  scope={scope}
-                                  extensions={extensions}
-                                  navigator={host.navigation}
-                                  openLink={(url, origin) =>
-                                    secondary.openConversationLink(
-                                      primaryChannel.id,
-                                      url,
-                                      origin,
-                                    )
-                                  }
-                                  canOpenLink={secondary.canOpenLink}
-                                  openThread={(messageId, rootId, intent) =>
-                                    inlineHere(primaryChannel.id, rootId)
-                                      ? showSheet(
-                                          primaryChannel.id,
-                                          rootId,
-                                          messageId,
-                                          intent,
-                                        )
-                                      : secondary.openConversationThread(
-                                          primaryChannel.id,
-                                          messageId,
-                                          rootId,
-                                          intent,
-                                        )
-                                  }
-                                  close={() => {}}
-                                  sheet={
-                                    sheet && (
-                                      <InlineThreadSheet
-                                        key={sheet.key}
-                                        session={session}
-                                        channelId={sheet.channelId}
-                                        channel={
-                                          linkedSheet
-                                            ? sheetView?.channel
-                                            : primaryChannel
-                                        }
-                                        linked={
-                                          linkedSheet
-                                            ? {
-                                                scope,
-                                                extensions,
-                                                // Its links open as a thread
-                                                // tab's do, beside the page.
-                                                openLink: (url, origin) =>
-                                                  secondary.openConversationLink(
-                                                    sheet.channelId,
-                                                    url,
-                                                    origin,
-                                                  ),
-                                                canOpenLink:
-                                                  secondary.canOpenLink,
-                                              }
-                                            : undefined
-                                        }
-                                        parent={
-                                          (linkedSheet && sheetView?.parent) ||
-                                          undefined
-                                        }
-                                        rootId={sheet.rootId}
-                                        messageId={sheet.messageId}
-                                        tall={false}
-                                        seen={seen}
-                                        close={closeSheet}
-                                        leavesFocus={() =>
-                                          sheetLeavesFocus.current
-                                        }
-                                        moveToTab={() => {
-                                          setSheet(undefined);
-                                          opening.current(
-                                            {
-                                              channelId: sheet.channelId,
-                                              threadId: sheet.rootId,
-                                              ...(sheet.messageId && {
-                                                messageId: sheet.messageId,
-                                              }),
-                                            },
-                                            { keep: true },
-                                          );
-                                        }}
-                                        onResolvedRoot={(rootId) =>
-                                          resolveSheetRoot(sheet.key, rootId)
-                                        }
-                                      />
-                                    )
-                                  }
-                                />
+                                <LayerAddressContext.Provider
+                                  value={workspace.body ? address : undefined}
+                                >
+                                  <ConversationReader
+                                    body={workspace.body}
+                                    tab={primaryTab}
+                                    intro={workspace.intro}
+                                    trailing={workspace.trailing}
+                                    subthreadId={primaryTarget?.subthreadId}
+                                    latestRequest={latestRequest}
+                                    active={
+                                      secondary.selectedMain ===
+                                        "conversation" && !covered
+                                    }
+                                    channel={primaryChannel}
+                                    session={session}
+                                    scope={scope}
+                                    extensions={extensions}
+                                    navigator={host.navigation}
+                                    openLink={(url, origin) =>
+                                      secondary.openConversationLink(
+                                        primaryChannel.id,
+                                        url,
+                                        origin,
+                                      )
+                                    }
+                                    canOpenLink={secondary.canOpenLink}
+                                    openThread={(messageId, rootId, intent) =>
+                                      inlineHere(primaryChannel.id, rootId)
+                                        ? showSheet(
+                                            primaryChannel.id,
+                                            rootId,
+                                            messageId,
+                                            intent,
+                                          )
+                                        : secondary.openConversationThread(
+                                            primaryChannel.id,
+                                            messageId,
+                                            rootId,
+                                            intent,
+                                          )
+                                    }
+                                    close={() => {}}
+                                    sheet={
+                                      sheet && (
+                                        <InlineThreadSheet
+                                          key={sheet.key}
+                                          session={session}
+                                          channelId={sheet.channelId}
+                                          channel={
+                                            linkedSheet
+                                              ? sheetView?.channel
+                                              : primaryChannel
+                                          }
+                                          linked={
+                                            linkedSheet
+                                              ? {
+                                                  scope,
+                                                  extensions,
+                                                  // Its links open as a thread
+                                                  // tab's do, beside the page.
+                                                  openLink: (url, origin) =>
+                                                    secondary.openConversationLink(
+                                                      sheet.channelId,
+                                                      url,
+                                                      origin,
+                                                    ),
+                                                  canOpenLink:
+                                                    secondary.canOpenLink,
+                                                }
+                                              : undefined
+                                          }
+                                          parent={
+                                            (linkedSheet &&
+                                              sheetView?.parent) ||
+                                            undefined
+                                          }
+                                          rootId={sheet.rootId}
+                                          messageId={sheet.messageId}
+                                          tall={false}
+                                          seen={seen}
+                                          close={closeSheet}
+                                          leavesFocus={() =>
+                                            sheetLeavesFocus.current
+                                          }
+                                          moveToTab={() => {
+                                            setSheet(undefined);
+                                            opening.current(
+                                              {
+                                                channelId: sheet.channelId,
+                                                threadId: sheet.rootId,
+                                                ...(sheet.messageId && {
+                                                  messageId: sheet.messageId,
+                                                }),
+                                              },
+                                              { keep: true },
+                                            );
+                                          }}
+                                          onResolvedRoot={(rootId) =>
+                                            resolveSheetRoot(sheet.key, rootId)
+                                          }
+                                        />
+                                      )
+                                    }
+                                  />
+                                </LayerAddressContext.Provider>
                               </HeldReplies>
                             ) : (
                               <p role="status" className={styles.empty}>

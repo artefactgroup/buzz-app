@@ -16,6 +16,7 @@ import styles from "./Channels.module.css";
 export const ChannelBody = memo(function ChannelBody({
   cached,
   intro,
+  body,
   trailing,
   latestRequest,
   viewer,
@@ -32,6 +33,7 @@ export const ChannelBody = memo(function ChannelBody({
   onContentReady?(channelId: string): void;
   cached: boolean;
   intro?: ReactNode;
+  body?: import("../../features/conversation/contracts").ConversationWorkspaceProps["body"];
   trailing?: ChannelTimelineProps["trailing"];
   latestRequest?: AbortSignal | undefined;
   viewer?: string | undefined;
@@ -101,6 +103,7 @@ export const ChannelBody = memo(function ChannelBody({
         presented: true,
       });
   }, [cached, navigation, window.status]);
+  if (body && !holding) return body(window.rows.slice(-8));
   // While recovery retries this timeline's head read, its notice is the one
   // report, after the quiet delay; the empty timeline waits.
   if (window.status === "error" && !window.rows.length && !headRecovers)

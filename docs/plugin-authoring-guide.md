@@ -1186,3 +1186,18 @@ and any requested filing before opening it. If `NewChat` is absent, use Messages
 - Expecting `plugin_reload` to apply a `manifest.host` change.
 - Invalid ids, or an unknown manifest key.
 - Expecting React state to survive a reload, or a dragged-in folder to be reloadable.
+
+### Alternate workspace history
+
+When `conversation.workspaceSlots.body` is true, the page that owns a
+`ui.Workspace` may supply `body(recent)` in place of its main history.
+It receives up to eight loaded messages in display order. Treat them as a
+snapshot, including updates and backfill. Return a flex child and keep
+the same workspace ID and target when removing the prop to restore chat.
+The composer stays mounted. A project board or document outline can use this
+while people discuss what they see.
+
+The workspace ref's `openPanel(target)` uses the viewer's placement preference.
+On false (including Main), open the full page. A panel can set `embedded`
+on its own workspace to get just the confirmed reader and its own composer.
+On hosts without the marker keep the original conversation view.

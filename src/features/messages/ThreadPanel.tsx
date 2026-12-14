@@ -111,6 +111,7 @@ import { markThreadRoot } from "./missing-thread-roots";
 export type ThreadPanelProps = {
   intro?: ReactNode;
   /** A workspace's card over the end of the replies, as in a channel. */
+  body?: ConversationWorkspaceProps["body"];
   trailing?: ConversationWorkspaceProps["trailing"];
   extensions?: ConversationExtensions | undefined;
   session: RelaySession;
@@ -598,6 +599,7 @@ function RetainedThreadPanel(props: ThreadPanelProps) {
 }
 function OwnedThreadPanel({
   intro,
+  body,
   trailing,
   session,
   extensions,
@@ -701,6 +703,7 @@ function OwnedThreadPanel({
   ) : view ? (
     <ThreadMessages
       intro={intro}
+      body={body}
       trailing={trailing}
       soloConversation={soloConversation}
       conversationKind={conversationKind}
@@ -740,6 +743,7 @@ function OwnedThreadPanel({
 }
 function ThreadMessages({
   intro,
+  body,
   trailing,
   session,
   extensions,
@@ -776,6 +780,7 @@ function ThreadMessages({
   routePending,
 }: {
   intro?: ReactNode;
+  body?: ThreadPanelProps["body"];
   trailing?: ThreadPanelProps["trailing"];
   subthreadId?: string | undefined;
   onResolvedRoot?: ThreadPanelProps["onResolvedRoot"];
@@ -2976,32 +2981,37 @@ function ThreadMessages({
   };
   return (
     <MessageEditScope>
-      <Reading
-        session={session}
-        channelId={channelId}
-        scroller={scroller}
-        settled={readingSettled}
-        // Rows under the trailing card aren't shown.
-        trailing={coveredFrom}
-        // The thread opened bounds DM reads even before its root resolves. An
-        // exact reply under an unavailable original shows alone, so it, not
-        // its signed root, is the thread: its hidden siblings stay unread.
-        rootId={snapshot.root?.id ?? messageId}
-        // Projected branches and replies with unavailable roots only mark visible rows.
-        // For a full thread, use display order to break same-second ties.
-        latestMessageId={
-          snapshot.root && !subthreadId
-            ? snapshot.replies.reduce<ChannelMessage | undefined>(
-                (latest, row) =>
-                  !latest || compareMessages(row, latest) > 0 ? row : latest,
-                undefined,
-              )?.id
-            : undefined
-        }
-      />
+      {!body && (
+        <Reading
+          session={session}
+          channelId={channelId}
+          scroller={scroller}
+          settled={readingSettled}
+          // Rows under the trailing card aren't shown.
+          trailing={coveredFrom}
+          // The thread opened bounds DM reads even before its root resolves. An
+          // exact reply under an unavailable original shows alone, so it, not
+          // its signed root, is the thread: its hidden siblings stay unread.
+          rootId={snapshot.root?.id ?? messageId}
+          // Projected branches and replies with unavailable roots only mark visible rows.
+          // For a full thread, use display order to break same-second ties.
+          latestMessageId={
+            snapshot.root && !subthreadId
+              ? snapshot.replies.reduce<ChannelMessage | undefined>(
+                  (latest, row) =>
+                    !latest || compareMessages(row, latest) > 0 ? row : latest,
+                  undefined,
+                )?.id
+              : undefined
+          }
+        />
+      )}
+      {body?.(snapshot.replies.slice(-8))}
+
       {/* The reader's scrollport, with its edge material for a sheet. */}
       <div
         className={styles.threadHistoryFrame}
+        style={body ? { display: "none" } : undefined}
         data-thread-history-frame=""
         data-jump-visible={showJumpToLatest || undefined}
       >

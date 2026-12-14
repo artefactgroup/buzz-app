@@ -853,3 +853,22 @@ it.each(["inline", "side"] as const)(
     }
   },
 );
+
+it("an embedded reader keeps its own recipient without a workspace tab strip", () => {
+  const f = fixture();
+  cleanup();
+  render(
+    <ConversationWorkspace
+      id="embedded"
+      embedded
+      composerDefault="editor"
+      session={f.session}
+      scope="origin:viewer"
+      target={{ channelId: "alpha", threadId: "root" }}
+      label="Review"
+      host={f.host}
+    />,
+  );
+  expect(screen.getByText("Composer addressed to editor")).toBeVisible();
+  expect(screen.queryByRole("tablist")).toBeNull();
+});

@@ -801,6 +801,7 @@ export type PageTabTarget = {
  * such as a share of a wide reader. */
 export type WorkspaceAsideWidth = number;
 export type WorkspaceSlots = Readonly<{
+  body?: true;
   headerActions?: true;
   trailing?: true;
   aside?: true;
@@ -842,9 +843,15 @@ export type ConversationWorkspaceHandle = {
    * card the page also shows, can reveal it. Unlike ✕, it leaves focus to
    * the page. Side-pane tabs stay. */
   closeMessage(): void;
+  /** False requests the caller's full-page fallback (including Main placement). */
+  openPanel?(target: string): boolean;
 };
 /** A page-owned conversation with the host's reader, composer, and side pane. */
 export type ConversationWorkspaceProps = {
+  /** Render only the reader and composer inside an existing panel. */
+  embedded?: boolean;
+  /** Replace the main history while retaining its composer. Latest loaded rows, oldest first. */
+  body?: ((recent: readonly ChannelMessage[]) => ReactNode) | undefined;
   /** Set when `workspaceSlots.openMessage` is true; older hosts leave it
    * unset. */
   ref?: Ref<ConversationWorkspaceHandle> | undefined;

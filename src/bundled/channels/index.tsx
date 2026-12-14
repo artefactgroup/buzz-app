@@ -112,6 +112,7 @@ export const apply: PluginModule["apply"] = (ctx) => {
     ),
     {
       slots: {
+        body: true,
         headerActions: true,
         trailing: true,
         aside: true,
