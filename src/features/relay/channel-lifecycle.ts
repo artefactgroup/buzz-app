@@ -72,6 +72,7 @@ export interface ChannelLifecycleCapability {
     signal?: AbortSignal,
     /** Checked synchronously right before publishing; false publishes nothing. */
     active?: () => boolean,
+    // biome-ignore lint/suspicious/noConfusingVoidType: Commands that finish return nothing, as callers and mocks already do; only a stored request says "requested".
   ): Promise<void | "requested">;
   snapshot(): DmVisibility;
   subscribe(listener: () => void): () => void;
@@ -478,6 +479,7 @@ export function createChannelLifecycle({
       busy = true;
       const scope: Scope = { id, caller };
       try {
+        // biome-ignore lint/suspicious/noConfusingVoidType: As run's result: a finished command returns nothing.
         return await owned<void | "requested">(scope, async (signal) => {
           // One lookup: each read and its validation name the same signer.
           const signer = rosterSigner(id);
