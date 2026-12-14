@@ -5946,7 +5946,7 @@ function soloModelPreferenceHarness(
       },
       channelWrites: {
         refreshMembership: vi.fn(async () => channel),
-        addAgents: vi.fn(async () => {}),
+        addAgents: vi.fn(async () => []),
       },
     });
     return composer;
@@ -7858,7 +7858,7 @@ it("publishes a queued Solo message with the model and effort captured at submit
           id: "channel",
           members: [first.pubkey],
         }),
-        addAgents: vi.fn(),
+        addAgents: vi.fn(async () => []),
       },
       agentActivity: {
         activate: () => () => {},
@@ -9790,6 +9790,7 @@ it.each([
   { outcome: "unmount", visibility: "public" },
   { outcome: "disabled", visibility: "private" },
   { outcome: "denied", visibility: "public" },
+  { outcome: "requested", visibility: "private" },
 ])(
   "waits for agent admission before saved $visibility Solo chat messages with a Guest default: $outcome",
   async ({ outcome, visibility }) => {
@@ -9810,12 +9811,14 @@ it.each([
     let release = () => {};
     const addAgents = vi.fn(
       () =>
-        new Promise<void>((resolve, reject) => {
+        new Promise<readonly string[]>((resolve, reject) => {
           release = () => {
             if (outcome === "denied") reject(new Error("Cannot add agents"));
+            // NIP-MA: stored for the membership authority, not yet a member.
+            else if (outcome === "requested") resolve([first.pubkey]);
             else {
               list.channels[0]?.members.push(first.pubkey);
-              resolve();
+              resolve([]);
             }
           };
         }),
@@ -9856,9 +9859,11 @@ it.each([
       await waitFor(() => expect(view.messages.send).toHaveBeenCalledOnce());
       expect(addAgents).toHaveBeenCalledOnce();
     } else expect(view.messages.send).not.toHaveBeenCalled();
-    if (outcome === "denied") {
+    if (outcome === "denied" || outcome === "requested") {
       expect(await screen.findByRole("alert")).toHaveTextContent(
-        "Cannot add agents",
+        outcome === "denied"
+          ? "Cannot add agents"
+          : "Addition requested; the channel's membership authority decides.",
       );
       expect(view.input()).toHaveTextContent("Honey");
     }
@@ -9898,7 +9903,7 @@ it.each([
       },
       channelWrites: {
         refreshMembership: vi.fn(async () => channel),
-        addAgents: vi.fn(async () => {}),
+        addAgents: vi.fn(async () => []),
       },
     } as unknown as RelaySession;
     view.retarget({
@@ -9974,7 +9979,7 @@ it("an empty Solo chat with two agents waits for the Bestie's read before seedin
     },
     channelWrites: {
       refreshMembership: vi.fn(async () => channel),
-      addAgents: vi.fn(async () => {}),
+      addAgents: vi.fn(async () => []),
     },
     mainAgent: {
       read: () => new Promise<string>((resolve) => (finishRead = resolve)),
@@ -10028,7 +10033,7 @@ it("an empty Solo chat whose Bestie can't be read seeds from this device's cache
     },
     channelWrites: {
       refreshMembership: vi.fn(async () => channel),
-      addAgents: vi.fn(async () => {}),
+      addAgents: vi.fn(async () => []),
     },
     mainAgent: {
       read: () =>
@@ -10068,7 +10073,7 @@ it("requires explicit recipients when an ordinary Solo chat has multiple agents"
     channels: { list: () => list, subscribeList: () => () => {} },
     channelWrites: {
       refreshMembership: vi.fn(async () => list.channels[0]),
-      addAgents: vi.fn(async () => {}),
+      addAgents: vi.fn(async () => []),
     },
   } as unknown as RelaySession;
   view.retarget({ session, soloConversation: true });
@@ -10107,7 +10112,7 @@ it.each(["ready", "failed", "unmounted"])(
               : resolve(channel);
         }),
     );
-    const addAgents = vi.fn();
+    const addAgents = vi.fn(async () => []);
     const session = {
       ...view.session,
       channels: { list: () => list, subscribeList: () => () => {} },
@@ -14588,7 +14593,7 @@ it("names a queued Solo send from the retried cleanup of the draft it cleared", 
           id: "channel",
           members: [first.pubkey],
         }),
-        addAgents: vi.fn(),
+        addAgents: vi.fn(async () => []),
       },
       agentActivity: {
         activate: () => () => {},
@@ -15342,7 +15347,7 @@ it("keeps the draft when a failed Solo send's storage event arrives after the fa
         snapshot: () => library,
         subscribe: () => () => {},
       },
-      channelWrites: { refreshMembership, addAgents: vi.fn() },
+      channelWrites: { refreshMembership, addAgents: vi.fn(async () => []) },
     } as unknown as RelaySession,
   });
   h.fill("Unsent body");
@@ -15887,7 +15892,7 @@ it("rechecks the saved revision after held Solo chat admission before submitting
         snapshot: () => library,
         subscribe: () => () => {},
       },
-      channelWrites: { refreshMembership, addAgents: vi.fn() },
+      channelWrites: { refreshMembership, addAgents: vi.fn(async () => []) },
     } as unknown as RelaySession,
   });
   await h.user.click(screen.getByRole("button", { name: "First Honey" }));
@@ -16624,7 +16629,7 @@ it("thread follow-ups retain every selected agent, honor removal and share the o
           id: "channel",
           members: [first.pubkey, second.pubkey],
         }),
-        addAgents: vi.fn(),
+        addAgents: vi.fn(async () => []),
       },
     } as unknown as RelaySession,
   });
@@ -16677,7 +16682,7 @@ it("solo follow-ups keep every selected agent in the pill, never the text", asyn
           id: "channel",
           members: [first.pubkey, second.pubkey],
         }),
-        addAgents: vi.fn(),
+        addAgents: vi.fn(async () => []),
       },
     } as unknown as RelaySession,
   });
@@ -16774,7 +16779,7 @@ function mountSoloAgents(
           channelType: "solo",
           members: options.refreshed ?? members,
         }),
-        addAgents: vi.fn(),
+        addAgents: vi.fn(async () => []),
       },
     } as unknown as RelaySession,
   });
@@ -17569,7 +17574,7 @@ function mountSoloHistory(options: { remember?: boolean } = {}) {
           id: "channel",
           members: [first.pubkey, second.pubkey],
         }),
-        addAgents: vi.fn(),
+        addAgents: vi.fn(async () => []),
       },
     } as unknown as RelaySession,
   });
@@ -17999,7 +18004,7 @@ it("sends now a shared Solo chat message whose only tag is a reference, like unt
       channels: { ...h.session.channels, list: () => channelList },
       channelWrites: {
         refreshMembership: async () => channelList.channels[0],
-        addAgents: vi.fn(),
+        addAgents: vi.fn(async () => []),
       },
       agentActivity: {
         activate: () => () => {},
@@ -18081,7 +18086,7 @@ it.each(["joined", "left"] as const)(
         channelWrites: {
           refreshMembership: async () =>
             channel(change === "joined" ? after : before),
-          addAgents: vi.fn(),
+          addAgents: vi.fn(async () => []),
         },
         agentActivity: {
           activate: () => () => {},
@@ -18162,7 +18167,7 @@ it("queues a tagged agent follow-up while agent choices no longer list it", asyn
           id: "channel",
           members: [first.pubkey],
         }),
-        addAgents: vi.fn(),
+        addAgents: vi.fn(async () => []),
       },
       agentActivity: {
         activate: () => () => {},
@@ -18225,7 +18230,7 @@ it.each([
             id: "channel",
             members,
           }),
-          addAgents: vi.fn(),
+          addAgents: vi.fn(async () => []),
         },
         agentActivity: {
           activate: () => () => {},
@@ -18393,7 +18398,7 @@ it.each([true, false])(
     };
     const list = { status: "ready" as const, channels: [channel] };
     const refreshMembership = vi.fn(async () => channel);
-    const addAgents = vi.fn();
+    const addAgents = vi.fn(async () => []);
     const session = {
       ...h.session,
       channels: { list: () => list, subscribeList: () => () => {} },
@@ -18436,7 +18441,7 @@ it("adds a known agent while one agent source failed, but refuses a name it cann
     members: ["viewer"],
   };
   const list = { status: "ready" as const, channels: [channel] };
-  const addAgents = vi.fn();
+  const addAgents = vi.fn(async () => []);
   h.retarget({
     soloConversation: true,
     ownSoloConversation: true,
@@ -18615,7 +18620,7 @@ it("sends only to a restored agent chip a cold partial read has not listed yet",
           channelType: "solo",
           members: [first.pubkey],
         }),
-        addAgents: vi.fn(),
+        addAgents: vi.fn(async () => []),
       },
     } as unknown as RelaySession,
   });
@@ -18696,7 +18701,7 @@ it("recovers an uploaded follow-up instead of queuing it after its chat disappea
           id: "channel",
           members: [first.pubkey],
         }),
-        addAgents: vi.fn(),
+        addAgents: vi.fn(async () => []),
       },
       agentActivity: {
         activate: () => () => {},
@@ -19672,7 +19677,7 @@ function mountSavedSoloMention() {
     members: [viewer, claude.pubkey],
   };
   const list = { status: "ready" as const, channels: [saved] };
-  const addAgents = vi.fn(async () => {});
+  const addAgents = vi.fn(async () => []);
   h.retarget({
     session: {
       ...h.session,
@@ -20263,7 +20268,7 @@ it.each([
       channels: { ...h.session.channels, list: () => soloList },
       channelWrites: {
         refreshMembership: vi.fn(async () => soloList.channels[0]),
-        addAgents: vi.fn(async () => {}),
+        addAgents: vi.fn(async () => []),
       },
     });
   h.setLibrary([first]);
