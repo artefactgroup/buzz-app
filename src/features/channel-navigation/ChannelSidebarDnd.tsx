@@ -180,6 +180,21 @@ export function ChannelSidebarDnd({
     useSensor(SidebarPointerSensor, pointerSensorOptions),
   );
   const pointer = useRef<{ x: number; y: number } | undefined>(undefined);
+  useEffect(() => {
+    // Collision detection runs with React's drag render, which can trail the
+    // last physical move. Capture the release before the sensor handles it so
+    // a quick drop uses its actual viewport position, also after scrolling.
+    const remember = (event: globalThis.PointerEvent) => {
+      if (event.isPrimary)
+        pointer.current = { x: event.clientX, y: event.clientY };
+    };
+    document.addEventListener("pointermove", remember, true);
+    document.addEventListener("pointerup", remember, true);
+    return () => {
+      document.removeEventListener("pointermove", remember, true);
+      document.removeEventListener("pointerup", remember, true);
+    };
+  }, []);
   const trackAsk = (event: DragMoveEvent) =>
     trackAskChannelDrop(
       scope,
@@ -194,12 +209,7 @@ export function ChannelSidebarDnd({
   return (
     <DndContext
       sensors={sensors}
-      collisionDetection={(args) => {
-        // Drag deltas include sidebar scrolling; collision pointers stay in
-        // viewport coordinates, just like the avatar's bounds.
-        pointer.current = args.pointerCoordinates ?? undefined;
-        return sidebarCollisions(args);
-      }}
+      collisionDetection={sidebarCollisions}
       // Open cards can run past the edge: start early and move fast.
       autoScroll={{ threshold: { x: 0, y: 0.15 }, acceleration: 20 }}
       // The sidebar's own status is its loading notice; drag announcements live outside it.
