@@ -29,7 +29,10 @@ import {
   threadDraftKey,
 } from "../../features/messages/reply-target";
 import type { Seen } from "../../features/seen/service";
-import type { ConversationHostServices } from "../../features/conversation/ConversationHost";
+import {
+  ConversationHost,
+  type ConversationHostServices,
+} from "../../features/conversation/ConversationHost";
 import {
   buzzLinkTarget,
   isBuzzLink,
@@ -130,12 +133,42 @@ export function ConversationWorkspace(
   );
 }
 
+function workspaceTab(
+  primaryTarget: PageTabTarget,
+  primaryFocus?: number,
+): ConversationTab {
+  return {
+    id: "conversation",
+    channelId: primaryTarget.channelId,
+    ...(primaryTarget.threadId
+      ? {
+          kind: "thread" as const,
+          messageId:
+            primaryTarget.messageId ??
+            primaryTarget.subthreadId ??
+            primaryTarget.threadId,
+          rootId: primaryTarget.threadId,
+        }
+      : {
+          kind: "conversation" as const,
+          ...(primaryTarget.messageId && {
+            messageId: primaryTarget.messageId,
+          }),
+        }),
+    // A delayed workspace mount must not take focus from a sidebar name edit.
+    ...(primaryTarget.messageId
+      ? { revealRequest: 1 }
+      : { focusRequest: primaryFocus }),
+  };
+}
+
 function EmbeddedReader({
   session,
   scope,
   target,
   extensions,
   host,
+  latestRequest,
   trailing,
   intro,
 }: ConversationWorkspaceProps & HostProps) {
@@ -151,53 +184,59 @@ function EmbeddedReader({
     session.viewer,
   );
   if (!channel) return <p role="status">This conversation is unavailable.</p>;
-  const tab: ConversationTab = {
-    id: "conversation",
-    channelId: channel.id,
-    ...(target.threadId
-      ? {
-          kind: "thread" as const,
-          rootId: target.threadId,
-          messageId: target.subthreadId ?? target.threadId,
-        }
-      : { kind: "conversation" as const }),
-  };
   return (
     <HeldReplies key={JSON.stringify(target)}>
-      <ConversationReader
-        tab={tab}
-        channel={channel}
-        session={session}
-        scope={scope}
-        extensions={extensions}
-        intro={intro}
-        trailing={trailing}
-        subthreadId={target.subthreadId}
-        active
-        visit={false}
-        navigator={host.navigation}
-        canOpenLink={() => false}
-        openLink={() => false}
-        openThread={(messageId, threadRootId) => {
-          const relay = host.relay.snapshot();
-          if (
-            relay.status !== "ready" ||
-            relay.session !== session ||
-            !relay.viewer ||
-            !relay.origin
-          )
-            return;
-          void host.navigation?.open({
-            scope: { viewer: relay.viewer, communityOrigin: relay.origin },
-            version: 1,
-            kind: "conversation",
-            channelId: channel.id,
-            messageId,
-            threadRootId,
-          });
-        }}
-        close={() => {}}
-      />
+      <LayerAddressContext value={undefined}>
+        <ConversationHost
+          session={session}
+          scope={scope}
+          host={host}
+          channelId={channel.id}
+          channelName={channel.name}
+          threadId={target.threadId}
+        >
+          {({ canOpenLink, onOpenLink }) => (
+            <ConversationReader
+              tab={workspaceTab(target)}
+              latestRequest={target.messageId ? undefined : latestRequest}
+              channel={channel}
+              session={session}
+              scope={scope}
+              extensions={extensions}
+              intro={intro}
+              trailing={trailing}
+              subthreadId={target.subthreadId}
+              active
+              visit={false}
+              navigator={host.navigation}
+              canOpenLink={canOpenLink ?? (() => false)}
+              openLink={onOpenLink}
+              openThread={(messageId, threadRootId) => {
+                const relay = host.relay.snapshot();
+                if (
+                  relay.status !== "ready" ||
+                  relay.session !== session ||
+                  !relay.viewer ||
+                  !relay.origin
+                )
+                  return;
+                void host.navigation?.open({
+                  scope: {
+                    viewer: relay.viewer,
+                    communityOrigin: relay.origin,
+                  },
+                  version: 1,
+                  kind: "conversation",
+                  channelId: channel.id,
+                  messageId,
+                  threadRootId,
+                });
+              }}
+              close={() => {}}
+            />
+          )}
+        </ConversationHost>
+      </LayerAddressContext>
     </HeldReplies>
   );
 }
@@ -557,6 +596,7 @@ export function PageTabs({
       : 1,
   );
   const primaryTarget = workspace?.target;
+  const body = primaryTarget?.messageId ? undefined : workspace?.body;
   const latestRequest = primaryTarget?.messageId
     ? undefined
     : workspace?.latestRequest;
@@ -714,14 +754,33 @@ export function PageTabs({
       );
     };
   });
-  const [layer, setLayer] = useState<OpenLayer>();
+  const [layerState, setLayer] = useState<{ owner: string; open: OpenLayer }>();
+  const layer =
+    body &&
+    layerState?.owner === sheetOwner &&
+    !sheet &&
+    primaryChannel &&
+    secondary.canOpenConversation(primaryChannel.id)
+      ? layerState.open
+      : undefined;
+  useLayoutEffect(() => {
+    if (layerState && !layer) setLayer(undefined);
+  }, [layerState, layer]);
+  const showLayer = (open: OpenLayer) => {
+    setAsideCloses((count) => count + 1);
+    setLayer({ owner: sheetOwner, open });
+  };
   const openPanel = useRef<(target: string) => boolean>(() => false);
   useLayoutEffect(() => {
     openPanel.current = (target) => {
+      const connection = host.relay.snapshot();
       if (
         !mounted.current ||
+        connection.status !== "ready" ||
+        connection.session !== session ||
         !workspace ||
         !primaryChannel ||
+        !secondary.canOpenConversation(primaryChannel.id) ||
         covered ||
         threadPlacementPreference() === "main"
       )
@@ -739,29 +798,27 @@ export function PageTabs({
           {
             hasTab: secondary.hasPanelTab(entry),
             canHold:
-              !!workspace.body &&
-              !sheet &&
-              secondary.selectedMain === "conversation",
+              !!body && !sheet && secondary.selectedMain === "conversation",
           },
         ) === "inline"
       ) {
-        setLayer({
+        showLayer({
           channelId: primaryChannel.id,
           rootId: primaryTarget?.threadId,
           target,
         });
-      } else secondary.open(entry, true);
+      } else {
+        setLayer(undefined);
+        secondary.open(entry, true);
+      }
       return true;
     };
   });
-  useLayoutEffect(() => {
-    if (!workspace?.body) setLayer(undefined);
-  }, [workspace?.body]);
   const address: LayerAddress = {
     open: layer,
-    show: setLayer,
+    show: showLayer,
     dismiss: (current) =>
-      setLayer((old) => (old === current ? undefined : old)),
+      setLayer((old) => (old?.open === current ? undefined : old)),
     renderPanel: (current) => {
       const entry = panelOpening(
         host.panels,
@@ -770,7 +827,7 @@ export function PageTabs({
         current.rootId,
       );
       if (!entry) return;
-      const close = () => setLayer(undefined);
+      const close = () => address.dismiss(current);
       const content = secondary.renderLayerPanel(entry, {
         close,
         navigate: (target) => openPanel.current(target),
@@ -813,29 +870,7 @@ export function PageTabs({
       ? secondary.inlineThread(sheet.channelId, sheet.rootId, sheet.messageId)
       : undefined;
   const linkedSheet = !!sheet && sheet.channelId !== primaryChannel?.id;
-  const primaryTab: ConversationTab | undefined = primaryTarget && {
-    id: "conversation",
-    channelId: primaryTarget.channelId,
-    ...(primaryTarget.threadId
-      ? {
-          kind: "thread" as const,
-          messageId:
-            primaryTarget.messageId ??
-            primaryTarget.subthreadId ??
-            primaryTarget.threadId,
-          rootId: primaryTarget.threadId,
-        }
-      : {
-          kind: "conversation" as const,
-          ...(primaryTarget.messageId && {
-            messageId: primaryTarget.messageId,
-          }),
-        }),
-    // A delayed workspace mount must not take focus from a sidebar name edit.
-    ...(primaryTarget.messageId
-      ? { revealRequest: 1 }
-      : { focusRequest: primaryFocus }),
-  };
+  const primaryTab = primaryTarget && workspaceTab(primaryTarget, primaryFocus);
   // As in a plain channel visit, the page reads its visible selected side tab
   // while focus stays anywhere on the page, such as the row that opened it.
   // A conversation moved to the main pane still reads only by its own focus.
@@ -983,10 +1018,10 @@ export function PageTabs({
                             secondary.canOpenConversation(primaryChannel.id) ? (
                               <HeldReplies key={JSON.stringify(primaryTarget)}>
                                 <LayerAddressContext.Provider
-                                  value={workspace.body ? address : undefined}
+                                  value={body ? address : undefined}
                                 >
                                   <ConversationReader
-                                    body={workspace.body}
+                                    body={body}
                                     tab={primaryTab}
                                     intro={workspace.intro}
                                     trailing={workspace.trailing}

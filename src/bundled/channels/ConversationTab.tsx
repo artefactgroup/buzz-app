@@ -42,9 +42,9 @@ import styles from "./ChannelTabs.module.css";
 type ConversationTabProps = {
   tab: Tab;
   intro?: ReactNode;
+  body?: ConversationWorkspaceProps["body"];
   /** The channel timeline and a thread tab show it, not a thread a
    * conversation tab opens in place. */
-  body?: ConversationWorkspaceProps["body"];
   trailing?: ConversationWorkspaceProps["trailing"];
   subthreadId?: string | undefined;
   latestRequest?: AbortSignal | undefined;

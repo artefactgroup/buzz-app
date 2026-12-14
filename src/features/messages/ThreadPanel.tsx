@@ -110,8 +110,8 @@ import { markThreadRoot } from "./missing-thread-roots";
 
 export type ThreadPanelProps = {
   intro?: ReactNode;
-  /** A workspace's card over the end of the replies, as in a channel. */
   body?: ConversationWorkspaceProps["body"];
+  /** A workspace's card over the end of the replies, as in a channel. */
   trailing?: ConversationWorkspaceProps["trailing"];
   extensions?: ConversationExtensions | undefined;
   session: RelaySession;

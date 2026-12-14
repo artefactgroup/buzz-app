@@ -49,6 +49,10 @@ const panelLinkMessage: ChannelMessage = {
 
 // The tab's own conversation has its mounted suite; this owner places it.
 vi.mock("./ConversationTab", async () => {
+  const { LayerReader } = await import("../../features/messages/LayerReader");
+  const { ComposerScopeProvider } = await import(
+    "../../features/messages/composer-overlay"
+  );
   const hold = await import("../../features/messages/reply-hold");
   // What the tab's own composer reads, as the real tab claims it.
   const Composer = () => {
@@ -117,6 +121,9 @@ vi.mock("./ConversationTab", async () => {
           </hold.MainComposer>
         </hold.ClaimMainDraft>
         {sheet}
+        <ComposerScopeProvider>
+          <LayerReader channelId={tab.channelId} />
+        </ComposerScopeProvider>
       </div>
     ),
   };
@@ -633,51 +640,55 @@ it("a workspace gives its composerDefault to its main reader's composer", () => 
   expect(screen.queryByText(/Composer addressed to/)).toBeNull();
 });
 
-it("updates links in the main reader when a panel is added or removed", async () => {
-  const f = fixture();
-  cleanup();
-  const root = new Context();
-  root.provide("pluginStatus", {
-    isActive: () => true,
-    subscribe: () => () => {},
-  });
-  const panels = new PanelsService(root);
-  try {
-    render(
-      <ConversationWorkspace
-        id="panel-links"
-        session={f.session}
-        scope="origin:viewer"
-        target={{ channelId: "alpha", messageId: panelLinkMessage.id }}
-        label="Task"
-        host={{ ...f.host, panels }}
-      />,
-    );
-    expect(screen.getByText("Open task")).toBeVisible();
-    expect(screen.queryByRole("link", { name: "Open task" })).toBeNull();
-    const plugin = root.extend({
-      pluginOwner: { id: "tasks", revision: "one" },
-    });
-    const fiber = plugin.plugin((ctx) => {
-      ctx.panels.register({
-        id: "task",
-        title: "Task details",
-        matches: (target) => target === panelTarget,
-        component: () => <p>Task details panel</p>,
-      });
-    });
-    await act(() => fiber.await());
-    fireEvent.click(screen.getByRole("link", { name: "Open task" }));
-    expect(await screen.findByText("Task details panel")).toBeVisible();
-    await act(() => fiber.dispose());
-    expect(screen.queryByText("Task details panel")).toBeNull();
-    expect(screen.getByText("Open task")).toBeVisible();
-    expect(screen.queryByRole("link", { name: "Open task" })).toBeNull();
-  } finally {
+it.each([false, true])(
+  "updates message links when a panel is added or removed (embedded=%s)",
+  async (embedded) => {
+    const f = fixture();
     cleanup();
-    await root.fiber.dispose();
-  }
-});
+    const root = new Context();
+    root.provide("pluginStatus", {
+      isActive: () => true,
+      subscribe: () => () => {},
+    });
+    const panels = new PanelsService(root);
+    try {
+      render(
+        <ConversationWorkspace
+          embedded={embedded}
+          id="panel-links"
+          session={f.session}
+          scope="origin:viewer"
+          target={{ channelId: "alpha", messageId: panelLinkMessage.id }}
+          label="Task"
+          host={{ ...f.host, panels }}
+        />,
+      );
+      expect(screen.getByText("Open task")).toBeVisible();
+      expect(screen.queryByRole("link", { name: "Open task" })).toBeNull();
+      const plugin = root.extend({
+        pluginOwner: { id: "tasks", revision: "one" },
+      });
+      const fiber = plugin.plugin((ctx) => {
+        ctx.panels.register({
+          id: "task",
+          title: "Task details",
+          matches: (target) => target === panelTarget,
+          component: () => <p>Task details panel</p>,
+        });
+      });
+      await act(() => fiber.await());
+      fireEvent.click(screen.getByRole("link", { name: "Open task" }));
+      expect(await screen.findByText("Task details panel")).toBeVisible();
+      await act(() => fiber.dispose());
+      expect(screen.queryByText("Task details panel")).toBeNull();
+      expect(screen.getByText("Open task")).toBeVisible();
+      expect(screen.queryByRole("link", { name: "Open task" })).toBeNull();
+    } finally {
+      cleanup();
+      await root.fiber.dispose();
+    }
+  },
+);
 
 it.each([
   ["channel", { channelId: "alpha" }, "conversation in alpha"],
@@ -853,6 +864,86 @@ it.each(["inline", "side"] as const)(
     }
   },
 );
+
+it("opens a registered panel inline, dismisses it on return to chat and respects Main and Side", async () => {
+  const f = fixture();
+  cleanup();
+  const root = new Context();
+  root.provide("pluginStatus", {
+    isActive: () => true,
+    subscribe: () => () => {},
+  });
+  const panels = new PanelsService(root);
+  const workspace = createRef<ConversationWorkspaceHandle>();
+  const view = (alternate: boolean, id = "outline") => (
+    <ConversationWorkspace
+      ref={workspace}
+      id={id}
+      body={alternate ? () => <p>Outline</p> : undefined}
+      session={f.session}
+      scope="origin:viewer"
+      target={{ channelId: "alpha" }}
+      label="Discussion"
+      host={{ ...f.host, panels }}
+    />
+  );
+  try {
+    const plugin = root.extend({
+      pluginOwner: { id: "items", revision: "one" },
+    });
+    const fiber = plugin.plugin((ctx) => {
+      ctx.panels.register({
+        id: "item",
+        title: "Item",
+        matches: (target) => target === panelTarget,
+        component: () => <p>Item details</p>,
+      });
+    });
+    await act(() => fiber.await());
+    const page = render(view(true));
+    const open = () => workspace.current?.openPanel?.(panelTarget);
+    setThreadPlacementPreference("main");
+    expect(open()).toBe(false);
+    setThreadPlacementPreference("inline");
+    act(() => {
+      expect(open()).toBe(true);
+    });
+    expect(
+      within(await screen.findByRole("dialog")).getByText("Item details"),
+    ).toBeVisible();
+    page.rerender(view(true, "another"));
+    expect(screen.queryByText("Item details")).toBeNull();
+    page.rerender(view(true));
+    expect(screen.queryByText("Item details")).toBeNull();
+    act(() => {
+      open();
+    });
+    expect(await screen.findByText("Item details")).toBeVisible();
+    act(() => {
+      workspace.current?.openMessage({ channelId: "beta", messageId: "root" });
+    });
+    expect(screen.getByRole("region", { name: "Inline thread" })).toBeVisible();
+    expect(screen.queryByText("Item details")).toBeNull();
+    act(() => {
+      workspace.current?.closeMessage();
+    });
+    act(() => {
+      open();
+    });
+    expect(await screen.findByText("Item details")).toBeVisible();
+    page.rerender(view(false));
+    expect(screen.queryByText("Item details")).toBeNull();
+    setThreadPlacementPreference("side");
+    act(() => {
+      expect(open()).toBe(true);
+    });
+    expect(await screen.findByText("Item details")).toBeVisible();
+    expect(screen.queryByRole("dialog")).toBeNull();
+  } finally {
+    cleanup();
+    await root.fiber.dispose();
+  }
+});
 
 it("an embedded reader keeps its own recipient without a workspace tab strip", () => {
   const f = fixture();

@@ -848,9 +848,11 @@ export type ConversationWorkspaceHandle = {
 };
 /** A page-owned conversation with the host's reader, composer, and side pane. */
 export type ConversationWorkspaceProps = {
-  /** Render only the reader and composer inside an existing panel. */
+  /** Render only the reader and composer inside an existing panel. Omits
+   * workspace controls, ref and body. An explicit message still opens in place. */
   embedded?: boolean;
-  /** Replace the main history while retaining its composer. Latest loaded rows, oldest first. */
+  /** Replace the main history while retaining its composer. Up to eight
+   * loaded rows (thread replies), oldest first. An explicit message takes priority. */
   body?: ((recent: readonly ChannelMessage[]) => ReactNode) | undefined;
   /** Set when `workspaceSlots.openMessage` is true; older hosts leave it
    * unset. */

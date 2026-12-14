@@ -335,6 +335,34 @@ function messagesHarness(
     },
   };
 }
+it("switches between recent replies and history without replacing the reply composer", () => {
+  const h = messagesHarness();
+  const props: ThreadPanelProps = h.props;
+  h.snapshot.replies = Array.from({ length: 9 }, (_, i) => ({
+    ...row,
+    id: String(i),
+    content: `reply ${i}`,
+    createdAt: 2 + i,
+    threadRootId: row.id,
+  }));
+  h.render();
+  const composer = screen.getByRole("region", { name: "Composer" });
+  props.body = (recent) => (
+    <p>{recent.map((message) => message.content).join(", ")}</p>
+  );
+  h.rerenderProps();
+  expect(screen.queryByRole("region", { name: "Thread messages" })).toBeNull();
+  expect(
+    screen.getByText(
+      "reply 1, reply 2, reply 3, reply 4, reply 5, reply 6, reply 7, reply 8",
+    ),
+  ).toBeVisible();
+  expect(screen.getByRole("region", { name: "Composer" })).toBe(composer);
+  props.body = undefined;
+  h.rerenderProps();
+  expect(screen.getByRole("region", { name: "Thread messages" })).toBeVisible();
+  expect(screen.getByRole("region", { name: "Composer" })).toBe(composer);
+});
 it("allocates only after commit and disposes distinct owned views under StrictMode", () => {
   const h = messagesHarness();
   renderToString(<ThreadPanel {...h.props} />);

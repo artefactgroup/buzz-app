@@ -64,36 +64,36 @@ vi.mock("../../features/messages/ThreadPanel", () => ({
 const threadOpeners = vi.hoisted(
   () => [] as ((id: string, root: string, intent?: "reply") => void)[],
 );
-vi.mock("./ChannelBody", () => ({
-  ChannelBody: ({
-    holding,
-    inlineTarget,
-    intro,
-    marksRead,
-    onOpenThread,
-    trailing,
-  }: {
-    holding?: boolean;
-    intro?: import("react").ReactNode;
-    inlineTarget?: { messageId: string };
-    marksRead?: boolean;
-    onOpenThread(id: string, root: string, intent?: "reply"): void;
-    trailing?: { content(state: object): import("react").ReactNode };
-  }) => {
-    threadOpeners.push(onOpenThread);
-    return (
-      <div
-        data-holding={holding}
-        data-target={inlineTarget?.messageId}
-        data-marks-read={marksRead}
-      >
-        {intro}
-        Conversation content
-        {trailing?.content({ expanded: false, toggle() {} })}
-      </div>
-    );
-  },
-}));
+vi.mock("./ChannelBody", async (load) => {
+  const { ChannelBody } = await load<typeof import("./ChannelBody")>();
+  return {
+    ChannelBody: (
+      props: import("react").ComponentProps<typeof ChannelBody>,
+    ) => {
+      if (props.body) return <ChannelBody {...props} />;
+      const {
+        holding,
+        inlineTarget,
+        intro,
+        marksRead,
+        onOpenThread,
+        trailing,
+      } = props;
+      if (onOpenThread) threadOpeners.push(onOpenThread);
+      return (
+        <div
+          data-holding={holding}
+          data-target={inlineTarget?.messageId}
+          data-marks-read={marksRead}
+        >
+          {intro}
+          Conversation content
+          {trailing?.content({ expanded: false, toggle() {} })}
+        </div>
+      );
+    },
+  };
+});
 vi.mock("../../features/messages/MessageComposer", async () => {
   const { useReplyHold } = await vi.importActual<
     typeof import("../../features/messages/reply-hold")
@@ -572,6 +572,10 @@ function openingAt(rows: { id: string; threadRootId?: string }[]) {
   const listeners = new Set<() => void>();
   const session = {
     unread: unreadEvidence,
+    live: {
+      subscribe: () => () => {},
+      snapshot: () => ({ status: "ready", routes: [], heads: [] }),
+    },
     channels: {
       list: () => snapshot,
       subscribeList: () => () => {},
@@ -885,4 +889,40 @@ it("tells the composer when its tab is shown, apart from whether showing visits"
   expect(composer).toHaveAttribute("data-shown", "false");
   view.rerender(tab(true));
   expect(composer).toHaveAttribute("data-shown", "true");
+});
+
+it("keeps the held draft while recent messages load and releases it in the same composer in chat", () => {
+  const c = openingAt(Array.from({ length: 9 }, (_, i) => ({ id: String(i) })));
+  const view = (held: boolean) => (
+    <ReplyHold
+      id="outline"
+      target="beta"
+      held={held}
+      session={c.props.session}
+      channelId="beta"
+    >
+      <HeldReplies>
+        <ConversationTab
+          {...c.props}
+          tab={{ id: "conversation", kind: "conversation", channelId: "beta" }}
+          body={
+            held
+              ? (recent) => (
+                  <p>Recent {recent.map((row) => row.id).join(",")}</p>
+                )
+              : undefined
+          }
+        />
+      </HeldReplies>
+    </ReplyHold>
+  );
+  const page = render(view(true));
+  const composer = screen.getByText("Composer content");
+  c.settle();
+  expect(screen.getByText("Recent 1,2,3,4,5,6,7,8")).toBeVisible();
+  expect(composer).toHaveAttribute("data-held", "true");
+  page.rerender(view(false));
+  expect(screen.getByText("Conversation content")).toBeVisible();
+  expect(screen.getByText("Composer content")).toBe(composer);
+  expect(composer).toHaveAttribute("data-release");
 });
