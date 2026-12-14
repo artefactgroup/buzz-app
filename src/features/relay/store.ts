@@ -238,6 +238,9 @@ const sameKeys = (a?: readonly string[], b?: readonly string[]) =>
   (a?.length === b?.length &&
     (a ?? []).every((key, index) => key === b?.[index]));
 /** Relay page size, separate from discovery's retained-entry budget. */
+/** Kinds that act on the rows they name with `e` tags: edits, deletions,
+ * reactions and moderation. */
+const TARGETING_KINDS = new Set([40003, 5, 9005, 7, 39005]);
 const DISCOVERY_LIMIT = 500;
 /** Channels one creator-proof filter names. Each has one creation, so a limit
  * of twice this, the relay's maximum, leaves room for strays; a filter that
@@ -5012,24 +5015,54 @@ export function createChannelStore(
     }
   });
   /** Verified traffic shares the same fold as reads and local intent. Window bounds remain read-owned. */
+  function heldChannelOf(id: string) {
+    const holds = (events: readonly RelayEvent[]) =>
+      events.some((event) => event.id === id);
+    for (const [channelId, state] of windows)
+      if (holds(state.events)) return channelId;
+    for (const [channelId, head] of heads.entries())
+      if (holds(head.events)) return channelId;
+    for (const [channelId, tail] of tails.entries())
+      if (holds(tail.events)) return channelId;
+  }
+  /** The channel of each event that names only its target, such as a
+   * deletion with no `h` tag, found from the rows held for that target. */
+  function targetedChannels(events: readonly RelayEvent[]) {
+    const found = new Map<RelayEvent, string>();
+    for (const event of events) {
+      if (!TARGETING_KINDS.has(event.kind)) continue;
+      if (event.tags.some(([name]) => name === "h")) continue;
+      for (const [name, value] of event.tags) {
+        const channelId = name === "e" && value ? heldChannelOf(value) : "";
+        if (!channelId) continue;
+        found.set(event, channelId);
+        break;
+      }
+    }
+    return found;
+  }
   function accept(events: readonly RelayEvent[], liveDelivered = false) {
     if (disposed || !transport) return;
     const generation = epoch;
-    const changedChannels = new Set(
-      events.flatMap((event) =>
+    const targeted = targetedChannels(events);
+    const changedChannels = new Set([
+      ...events.flatMap((event) =>
         event.tags.flatMap(([name, value]) =>
           name === "h" && value !== undefined ? [value] : [],
         ),
       ),
-    );
+      ...targeted.values(),
+    ]);
+    const inChannel = (event: RelayEvent, channelId: string) =>
+      targeted.get(event) === channelId ||
+      event.tags.some((tag) => tag[0] === "h" && tag[1] === channelId);
     for (const channelId of changedChannels) {
       if (!authorized(channelId)) continue;
       const merged = new Map(
         (tails.peek(channelId)?.events ?? []).map((event) => [event.id, event]),
       );
       for (const event of events)
-        if (event.tags.some((tag) => tag[0] === "h" && tag[1] === channelId))
-          merged.set(event.id, event);
+        if (inChannel(event, channelId)) merged.set(event.id, event);
       const retained = [...merged.values()]
         .sort((a, b) => b.created_at - a.created_at || compareIds(a.id, b.id))
         .slice(0, 256);
@@ -5071,10 +5104,7 @@ export function createChannelStore(
           if (
             ids.has(event.id) ||
             incomingIds.has(event.id) ||
-            !(
-              channelRowKind(event.kind) ||
-              [40003, 5, 9005, 7, 39005].includes(event.kind)
-            )
+            !(channelRowKind(event.kind) || TARGETING_KINDS.has(event.kind))
           )
             continue;
           if (

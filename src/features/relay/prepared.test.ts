@@ -488,6 +488,62 @@ it("a trimmed window gives its row back to the newer head", async () => {
     store.dispose();
   }
 });
+it("a deletion naming only its target stays applied after the window trims", async () => {
+  const scripted = scriptedTransport(viewer.pubkey, relay.pubkey);
+  let live!: LiveCallbacks;
+  const store = createRelaySession(
+    {
+      ...scripted.transport,
+      subscribe(callbacks) {
+        live = callbacks;
+        return { update() {}, retry() {}, dispose() {} };
+      },
+    },
+    { prepared: true, maxWindows: 1 },
+  );
+  const queries = store.session.channels;
+  const answer = (id: string, events: RelayEvent[]) => {
+    const read = scripted.pending.find(
+      (entry) => entry.filters[0]?.["#h"]?.[0] === id,
+    );
+    assert(read);
+    scripted.pending.splice(scripted.pending.indexOf(read), 1);
+    read.respond(events);
+  };
+  const preview = () =>
+    queries.list().channels.find((row) => row.id === "a")?.preview;
+  const first = message(alice, "a", "first", 10);
+  const second = message(alice, "a", "second", 20);
+  try {
+    queries.ensureList();
+    scripted.next().respond(discovery(["a", "b"]));
+    await flush();
+    queries.ensure("a");
+    answer("a", [first, second, ...empty("a")]);
+    await flush();
+    expect(preview()).toBe("second");
+    live.receive([
+      signed(alice, {
+        kind: 5,
+        content: "",
+        created_at: 21,
+        tags: [["e", second.id]],
+      }),
+    ]);
+    live.receive([
+      message(alice, "a", "in a thread", 22, [["e", first.id, "", "reply"]]),
+    ]);
+    expect(preview()).toBe("first");
+    queries.prepare?.("b");
+    answer("b", head("b", "b text"));
+    await flush();
+    queries.ensure("b");
+    await flush();
+    expect(preview()).toBe("first");
+  } finally {
+    store.dispose();
+  }
+});
 it("a thread reply alone cannot keep an evicted head's preview", async () => {
   const disk = memoryDisk();
   let release!: () => void;
