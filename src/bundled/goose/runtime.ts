@@ -2100,6 +2100,7 @@ export class GooseRuntime {
       const client = () =>
         handle &&
         appClient(handle, {
+          workspaceContext: conversation === COMMUNITY_SESSION ? {} : context,
           signal,
           callSignal: signal,
           // Operation-backed tools need a native call. A forwarded turn's

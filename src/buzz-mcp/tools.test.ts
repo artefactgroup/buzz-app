@@ -1,3 +1,5 @@
+import type { AgentHandle } from "../features/agents/service";
+import { appClient } from "./app-client";
 import { LIVE_CANVAS_BYTES } from "../features/channel-templates/model";
 import {
   CANVAS_HISTORY_PAGE,
@@ -3823,6 +3825,43 @@ it("reports uncertainty after a gated durable placement loses its app lifetime",
   expect(answer).toContain("Check your owner's sidebar");
   expect(answer).not.toContain("not filed");
 });
+
+it.each([
+  ["workspace_list", {}],
+  ["workspace_conversations", { workspace: "work" }],
+  ["conversation_workspace", {}],
+  ["channel_move", { workspace: "work" }],
+  ["channel_create", { name: "Triage", visibility: "open", workspace: "work" }],
+  ["workspace_create", { name: "Triage" }],
+  ["workspace_rename", { workspace: "work", name: "Triage" }],
+  ["workspace_remove", { workspace: "work" }],
+  ["workspace_order", {}],
+] as const)(
+  "explains denied workspace access through %s",
+  async (tool, args) => {
+    const { client } = relay();
+    await expect(
+      callTool(client, { channel: "chat" }, tool, args),
+    ).rejects.toThrow("Workspaces are unavailable on this host");
+    const denial =
+      "Workspace tools are available in your owner’s private chat with you";
+    const guarded = appClient(
+      {
+        workspaces: () => {
+          throw new Error(denial);
+        },
+      } as unknown as AgentHandle,
+      {
+        workspaceContext: {},
+        read: async () => new Uint8Array(),
+        memories: async () => ({ entries: [], partial: false }),
+      },
+    );
+    await expect(
+      callTool(guarded, { channel: "chat" }, tool, args),
+    ).rejects.toThrow(denial);
+  },
+);
 
 it("starts a team channel with its members and the workspace's defaults", async () => {
   const { client, published } = relay();

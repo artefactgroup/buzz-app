@@ -520,6 +520,44 @@ export type Workspaces = Readonly<{
 /** A section in the owner's sidebar order: a workspace as `group:<id>`, or a
  * built-in section by its key, such as `dms`. */
 export type WorkspaceOrderEntry = Readonly<{ key: string; name: string }>;
+export type AgentWorkspaceTools = Readonly<{
+  list(
+    signal?: AbortSignal,
+  ): Promise<readonly Readonly<{ id: string; name: string }>[]>;
+  conversations(
+    workspace: string,
+    includeArchived: boolean,
+    signal?: AbortSignal,
+  ): Promise<WorkspaceInventory>;
+  locate(
+    channel: string,
+    signal?: AbortSignal,
+  ): Promise<WorkspaceSummary | null>;
+  defaults(
+    workspace: string,
+    chat: WorkspaceChat,
+    signal?: AbortSignal,
+  ): Promise<WorkspaceDefaults>;
+  prepare(
+    workspace: string,
+    audience: WorkspaceAudience,
+    channelId: string,
+    signal?: AbortSignal,
+  ): Promise<(id: string) => Promise<WorkspacePlacement>>;
+  move(
+    id: string,
+    workspace: string | undefined,
+    signal?: AbortSignal,
+  ): Promise<WorkspacePlacement>;
+  create(name: string, signal?: AbortSignal): Promise<string>;
+  rename(workspace: string, name: string, signal?: AbortSignal): Promise<void>;
+  remove(workspace: string, signal?: AbortSignal): Promise<void>;
+  order(
+    keys: readonly string[] | undefined,
+    signal?: AbortSignal,
+  ): Promise<readonly WorkspaceOrderEntry[]>;
+}>;
+
 /** The agent as `run` holds it. A run's handle works for as long as the
  * agent exists; one from `Agents.handle` fails each call while `handle`
  * would not return it, and for good once the agent's type or its plugin is
@@ -620,48 +658,8 @@ export type AgentHandle = Readonly<{
   /** The owner's thread tabs on this device in the agent's community;
    * undefined while it is not connected. */
   tabs(): ReturnType<typeof channelTabs> | undefined;
-  /** On a run's handle only: the owner's sidebar workspaces. */
-  workspaces?: Readonly<{
-    list(
-      signal?: AbortSignal,
-    ): Promise<readonly Readonly<{ id: string; name: string }>[]>;
-    conversations(
-      workspace: string,
-      includeArchived: boolean,
-      signal?: AbortSignal,
-    ): Promise<WorkspaceInventory>;
-    locate(
-      channel: string,
-      signal?: AbortSignal,
-    ): Promise<WorkspaceSummary | null>;
-    defaults(
-      workspace: string,
-      chat: WorkspaceChat,
-      signal?: AbortSignal,
-    ): Promise<WorkspaceDefaults>;
-    prepare(
-      workspace: string,
-      audience: WorkspaceAudience,
-      channelId: string,
-      signal?: AbortSignal,
-    ): Promise<(id: string) => Promise<WorkspacePlacement>>;
-    move(
-      id: string,
-      workspace: string | undefined,
-      signal?: AbortSignal,
-    ): Promise<WorkspacePlacement>;
-    create(name: string, signal?: AbortSignal): Promise<string>;
-    rename(
-      workspace: string,
-      name: string,
-      signal?: AbortSignal,
-    ): Promise<void>;
-    remove(workspace: string, signal?: AbortSignal): Promise<void>;
-    order(
-      keys: readonly string[] | undefined,
-      signal?: AbortSignal,
-    ): Promise<readonly WorkspaceOrderEntry[]>;
-  }>;
+  /** Opens the owner's sidebar workspaces from a private conversation. */
+  workspaces?(channel: string | undefined): AgentWorkspaceTools;
   /** On a run's handle only: Buzz settings on this device. */
   settings?: DeviceSettings;
   /** On a run's handle only: the owner's Bestie in its community; undefined

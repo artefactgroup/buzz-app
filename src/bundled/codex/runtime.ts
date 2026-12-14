@@ -4032,6 +4032,8 @@ export class CodexRuntime {
     const { agent } = owner;
     const client = () =>
       appClient(agent, {
+        workspaceContext:
+          request?.conversation.community || spanning ? {} : context,
         // Each message it posts carries its thread's context size.
         contextTokens: () => contextTokens,
         // Its tool registry reviews every call, Buzz's dynamic tools included.

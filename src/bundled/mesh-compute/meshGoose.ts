@@ -125,6 +125,7 @@ export class MeshGoose {
     // The turn's one session, as its latest tool call reported it.
     let contextTokens: number | undefined;
     const client = appClient(guarded, {
+      workspaceContext: context,
       // Each message it posts carries its session's context size.
       contextTokens: () => contextTokens,
       read: (path) => readFile(this.deps.spawn, cwd, path, signal),

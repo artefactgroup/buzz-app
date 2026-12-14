@@ -1,6 +1,7 @@
 import { prepareSoloMove } from "../channel-navigation/solo-navigation";
 import { channelIdentity } from "../relay/channel-labels";
-import { openMetadata } from "../relay/discovery";
+import { channelVisibility } from "../relay/channel-details-protocol";
+import { openMetadata, soloChannelMetadata } from "../relay/discovery";
 import type { RelaySession } from "../relay/session";
 import { validSidebarChannelId } from "../relay/sidebar-edits";
 import { workspaceSectionOrder } from "../relay/sidebar-preferences";
@@ -49,18 +50,26 @@ function workspaceName(name: string) {
 /** Creates the fenced sidebar-workspace control surface for an agent run. */
 export function createAgentWorkspaces(
   agent: Agent,
+  sourceChannel: string | undefined,
   deps: AgentWorkspacesDeps,
-): Workspaces | undefined {
-  if (!deps.bindingOf(agent)) return undefined;
+): Workspaces {
+  const cannotUseWorkspaces = () =>
+    new Error(
+      "Workspace tools are available in your owner’s private chat with you",
+    );
+  if (!sourceChannel) throw cannotUseWorkspaces();
+  const source = sourceChannel;
   // Each operation acts in the session live when it starts, which a
   // reload replaces; its later reads and writes stay fenced to it.
-  const operation = () => {
+  const operation = async (signal: AbortSignal) => {
     const binding = deps.bindingOf(agent);
-    if (!binding)
+    if (!binding || binding.viewer !== agent.owner)
       throw new Error(
         "The requesting agent's community is no longer connected",
       );
-    return { binding, ...fenced(binding) };
+    const tools = fenced(binding);
+    await tools.authorize(signal);
+    return { binding, ...tools };
   };
   const errorText = (error: unknown) =>
     error instanceof Error ? error.message : String(error);
@@ -142,6 +151,7 @@ export function createAgentWorkspaces(
         !!roster?.tags.some(([name, value]) => name === "p" && value === key);
       return {
         metadata,
+        roster,
         member,
         // Filed only where the owner's sidebar can list it.
         visible:
@@ -152,19 +162,52 @@ export function createAgentWorkspaces(
           regionLabels(channelIdentity(metadata).labels).length > 0,
       };
     };
-    return { check, list, known, conversation, lookup };
+    const authorize = async (signal: AbortSignal) => {
+      const active = AbortSignal.any([signal, binding.controller.signal]);
+      check(active);
+      // Discovery can retain a signed roster until the next relay update.
+      // This exact read checks access when the tool runs, including guests.
+      const { metadata, roster, member } = await conversation(source, active);
+      if (
+        !metadata ||
+        !roster ||
+        channelVisibility(metadata) !== "private" ||
+        !member(agent.owner) ||
+        !member(agent.pubkey)
+      )
+        throw cannotUseWorkspaces();
+      const identity = channelIdentity(metadata);
+      const members = new Set(
+        roster.tags.filter(([name]) => name === "p").map(([, key]) => key),
+      );
+      if (identity.type === "dm" && members.size === 2) return;
+      if (
+        soloChannelMetadata(metadata) &&
+        identity.creator === agent.owner &&
+        [...members].every(
+          (key) =>
+            key === agent.owner ||
+            key === agent.pubkey ||
+            (key && binding.session.profiles?.owner?.(key)),
+        )
+      )
+        return;
+      throw cannotUseWorkspaces();
+    };
+    return { check, list, known, conversation, lookup, authorize };
   };
   return {
-    list: async (signal: AbortSignal) => operation().list(signal),
-    conversations: async (workspace, includeArchived, signal) =>
-      (await operation().lookup(signal)).conversations(
-        workspace,
-        includeArchived,
-      ),
-    locate: async (channel, signal) =>
-      (await operation().lookup(signal)).locate(channel),
+    list: async (signal: AbortSignal) => (await operation(signal)).list(signal),
+    conversations: async (workspace, includeArchived, signal) => {
+      const { lookup } = await operation(signal);
+      return (await lookup(signal)).conversations(workspace, includeArchived);
+    },
+    locate: async (channel, signal) => {
+      const { lookup } = await operation(signal);
+      return (await lookup(signal)).locate(channel);
+    },
     defaults: async (workspace, chat, signal) => {
-      const { binding, check, known } = operation();
+      const { binding, check, known } = await operation(signal);
       await known(workspace, signal);
       // As New channel: without saved defaults here, there are none.
       if (!binding.session.channelKit.available)
@@ -203,7 +246,8 @@ export function createAgentWorkspaces(
       };
     },
     prepare: async (workspace, audience, signal) => {
-      const { binding, check, known, conversation } = operation();
+      const { binding, check, known, conversation, authorize } =
+        await operation(signal);
       if (!audience.open && !audience.members.includes(binding.viewer))
         throw new Error(
           "Your owner can't see this conversation; make it open, or include your owner in members",
@@ -213,7 +257,7 @@ export function createAgentWorkspaces(
       return async (created) => {
         let id: string | undefined;
         try {
-          check(active);
+          await authorize(active);
           id = created.tags.find(([key]) => key === "h")?.[1];
           if (created.kind !== 9007 || created.pubkey !== agent.pubkey || !id)
             throw new Error("Not this agent's new conversation");
@@ -255,7 +299,8 @@ export function createAgentWorkspaces(
       };
     },
     move: async (id, workspace, signal) => {
-      const { binding, check, list, known, conversation } = operation();
+      const { binding, check, list, known, conversation } =
+        await operation(signal);
       if (workspace !== undefined) await known(workspace, signal);
       else await list(signal);
       const found = await conversation(id, signal);
@@ -277,7 +322,7 @@ export function createAgentWorkspaces(
       }
     },
     create: async (name, signal) => {
-      const { binding, check, list } = operation();
+      const { binding, check, list } = await operation(signal);
       const trimmed = workspaceName(name);
       await list(signal);
       const preferences = binding.session.sidebarPreferences;
@@ -301,7 +346,7 @@ export function createAgentWorkspaces(
       return id;
     },
     rename: async (workspace, name, signal) => {
-      const { binding, check, known } = operation();
+      const { binding, check, known } = await operation(signal);
       const trimmed = workspaceName(name);
       await known(workspace, signal);
       await binding.session.sidebarPreferences.renameSection(
@@ -313,7 +358,7 @@ export function createAgentWorkspaces(
       check(signal);
     },
     remove: async (workspace, signal) => {
-      const { binding, check, known } = operation();
+      const { binding, check, known } = await operation(signal);
       await known(workspace, signal);
       await binding.session.sidebarPreferences.removeSection(
         workspace,
@@ -322,7 +367,7 @@ export function createAgentWorkspaces(
       check(signal);
     },
     order: async (keys, signal) => {
-      const { binding, check, list } = operation();
+      const { binding, check, list } = await operation(signal);
       await list(signal);
       const preferences = binding.session.sidebarPreferences;
       const entries = () => {

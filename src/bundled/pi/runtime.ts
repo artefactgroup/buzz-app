@@ -1383,6 +1383,9 @@ export class PiRuntime {
     const client = () =>
       entry?.handle &&
       appClient(entry.handle, {
+        workspaceContext: call.context.workspaceConversation
+          ? call.context
+          : {},
         // Each message it posts carries its conversation's context size.
         contextTokens: () => contextSize(call.contextTokens),
         protectionContext: () =>

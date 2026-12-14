@@ -3569,6 +3569,33 @@ it("starts a turn on the model its owner picked, at an effort that model support
     { model: "test-model", effort: "low" },
   ]);
 });
+it.each(["channel", "community"] as const)(
+  "uses the calling Codex session's scope for workspace tools: %s",
+  async (scope) => {
+    const f = fixture();
+    const delivery = f.delivery("Look up my workspaces");
+    const { config } = scoped(delivery, scope);
+    const agent = {
+      ...delivery.agent,
+      workspaces: (channel: string | undefined) => {
+        if (channel !== "channel") throw new Error("Private chat required");
+        return { list: async () => [{ id: "work", name: "Filing Example" }] };
+      },
+    } as unknown as Delivery["agent"];
+    try {
+      await f.runtime.run({ ...delivery, config, agent });
+      await vi.waitFor(() => expect(f.starts()).toHaveLength(1));
+      const result = JSON.stringify(await f.tool("workspace_list", {}, 0));
+      expect(result).toContain(
+        scope === "channel" ? "Filing Example" : "Private chat required",
+      );
+      await f.complete(0);
+    } finally {
+      f.runtime.dispose();
+    }
+  },
+);
+
 it("starts a routed turn on its route's choice, and nothing when it was stopped", async () => {
   const f = fixture();
   const route = vi.fn(async () => ({ model: "deep-model", effort: "xhigh" }));

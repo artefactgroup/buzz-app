@@ -150,7 +150,7 @@ export type RunnerHandleHost = {
   ): ReturnType<NonNullable<AgentHandle["promptSections"]>>;
   /** The owner's channel templates as the agent's handle offers them. */
   templates(agent: Agent): ReturnType<AgentHandle["templates"]>;
-  workspaces?(agent: Agent): Workspaces | undefined;
+  workspaces?(agent: Agent, channel: string | undefined): Workspaces;
   /** The owner's thread tabs as the agent's handle offers them. */
   tabs(agent: Agent): ReturnType<AgentHandle["tabs"]>;
   /** Buzz settings on this device, where there are any. */
@@ -423,7 +423,7 @@ export function createRunnerHandle(
 ): AgentHandle {
   const protection = host.protection?.(agent);
   const settings = run ? host.settings?.() : undefined;
-  const workspaces = run ? host.workspaces?.(agent) : undefined;
+  const workspaceAccess = run && host.workspaces;
   const creations = new Map<string, (event: RelayEvent) => void>();
   const isRoutedSubthread = (channelId: string, root: string) => {
     lifetime.throwIfAborted();
@@ -476,7 +476,7 @@ export function createRunnerHandle(
             options,
           );
           confirmed = true;
-          if (workspaces && event.kind === 9007) {
+          if (event.kind === 9007 && creations.size) {
             const id = published.tags.find(([key]) => key === "h")?.[1];
             if (id) {
               creations.get(id)?.(published);
@@ -624,98 +624,109 @@ export function createRunnerHandle(
           );
         },
       }),
-      ...(workspaces && {
-        workspaces: {
-          list: (signal?: AbortSignal) =>
-            workspaces.list(
-              AbortSignal.any([lifetime, ...(signal ? [signal] : [])]),
-            ),
-          conversations: (
-            workspace: string,
-            includeArchived: boolean,
-            signal?: AbortSignal,
-          ) =>
-            workspaces.conversations(
-              workspace,
-              includeArchived,
-              AbortSignal.any([lifetime, ...(signal ? [signal] : [])]),
-            ),
-          locate: (channel: string, signal?: AbortSignal) =>
-            workspaces.locate(
-              channel,
-              AbortSignal.any([lifetime, ...(signal ? [signal] : [])]),
-            ),
-          defaults: (
-            workspace: string,
-            chat: WorkspaceChat,
-            signal?: AbortSignal,
-          ) =>
-            workspaces.defaults(
-              workspace,
-              chat,
-              AbortSignal.any([lifetime, ...(signal ? [signal] : [])]),
-            ),
-          move: (
-            id: string,
-            workspace: string | undefined,
-            signal?: AbortSignal,
-          ) =>
-            workspaces.move(
-              id,
-              workspace,
-              AbortSignal.any([lifetime, ...(signal ? [signal] : [])]),
-            ),
-          create: (name: string, signal?: AbortSignal) =>
-            workspaces.create(
-              name,
-              AbortSignal.any([lifetime, ...(signal ? [signal] : [])]),
-            ),
-          rename: (workspace: string, name: string, signal?: AbortSignal) =>
-            workspaces.rename(
-              workspace,
-              name,
-              AbortSignal.any([lifetime, ...(signal ? [signal] : [])]),
-            ),
-          remove: (workspace: string, signal?: AbortSignal) =>
-            workspaces.remove(
-              workspace,
-              AbortSignal.any([lifetime, ...(signal ? [signal] : [])]),
-            ),
-          order: (keys: readonly string[] | undefined, signal?: AbortSignal) =>
-            workspaces.order(
-              keys,
-              AbortSignal.any([lifetime, ...(signal ? [signal] : [])]),
-            ),
-          prepare: async (
-            workspace: string,
-            audience: WorkspaceAudience,
-            channelId: string,
-            signal?: AbortSignal,
-          ) => {
-            const active = AbortSignal.any([
-              lifetime,
-              ...(signal ? [signal] : []),
-            ]);
-            const file = await workspaces.prepare(workspace, audience, active);
-            // Each overlapping call owns one exact future create, consumed once.
-            let created: RelayEvent | undefined;
-            if (creations.has(channelId))
-              throw new Error("Chat creation already prepared");
-            creations.set(channelId, (event) => {
-              created = event;
-            });
-            let attempted = false;
-            return async (id: string) => {
-              active.throwIfAborted();
-              if (attempted)
-                throw new Error("Workspace placement was already attempted");
-              const event = created;
-              if (id !== channelId || !event)
-                throw new Error("No new chat from this run to file");
-              attempted = true;
-              return file(event);
-            };
-          },
+      ...(workspaceAccess && {
+        workspaces: (channel: string | undefined) => {
+          lifetime.throwIfAborted();
+          const workspaces = workspaceAccess(agent, channel);
+          return {
+            list: (signal?: AbortSignal) =>
+              workspaces.list(
+                AbortSignal.any([lifetime, ...(signal ? [signal] : [])]),
+              ),
+            conversations: (
+              workspace: string,
+              includeArchived: boolean,
+              signal?: AbortSignal,
+            ) =>
+              workspaces.conversations(
+                workspace,
+                includeArchived,
+                AbortSignal.any([lifetime, ...(signal ? [signal] : [])]),
+              ),
+            locate: (channel: string, signal?: AbortSignal) =>
+              workspaces.locate(
+                channel,
+                AbortSignal.any([lifetime, ...(signal ? [signal] : [])]),
+              ),
+            defaults: (
+              workspace: string,
+              chat: WorkspaceChat,
+              signal?: AbortSignal,
+            ) =>
+              workspaces.defaults(
+                workspace,
+                chat,
+                AbortSignal.any([lifetime, ...(signal ? [signal] : [])]),
+              ),
+            move: (
+              id: string,
+              workspace: string | undefined,
+              signal?: AbortSignal,
+            ) =>
+              workspaces.move(
+                id,
+                workspace,
+                AbortSignal.any([lifetime, ...(signal ? [signal] : [])]),
+              ),
+            create: (name: string, signal?: AbortSignal) =>
+              workspaces.create(
+                name,
+                AbortSignal.any([lifetime, ...(signal ? [signal] : [])]),
+              ),
+            rename: (workspace: string, name: string, signal?: AbortSignal) =>
+              workspaces.rename(
+                workspace,
+                name,
+                AbortSignal.any([lifetime, ...(signal ? [signal] : [])]),
+              ),
+            remove: (workspace: string, signal?: AbortSignal) =>
+              workspaces.remove(
+                workspace,
+                AbortSignal.any([lifetime, ...(signal ? [signal] : [])]),
+              ),
+            order: (
+              keys: readonly string[] | undefined,
+              signal?: AbortSignal,
+            ) =>
+              workspaces.order(
+                keys,
+                AbortSignal.any([lifetime, ...(signal ? [signal] : [])]),
+              ),
+            prepare: async (
+              workspace: string,
+              audience: WorkspaceAudience,
+              channelId: string,
+              signal?: AbortSignal,
+            ) => {
+              const active = AbortSignal.any([
+                lifetime,
+                ...(signal ? [signal] : []),
+              ]);
+              const file = await workspaces.prepare(
+                workspace,
+                audience,
+                active,
+              );
+              // Each overlapping call owns one exact future create, consumed once.
+              let created: RelayEvent | undefined;
+              if (creations.has(channelId))
+                throw new Error("Chat creation already prepared");
+              creations.set(channelId, (event) => {
+                created = event;
+              });
+              let attempted = false;
+              return async (id: string) => {
+                active.throwIfAborted();
+                if (attempted)
+                  throw new Error("Workspace placement was already attempted");
+                const event = created;
+                if (id !== channelId || !event)
+                  throw new Error("No new chat from this run to file");
+                attempted = true;
+                return file(event);
+              };
+            },
+          };
         },
       }),
       templates: () => host.templates(agent),

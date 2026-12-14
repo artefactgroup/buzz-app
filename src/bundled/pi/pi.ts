@@ -30,7 +30,7 @@ export type ToolCall = Readonly<{
   /** The Pi conversation whose run called. */
   conversation: number;
   /** Where the tools default to for that conversation. */
-  context: Context;
+  context: Context & Readonly<{ workspaceConversation?: boolean }>;
   /** That conversation's context size when it called: the tokens of its
    * latest model call; absent when unknown. */
   contextTokens?: number;

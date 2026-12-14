@@ -118,6 +118,8 @@ export type HarnessKit = Readonly<{
     conversation?: HarnessConversation,
     options?: Readonly<{
       read?(path: string): Promise<Uint8Array>;
+      /** Opt in for tools bound to this session's own conversation. */
+      workspaceAccess?: true;
       /** The calling session's context size now: the tokens of its last
        * model call, which each message it posts carries; undefined when
        * unknown. A harness feeds in what its protocol reports per call. */
@@ -507,6 +509,7 @@ export function harnessKit(sources: Sources): HarnessKit {
         const client = () => {
           const ready = session(agent.key);
           return appClient(agent, {
+            ...(options.workspaceAccess && { workspaceContext: context }),
             ...(options.contextTokens
               ? { contextTokens: () => contextSize(options.contextTokens?.()) }
               : {}),

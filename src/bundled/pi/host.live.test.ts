@@ -889,11 +889,17 @@ describe.skipIf(!DEPS)("the Pi host on Pi durable", () => {
     expect(out.sourceFailure).toContain("Host stopped after acceptance");
     expect(out.sourceRecovery).toMatchObject({
       key: "@community",
-      context: { channel: "source-b", root: "private-root" },
+      context: {
+        channel: "source-b",
+        root: "private-root",
+        workspaceConversation: false,
+      },
     });
     expect(out.sourceSeen).toBe(100);
     expect(out.dropped).toBe(false);
-    expect(out.keptTools).toEqual([{ channel: "keep" }]);
+    expect(out.keptTools).toEqual([
+      { channel: "keep", workspaceConversation: false },
+    ]);
     if (process.platform !== "win32") {
       const mode = async (path: string) => (await stat(path)).mode & 0o777;
       expect(await mode(agents)).toBe(0o700);
@@ -907,7 +913,7 @@ describe.skipIf(!DEPS)("the Pi host on Pi durable", () => {
       {
         agent: "b".repeat(64),
         conversation: out.a.conversation,
-        context: { channel: "chan", root: "root" },
+        context: { channel: "chan", root: "root", workspaceConversation: true },
         // The size of the model call that asked for it.
         contextTokens: expect.any(Number),
         name: "send",
@@ -988,7 +994,7 @@ describe.skipIf(!DEPS)("the Pi host on Pi durable", () => {
         request: "D",
         key: "chan/root",
         reply: { channel: "chan", root: "wake-root", topLevel: false },
-        context: { channel: "chan", root: "root" },
+        context: { channel: "chan", root: "root", workspaceConversation: true },
       },
     ]);
     expect(out.resumed).toMatchObject({
