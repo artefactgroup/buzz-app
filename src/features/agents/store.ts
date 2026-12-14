@@ -196,6 +196,10 @@ export type AgentRecord = Readonly<{
    * each write lands and cleared by the switch or Leave. A move replaces or
    * removes only these. */
   attentionStaged?: Readonly<Record<string, string>>;
+  /** The revision this device's move signed for each slug and sent, saved
+   * before it is sent and cleared once its answer comes: a head with that
+   * id, its answer lost, is this device's too. Cleared with the mark. */
+  attentionPending?: Readonly<Record<string, string>>;
   /** Runtime removals a move refused (a source that completed, a timer
    * that ran out): each slug's head as the move staged it. Each is made in
    * its community at that head only, and kept until it lands or is
@@ -445,6 +449,9 @@ function readRecord(
         : {}),
     ...(heads(record.attentionStaged) && {
       attentionStaged: record.attentionStaged,
+    }),
+    ...(heads(record.attentionPending) && {
+      attentionPending: record.attentionPending,
     }),
     ...(heads(record.attentionRefused) && {
       attentionRefused: record.attentionRefused,

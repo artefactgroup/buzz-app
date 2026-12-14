@@ -298,7 +298,9 @@ export const addWritten = (
  * time (Writing attention, steps 3 to 5). Stops at the first that fails; those before it
  * stay published. Returns the heads each replaced. `written`, when given,
  * is awaited after each one lands, before the next is sent; a head another
- * writer's create left there, of the same value, is not one it wrote. */
+ * writer's create left there, of the same value, is not one it wrote.
+ * `signed`, when given, is awaited with each revision's id and the head it
+ * replaces before the revision is sent, where the sender knows the id. */
 export async function publishChanges(
   io: Readonly<{ send: RevisionSender; read: SnapshotRead }>,
   set: AttentionSet,
@@ -308,6 +310,11 @@ export async function publishChanges(
     prior: string | undefined,
     head: string | undefined,
     found: boolean,
+  ) => Promise<void>,
+  signed?: (
+    slug: string,
+    prior: string | undefined,
+    id: string,
   ) => Promise<void>,
 ): Promise<Replaced> {
   const replaced = new Map<
@@ -321,7 +328,12 @@ export async function publishChanges(
   let current = set;
   for (const change of changes) {
     const prior = current.heads[change.slug];
-    const head = await publishChange(io, current, change);
+    const head = await publishChange(
+      io,
+      current,
+      change,
+      signed && ((id) => signed(change.slug, prior?.id, id)),
+    );
     replaced.set(change.slug, { prior: prior?.id, head: head?.id });
     await written?.(change.slug, prior?.id, head?.id, !!head?.found);
     const { [change.slug]: _, ...heads } = current.heads;
@@ -410,8 +422,12 @@ export type Sent =
   | Readonly<{ status: "refused"; refusal: Refusal; message: string }>
   | Readonly<{ status: "uncertain"; id?: string; message: string }>;
 /** Signs and sends one revision as the agent or its owner. Sending the same
- * `event` again may sign it again. */
-export type RevisionSender = (event: Revision) => Promise<Sent>;
+ * `event` again may sign it again. `signed`, when given, is awaited with the
+ * signed event's id before it is first sent, where the sender knows it. */
+export type RevisionSender = (
+  event: Revision,
+  signed?: (id: string) => Promise<void>,
+) => Promise<Sent>;
 
 /** An owner's send through its session's artifact writer: a resend sends the
  * same signed event (Writing attention, step 4). */
@@ -420,7 +436,7 @@ export function ownerSender(
   signal: AbortSignal,
 ): RevisionSender {
   const signed = new WeakMap<Revision, RelayEvent>();
-  return async (event) => {
+  return async (event, onSigned) => {
     let sent = signed.get(event);
     if (!sent) {
       sent = await writer.sign(
@@ -428,6 +444,7 @@ export function ownerSender(
         signal,
       );
       signed.set(event, sent);
+      await onSigned?.(sent.id);
     }
     const delivery = await deliver(writer, sent, signal);
     return delivery.status === "accepted"
@@ -471,11 +488,13 @@ export function agentDelivery(error: unknown, unconfirmed?: string): Sent {
 
 /** Publishes the one change of an edit (Writing attention, steps 3 to 5) over `set`, the
  * writer's fresh read. Settles with the record's new head, or null once it
- * is deleted; throws a conflict when another writer changed it first. */
+ * is deleted; throws a conflict when another writer changed it first.
+ * `signed` is passed to the sender with each revision. */
 export async function publishChange(
   io: Readonly<{ send: RevisionSender; read: SnapshotRead }>,
   set: AttentionSet,
   change: Readonly<{ slug: string; value: AttentionValue | null }>,
+  signed?: (id: string) => Promise<void>,
 ): Promise<RelayHead | null> {
   const { slug, value } = change;
   // It can't check what a record it skipped holds, so only a removal may
@@ -492,10 +511,21 @@ export async function publishChange(
       "conflict",
       `${slug} changed since it was read; show it again`,
     );
+  // The ids of what this change signed: a head with one of them is its own.
+  const ids = new Set<string>();
+  const sign = async (id: string) => {
+    ids.add(id);
+    await signed?.(id);
+  };
+  const sendOnce = async (event: Revision) => {
+    const sent = await io.send(event, sign);
+    if (sent.status !== "refused" && sent.id) ids.add(sent.id);
+    return sent;
+  };
   /** Sends once more when the first answer was lost, as long as the head
    * is still the one it revises; the head then tells what happened. */
   const send = async (event: Revision, prev: string | undefined) => {
-    let sent = await io.send(event);
+    let sent = await sendOnce(event);
     for (
       let attempt = 0;
       sent.status === "uncertain" && attempt < 2;
@@ -504,11 +534,11 @@ export async function publishChange(
       const current = await readHead(io.read, set.channel, d).catch(() => null);
       // An unread head tells nothing: no conflict, and no second send.
       if (current === null) break;
-      if (sent.id && current?.id === sent.id)
-        return { status: "accepted" as const, id: sent.id };
+      if (current && ids.has(current.id))
+        return { status: "accepted" as const, id: current.id };
       if (current?.id !== prev && !(prev === undefined && !current))
         throw changed();
-      sent = await io.send(event);
+      sent = await sendOnce(event);
     }
     if (sent.status === "accepted") return sent;
     if (sent.status === "uncertain")
@@ -588,6 +618,8 @@ export async function publishChange(
     if (restored.refusal === "conflict") throw changed();
     throw new Error(`${slug} was not saved: ${restored.message}`);
   }
+  // Its own create, sent before with the answer lost, is the head it wrote.
+  if (ids.has(current.id)) return headOf(current, d);
   const found = (await attentionSet(set.channel, [current])).attention[slug];
   if (found && sameValue(found.value, value))
     return { ...headOf(current, d), found: true };

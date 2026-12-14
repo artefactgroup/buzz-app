@@ -86,8 +86,12 @@ function relay() {
     heads.set(tag(event, "d") ?? "", event);
     return { status: "accepted", id: event.id };
   };
-  const send = async (event: Revision) => {
+  const send = async (
+    event: Revision,
+    onSigned?: (id: string) => Promise<void>,
+  ) => {
     const signed = sign(event, 600 + sent.length);
+    await onSigned?.(signed.id);
     return answer?.(signed) ?? accept(signed);
   };
   const read: SnapshotRead = async ([filter]) => {
@@ -468,6 +472,57 @@ describe("the mirror", () => {
       },
     );
     expect(landed).toEqual([true]);
+  });
+  it("tells each revision's id and the head it replaces before sending it", async () => {
+    const r = relay();
+    const created = await publishChange(r.io, await r.set(), {
+      slug: "interest/x",
+      value: interest,
+    });
+    // The answer and the read after it are lost: the id told first is the
+    // head that landed.
+    r.answer((event) => {
+      r.accept(event);
+      return { status: "uncertain", message: "lost" };
+    });
+    const told: [string, string | undefined, string, number][] = [];
+    await expect(
+      publishChanges(
+        { ...r.io, read: async () => Promise.reject(new Error("offline")) },
+        await r.set(),
+        [{ slug: "interest/x", value: { ...interest, instructions: "More" } }],
+        undefined,
+        async (slug, prior, id) => {
+          told.push([slug, prior, id, r.sent.length]);
+        },
+      ),
+    ).rejects.toThrow("may not have been saved");
+    const head = (await r.set()).heads["interest/x"]?.id;
+    expect(told).toEqual([["interest/x", created?.id, head, 1]]);
+  });
+  it("knows its own create, sent before with the answer lost, from another writer's", async () => {
+    const r = relay();
+    let first: RelayEvent | undefined;
+    // The first send's answer is lost before it lands; it lands as the
+    // second is sent, which the relay then refuses.
+    r.answer((event) => {
+      if (!first) {
+        first = event;
+        return { status: "uncertain", message: "lost" };
+      }
+      r.accept(first);
+      return { status: "refused", refusal: "conflict", message: "conflict" };
+    });
+    const landed: [string | undefined, boolean][] = [];
+    await publishChanges(
+      r.io,
+      await r.set(),
+      [{ slug: "interest/x", value: interest }],
+      async (_slug, _prior, head, found) => {
+        landed.push([head, found]);
+      },
+    );
+    expect(landed).toEqual([[first?.id, false]]);
   });
   it("counts a delete it publishes, so an add after it fits at the head limit", async () => {
     const r = relay();

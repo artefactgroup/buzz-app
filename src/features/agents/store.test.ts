@@ -982,18 +982,21 @@ it("keeps the channel a move is adding the agent to, until it switches", async (
   expect(readRecords(storage)[pubkey]).not.toHaveProperty("attentionJoining");
 });
 
-it("keeps a move's staged heads and the removals it refused until they land", async () => {
+it("keeps a move's staged and sent heads and the removals it refused until they land", async () => {
   const storage = memoryStorage();
   const attentionStaged = { "watch/once": "a".repeat(64) };
+  const attentionPending = { "interest/x": "b".repeat(64) };
   const attentionRefused = { "watch/once": "a".repeat(64) };
   await writeRecord(storage, {
     ...record,
     attentionJoining: "channel",
     attentionStaged,
+    attentionPending,
     attentionRefused,
   });
   expect(readRecords(storage)[pubkey]).toMatchObject({
     attentionStaged,
+    attentionPending,
     attentionRefused,
   });
 });

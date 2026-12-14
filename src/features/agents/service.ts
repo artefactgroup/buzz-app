@@ -8233,6 +8233,7 @@ export class AgentsService extends Service implements Agents {
           canonical(record?.skipped ?? null),
           record?.attentionJoining ?? null,
           canonical(record?.attentionStaged ?? null),
+          canonical(record?.attentionPending ?? null),
           canonical(record?.attentionRefused ?? null),
         ]);
       } catch {
@@ -8398,10 +8399,12 @@ export class AgentsService extends Service implements Agents {
         if (!current || current.attentionStorage === "relay" || found)
           return current ?? null;
         const { [slug]: _, ...staged } = current.attentionStaged ?? {};
+        const { [slug]: __, ...pending } = current.attentionPending ?? {};
         const refused = current.attentionRefused?.[slug];
         return {
           ...current,
           attentionStaged: head ? { ...staged, [slug]: head } : staged,
+          attentionPending: pending,
           ...(refused &&
             refused === prior && {
               attentionRefused: head
@@ -8414,26 +8417,40 @@ export class AgentsService extends Service implements Agents {
             }),
         };
       }).then(() => {});
+    // Each revision is saved as sent before it goes, so a write that lands
+    // with its answer lost is still known here as this device's. The head
+    // it replaces, which was this device's too, stays known as staged.
+    const sent = (slug: string, prior: string | undefined, id: string) =>
+      this.changeNow(key, async (current) => {
+        if (!current || current.attentionStorage === "relay")
+          return current ?? null;
+        return {
+          ...current,
+          ...(prior && {
+            attentionStaged: { ...current.attentionStaged, [slug]: prior },
+          }),
+          attentionPending: { ...current.attentionPending, [slug]: id },
+        };
+      }).then(() => {});
     /** The records in `set` this device's move didn't write. */
     const foreign = (set: AttentionSet) =>
       Object.entries(set.heads)
-        .filter(
-          ([slug, head]) =>
-            this.records[key]?.attentionStaged?.[slug] !== head.id,
-        )
+        .filter(([slug, head]) => !ownHead(this.records[key], slug, head.id))
         .map(([slug]) => slug);
     // The next try writes again; a write's agent-tool advice ("show it
     // again") means nothing to the owner here.
     const publish = (set: AttentionSet, writes: AttentionEdit[]) =>
-      publishChanges(sender, set, writes, wrote).catch((error: unknown) => {
-        if (error instanceof AttentionError && error.code === "invalid")
-          throw error;
-        throw new Error(
-          error instanceof AttentionError && error.code === "conflict"
-            ? "its community's copy changed during the move"
-            : "a write to its community didn't finish",
-        );
-      });
+      publishChanges(sender, set, writes, wrote, sent).catch(
+        (error: unknown) => {
+          if (error instanceof AttentionError && error.code === "invalid")
+            throw error;
+          throw new Error(
+            error instanceof AttentionError && error.code === "conflict"
+              ? "its community's copy changed during the move"
+              : "a write to its community didn't finish",
+          );
+        },
+      );
     // The set it switches to, read back complete.
     let back = await readSet();
     // The roster again, after the read: a move another device finished
@@ -8497,8 +8514,9 @@ export class AgentsService extends Service implements Agents {
             "Another Buzz on this device changed its attention; restart Buzz to move it",
           );
         earlier = current.attentionJoining === channel;
+        const { attentionPending: _, ...rest } = current;
         return {
-          ...current,
+          ...rest,
           attentionJoining: channel,
           attentionStaged: staged,
         };
@@ -8571,8 +8589,8 @@ export class AgentsService extends Service implements Agents {
       this.attentionMoved.set(
         key,
         Object.fromEntries(
-          Object.entries(headIds(back)).filter(
-            ([slug, head]) => current.attentionStaged?.[slug] === head,
+          Object.entries(headIds(back)).filter(([slug, head]) =>
+            ownHead(current, slug, head),
           ),
         ),
       );
@@ -10040,14 +10058,18 @@ const settledRefusal = (error: unknown) => {
   const kind = refusal(reason);
   return kind !== "rate-limited" && kind !== "unknown";
 };
+/** Whether `head` is one this device's move wrote, or sent, for `slug`. */
+const ownHead = (record: AgentRecord | undefined, slug: string, head: string) =>
+  record?.attentionStaged?.[slug] === head ||
+  record?.attentionPending?.[slug] === head;
 /** Ends a move's mark, which every way out of it does through here: the
  * mark and the removals it refused go. At the switch to `back`, a refused
  * removal stays to be made in its community while `back` holds the
  * registration the move staged (replayRefused); one that holds another head
  * is another registration, which keeps it. An add that failed makes them
  * here, where nothing changed since the mark, and keeps the heads the move
- * staged, so the next try knows them as its own. The switch and Leave drop
- * those too. */
+ * staged or sent, so the next try knows them as its own. The switch and
+ * Leave drop those too. */
 const endMark = (
   record: AgentRecord,
   end: AttentionSet | "failed" | "left",
@@ -10055,6 +10077,7 @@ const endMark = (
   const {
     attentionJoining: _,
     attentionStaged: __,
+    attentionPending: ___,
     attentionRefused: refused = {},
     ...rest
   } = record;
@@ -10063,9 +10086,15 @@ const endMark = (
     return Object.keys(refused).reduce(
       (current, slug) =>
         current.attention[slug] ? setAttention(current, slug, null) : current,
-      record.attentionStaged
-        ? { ...rest, attentionStaged: record.attentionStaged }
-        : rest,
+      {
+        ...rest,
+        ...(record.attentionStaged && {
+          attentionStaged: record.attentionStaged,
+        }),
+        ...(record.attentionPending && {
+          attentionPending: record.attentionPending,
+        }),
+      },
     );
   const heads = headIds(end);
   const kept = Object.fromEntries(

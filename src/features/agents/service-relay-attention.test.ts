@@ -1732,6 +1732,37 @@ it("knows the records a try that stopped partway wrote as its own, so the next t
   expect(f.roster()).toEqual([viewer, bot]);
 });
 
+it("knows a write that landed with its answer lost as its own, so the next try finishes", async () => {
+  const f = await relayAttentionSetup({ device: deviceHere() });
+  const session = f.session as unknown as {
+    configArtifactWriter: { publish: (event: RelayEvent) => Promise<void> };
+    snapshotRead: (filters: readonly ReadFilter[]) => Promise<RelayEvent[]>;
+  };
+  const writer = session.configArtifactWriter;
+  const publish = writer.publish;
+  const read = session.snapshotRead;
+  // The write lands, but its answer and the read after it are lost.
+  let lost = true;
+  writer.publish = async (event) => {
+    await publish(event);
+    if (lost) throw new Error("connection closed");
+  };
+  session.snapshotRead = async (filters) => {
+    if (lost && filters[0]?.["#d"]) throw new Error("offline");
+    return read(filters);
+  };
+  await expect(f.service.migrateAttention(bot)).rejects.toThrow(
+    "a write to its community didn't finish",
+  );
+  expect(f.live()).toHaveLength(1);
+  lost = false;
+  await expect(f.service.migrateAttention(bot)).resolves.toMatchObject({
+    migrated: true,
+  });
+  expect(f.service.find(bot)?.attentionStorage).toBe("relay");
+  expect(f.roster()).toEqual([viewer, bot]);
+});
+
 it("stages its set where a record was removed before the agent could read it", async () => {
   const f = await relayAttentionSetup({ device: deviceHere() });
   await f.seed("interest/default", {
