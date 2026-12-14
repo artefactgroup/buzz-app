@@ -267,6 +267,7 @@ const KNOWN_GRANTS = new Set([
   "publicImages",
   "publicPages",
   "deviceSettingWrites",
+  "agentInstructionReads",
   "webhookGateway",
 ]);
 // Author-written text ends up in markdown the page renders, so only plain name characters survive.
@@ -318,6 +319,9 @@ function hostOf(raw: unknown): Listing["host"] | null {
       : []),
     ...(host.webhookGateway
       ? ["Create, list and delete your webhooks in a community"]
+      : []),
+    ...(host.agentInstructionReads
+      ? ["Read your agents' instructions and memory"]
       : []),
     ...Object.keys(host)
       .filter((key) => !KNOWN_GRANTS.has(key) && declared(host[key]))

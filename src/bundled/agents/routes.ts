@@ -60,6 +60,30 @@ export const teamRoute = (value: JsonValue | undefined) =>
     /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/,
   );
 
+/** An agent of yours to open on its Memory tab, as
+ * `{ agent: pubkey, tab: "memory" }`. */
+export function agentMemoryRoute(value: JsonValue | undefined) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return;
+  const params = value as Readonly<Record<string, JsonValue>>;
+  const agent = params.agent;
+  return Object.keys(params).length === 2 &&
+    params.tab === "memory" &&
+    typeof agent === "string" &&
+    /^[0-9a-f]{64}$/.test(agent)
+    ? agent
+    : undefined;
+}
+
+/** The Your teams tab, as `{ tab: "teams" }`. */
+export function teamsTabRoute(value: JsonValue | undefined) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const keys = Object.keys(value);
+  return (
+    keys.length === 1 &&
+    (value as Readonly<Record<string, JsonValue>>).tab === "teams"
+  );
+}
+
 /** A published agent card to start an agent from, as `{ card: id }`. */
 export function agentCardRoute(value: JsonValue | undefined) {
   if (!value || typeof value !== "object" || Array.isArray(value)) return;
@@ -78,8 +102,9 @@ export const availableAgentProviderRoute = (value: JsonValue) =>
     agentProviderRoute(value) ??
       agentRoute(value) ??
       teamRoute(value) ??
+      agentMemoryRoute(value) ??
       agentCardRoute(value),
-  );
+  ) || teamsTabRoute(value);
 
 /** The Agents page with `pubkey` open. */
 export const agentTarget = (pubkey: string) =>
@@ -89,6 +114,13 @@ export const agentTarget = (pubkey: string) =>
     pluginId: "buzz.agents",
     pageId: "agents",
     route: { version: 1, params: { agent: pubkey } },
+  }) as const;
+
+/** The Agents page with `pubkey` open on its Memory tab. */
+export const agentMemoryTarget = (pubkey: string) =>
+  ({
+    ...agentTarget(pubkey),
+    route: { version: 1, params: { agent: pubkey, tab: "memory" } },
   }) as const;
 
 export function agentProviderTarget(

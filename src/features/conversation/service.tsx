@@ -119,6 +119,9 @@ export type Conversation = {
   registerAccessory(accessory: ComposerAccessory): void;
   tools: ContributionReader<ComposerTool>;
   registerTool(tool: ComposerTool): void;
+  /** `registerTool` accepts `placement: "send"`. Absent on older hosts,
+   * which show such a tool with the composer's other tools. */
+  readonly sendTools?: true;
   completions: ContributionReader<ComposerCompletion>;
   registerCompletion(provider: ComposerCompletion): void;
   /** Registers `provider` with `supplement: true`. Hosts without supplements
@@ -282,6 +285,7 @@ export class ConversationService extends Service implements Conversation {
   readonly messageOpenActions = true as const;
   readonly summaryAccessories = true as const;
   readonly attachmentSizes = true as const;
+  readonly sendTools = true as const;
   readonly attachments;
   private readonly attachmentEntries;
   // An accessor defined in the constructor: it reads its caller's context, and
@@ -662,6 +666,8 @@ export class ConversationService extends Service implements Conversation {
   }
   registerTool(value: ComposerTool) {
     validate(value);
+    if (value.placement !== undefined && value.placement !== "send")
+      throw new Error('Composer tool placement must be "send" or absent');
     this.toolEntries.register(this.ctx, value);
   }
   registerCompletion(value: ComposerCompletion) {

@@ -7143,6 +7143,38 @@ describe("team editor visits", () => {
     expect(screen.getByRole("form", { name: "Edit Crew" })).toBeInTheDocument();
   });
 
+  it("opens on Your teams when routed to the tab", () => {
+    setup([agent("Ada", 1)], {
+      teams: [crew("r1", "Hi.")],
+      page: at(
+        { ...page, route: { version: 1, params: { tab: "teams" } } },
+        "teams",
+      ),
+    });
+    expect(screen.getByRole("tab", { name: "Your teams" })).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+    expect(screen.getByRole("list", { name: "Teams" })).toBeInTheDocument();
+  });
+
+  it("opens an agent on its Memory tab when routed there", () => {
+    const ada = agent("Ada", 1);
+    setup([ada], {
+      page: at(
+        {
+          ...page,
+          route: { version: 1, params: { agent: ada.pubkey, tab: "memory" } },
+        },
+        "memory",
+      ),
+    });
+    expect(screen.getByRole("tab", { name: "Memory" })).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+  });
+
   it("ends the team's visit when its editor closes", async () => {
     const user = userEvent.setup();
     const where = at(visit, "team");

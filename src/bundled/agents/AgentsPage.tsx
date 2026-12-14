@@ -11,7 +11,9 @@ import {
   historyActive,
   historyRoute,
   historyTarget,
+  agentMemoryRoute,
   teamRoute,
+  teamsTabRoute,
 } from "./routes";
 import {
   historyPresentation,
@@ -434,10 +436,15 @@ export function AgentsPage({
         show();
       });
   };
-  // Opened for one of your agents, such as from a card sent in chat.
+  // Opened for one of your agents, such as from a card sent in chat, or on
+  // its Memory tab, such as from a plugin showing its memory.
+  const routedMemory =
+    routed && navigation.target.kind === "page"
+      ? agentMemoryRoute(navigation.target.route?.params)
+      : undefined;
   const routedAgent =
     routed && navigation.target.kind === "page"
-      ? agentRoute(navigation.target.route?.params)
+      ? (agentRoute(navigation.target.route?.params) ?? routedMemory)
       : undefined;
   const routedEntry = navigation?.entryId;
   // Opened for one of your teams, such as from a version link.
@@ -445,6 +452,11 @@ export function AgentsPage({
     routed && navigation.target.kind === "page"
       ? teamRoute(navigation.target.route?.params)
       : undefined;
+  // Opened on Your teams, such as from a plugin offering to add a team.
+  const routedTeams =
+    routed &&
+    navigation.target.kind === "page" &&
+    teamsTabRoute(navigation.target.route?.params);
   // An editor with unsaved edits or a Save running, which Back leaves open
   // as it leaves an agent's panel.
   const teamBusy = useRef(false);
@@ -542,6 +554,14 @@ export function AgentsPage({
     setTab("yours");
     setSelectedKey(routedAgent);
   }, [routedAgent, routedEntry]);
+  useEffect(() => {
+    if (!routedTeams || !routedEntry) return;
+    // An agent's unsaved edits are asked about first, as choosing a team is.
+    leave.current.browse(undefined, () => {
+      setSharedSelection(undefined);
+      setTab("teams");
+    });
+  }, [routedTeams, routedEntry]);
   const returnTo = (next: Tab) => () => {
     setFlow(undefined);
     changeTab(next);
@@ -802,6 +822,9 @@ export function AgentsPage({
           />
         )}
         key={selected.pubkey}
+        memoryRequest={
+          routedMemory === selected.pubkey ? routedEntry : undefined
+        }
         agents={agents}
         agent={selected}
         type={typeOf(selected)}

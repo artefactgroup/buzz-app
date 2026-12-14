@@ -8918,6 +8918,43 @@ it("shows tools who the draft mentions, keeping the list while only prose change
   expect(h.commands().recipients).toEqual([]);
 });
 
+it("shows a tool placed by Send just before Send, after the other tools", () => {
+  const tool = (
+    id: string,
+    label: string,
+    placement?: "send",
+  ): Contribution<ComposerTool> => ({
+    id,
+    key: `example/${id}`,
+    pluginId: "example",
+    revision: "1",
+    title: label,
+    ...(placement && { placement }),
+    component: () => <button type="button">{label}</button>,
+  });
+  const tools = [
+    tool("notes", "Example notes", "send"),
+    tool("tasks", "Example tasks"),
+  ];
+  mount({
+    extensions: {
+      tools: { snapshot: () => tools, subscribe: () => () => {} },
+      inline: { snapshot: () => [], subscribe: () => () => {} },
+    },
+  });
+  const notes = screen.getByRole("button", { name: "Example notes" });
+  const tasks = screen.getByRole("button", { name: "Example tasks" });
+  const send = screen.getByRole("button", { name: "Send message" });
+  // Document order: the other tools, then the tool by Send, then Send.
+  const follows = (a: Element, b: Element) =>
+    !!(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING);
+  expect(follows(tasks, notes)).toBe(true);
+  expect(follows(notes, send)).toBe(true);
+  expect(screen.getAllByRole("button", { name: "Example notes" })).toHaveLength(
+    1,
+  );
+});
+
 it("serializes tool commands in one React batch and rejects malformed recipients", () => {
   const h = mount();
   h.fill("Hi ");

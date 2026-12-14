@@ -333,6 +333,19 @@ it("discloses device setting writes only when declared, and counts adding them a
   expect(screen.getByRole("button", label)).toBeVisible();
   expect(pluginAccessIncreases(writes(true), writes(false))).toBe(true);
 });
+it("discloses agent instruction reads only when declared, and counts adding them as more access", () => {
+  const reads = (agentInstructionReads: boolean): PluginManifest => ({
+    ...manifest(false),
+    host: { agentInstructionReads },
+  });
+  const label = { name: /Read your agents' instructions and memory/ };
+  render(<PluginAccessReview manifest={reads(false)} />);
+  expect(screen.queryByRole("button", label)).toBeNull();
+  cleanup();
+  render(<PluginAccessReview manifest={reads(true)} />);
+  expect(screen.getByRole("button", label)).toBeVisible();
+  expect(pluginAccessIncreases(reads(true), reads(false))).toBe(true);
+});
 it.each([
   [false, true, "Added"],
   [true, false, "Removed"],

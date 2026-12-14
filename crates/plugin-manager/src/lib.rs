@@ -148,6 +148,10 @@ pub struct HostGrants {
     /// Every plugin can read them without it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub device_setting_writes: bool,
+    /// `agents.instructionBlocks` may read the instruction blocks the owner's
+    /// local agents carry into their turns, their memory included.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub agent_instruction_reads: bool,
 }
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -3663,6 +3667,21 @@ mod tests {
         );
         writes["host"]["deviceSettingWrites"] = serde_json::json!("true");
         assert!(serde_json::from_value::<Manifest>(writes).is_err());
+        assert!(!old.host.as_ref().unwrap().agent_instruction_reads);
+        let mut reads = manifest.clone();
+        reads["host"]["agentInstructionReads"] = serde_json::json!(false);
+        let parsed: Manifest = serde_json::from_value(reads.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&parsed).unwrap(), manifest);
+        reads["host"]["agentInstructionReads"] = serde_json::json!(true);
+        let parsed: Manifest = serde_json::from_value(reads.clone()).unwrap();
+        assert!(parsed.host.as_ref().unwrap().agent_instruction_reads);
+        assert_eq!(serde_json::to_value(&parsed).unwrap(), reads);
+        assert_ne!(
+            artifact_from_text(&manifest.to_string(), "export const x = 1".into()).unwrap(),
+            artifact_from_text(&reads.to_string(), "export const x = 1".into()).unwrap()
+        );
+        reads["host"]["agentInstructionReads"] = serde_json::json!("true");
+        assert!(serde_json::from_value::<Manifest>(reads).is_err());
         for limit in [1, 4096, MAX_HOST_COMMAND_OUTPUT_BYTES] {
             let mut valid = manifest.clone();
             valid["host"]["commands"][0]["maxOutputBytes"] = serde_json::json!(limit);

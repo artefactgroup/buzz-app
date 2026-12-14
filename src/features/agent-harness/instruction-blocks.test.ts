@@ -5,6 +5,7 @@ import { setup } from "../agents/service-setup";
 import { bot, channel, event, viewer } from "../agents/service-testing";
 import type { Delivery } from "../agents/service";
 import { workspaceCanvas } from "../solo/workspace";
+import { issuedOwner } from "../../plugins/provenance";
 import {
   attachedCount,
   instructionBlocks,
@@ -147,6 +148,56 @@ it("lists the sections the agent's next turn carries", async () => {
   expect(
     f.service.instructionSources("e".repeat(64), { channelId: channel }),
   ).toBeUndefined();
+
+  // A plugin reads the same blocks only with the manifest grant: they hold
+  // the agent's memory, the Canvas and other plugins' instructions.
+  await expect(
+    f.plugin.agents.instructionBlocks?.(bot, { channelId: channel }),
+  ).rejects.toThrow("host.agentInstructionReads");
+  expect(() => f.plugin.agents.subscribeInstructions?.(() => {})).toThrow(
+    "host.agentInstructionReads",
+  );
+  // The host's own reader is outside the plugin API, but the service is
+  // shared, so it refuses plugins too.
+  const shared = f.plugin.agents as unknown as typeof f.service;
+  expect(
+    shared.instructionSources(bot, { channelId: channel }),
+  ).toBeUndefined();
+  const reader = f.ctx.extend({
+    pluginOwner: issuedOwner(
+      Object.freeze({
+        id: "example.reader",
+        revision: "one",
+        agentInstructionReads: true,
+      }),
+    ),
+  }).agents;
+  expect(reader.instructionReads).toBe(true);
+  const granted = await reader.instructionBlocks?.(bot, { channelId: channel });
+  if (granted?.place !== "here") throw new Error("no blocks for the plugin");
+  expect(granted.blocks.map((block) => block.section)).toEqual(
+    read.blocks.map((block) => block.section),
+  );
+  expect(granted.blocks).toContainEqual(
+    expect.objectContaining({
+      kind: "plugin",
+      plugin: { id: "example.tasks", name: "example.tasks" },
+    }),
+  );
+  expect(granted.memory).toBe(read.memory);
+  expect(granted.base.text).toBe(read.composeBase());
+  // The grant only counts on an owner the plugin runtime issued.
+  await expect(
+    f.ctx
+      .extend({
+        pluginOwner: Object.freeze({
+          id: "example.claims",
+          revision: "one",
+          agentInstructionReads: true,
+        }),
+      })
+      .agents.instructionBlocks?.(bot, { channelId: channel }),
+  ).rejects.toThrow("host.agentInstructionReads");
 });
 
 // The base and the conversation instructions follow the session the turn

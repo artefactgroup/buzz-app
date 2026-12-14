@@ -25,11 +25,15 @@ const order = (tool: ComposerTool) =>
 export const ComposerTools = memo(function ComposerTools({
   registry,
   renderLeading,
+  placement,
   ...props
 }: HostToolProps & {
   registry: ContributionReader<ComposerTool>;
   /** Host layout for tools ordered before the default group; preserves DOM order. */
   renderLeading?: (tools: ReactNode) => ReactNode;
+  /** Which tools this renders: those with this `placement`, or, absent,
+   * those with none. */
+  placement?: ComposerTool["placement"];
 }) {
   const tools = useSyncExternalStore(
     registry.subscribe,
@@ -39,11 +43,13 @@ export const ComposerTools = memo(function ComposerTools({
   // Activation/re-enable order must not shuffle the visual or keyboard order.
   const sorted = useMemo(
     () =>
-      [...tools].sort(
-        (a, b) =>
-          order(a) - order(b) || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0),
-      ),
-    [tools],
+      tools
+        .filter((tool) => tool.placement === placement)
+        .sort(
+          (a, b) =>
+            order(a) - order(b) || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0),
+        ),
+    [tools, placement],
   );
   const render = (tool: Contribution<ComposerTool>) => (
     <ContributionBoundary

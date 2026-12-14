@@ -526,6 +526,62 @@ if (ctx.conversation.summaryAccessories)
   and `shape="capsule"`. Hosts with summary accessories also have these props
   and `ui.toast`.
 
+### Tools beside Send
+
+Register a composer tool with `placement: "send"` to show it just before Send,
+after the host's own controls there, such as the model picker. Tools without a
+placement stay with the composer's other tools. Several plugins can place tools
+there; they sort by `order`, then contribution key.
+
+```tsx
+ctx.conversation.registerTool({
+  id: "notes",
+  title: "Notes",
+  placement: "send",
+  component: ({ recipients, audience }) => <NotesButton to={recipients} />,
+});
+```
+
+`ctx.conversation.sendTools === true` says the host has the placement. An
+older host shows the tool with the other tools, so it still works there. The
+props are those of every composer tool.
+
+### Read an agent's instruction blocks
+
+With `host.agentInstructionReads: true` in the manifest,
+`ctx.agents.instructionBlocks?.(pubkey, { channelId, root? })` resolves the
+instruction blocks the owner's local agent carries into its next turn there:
+the same text its harness builds the prompt from. Check
+`ctx.agents.instructionReads === true` first.
+
+```ts
+const read = await ctx.agents.instructionBlocks?.(agent, { channelId, root });
+if (read?.place === "here")
+  for (const block of read.blocks) show(block.kind, block.text);
+```
+
+- It resolves `undefined` for an agent that isn't the owner's or isn't ready
+  on this device, and `{ place: "elsewhere" }` for one that builds its turns
+  where it runs.
+- Otherwise it gives `blocks` in prompt order (`AgentInstructionBlock` from
+  `@buzz/author`): `canvas` (a Solo chat's Canvas, with its `writer`),
+  `agent`, `team` (with the `teams`), `memory` (its `core` memory), `plugin`
+  and `conversation` (each with `plugin: { id, name }`). Each has the `text`
+  and the `section` the turn carries. `memory` is `null` when it has none.
+  `base` lists the base sections the owner changed or turned off, the ones the
+  conversation's managing plugin replaced, and the full base `text`.
+- Each call reads the Canvas and memory again. `subscribeInstructions(listener)`
+  calls `listener` when agent settings, teams or active plugins change; a
+  Canvas or memory edit may not, so read again when your view opens.
+- To open where a block is edited, use `ctx.navigation.open`: the Agents page
+  (`kind: "page"`, `pluginId: "buzz.agents"`, `pageId: "agents"`) with route
+  params `{ agent }` for agent settings, `{ agent, tab: "memory" }` for its
+  Memory tab, `{ team }` for a team, or `{ tab: "teams" }` for Your teams; or
+  Settings (`kind: "settings"`) with `section: "plugins", pluginId` for a
+  plugin, or `section: "agents"` for the base instructions. An older host
+  answers the `memory` and `teams` routes with `{ status: "failed" }`; fall
+  back to `{ agent }` or the page.
+
 ### Make a message a thread title
 
 On hosts with `session.messages.setThreadTitle`, a plugin can show the viewer's
@@ -839,6 +895,7 @@ Declare in `manifest.json` the commands, processes, network origins and files yo
 - `ctx.host.spawn?.(id, { args?, onStdout? })` starts a declared process (desktop only).
 - `files: true` enables `ctx.host.readFile` and `ctx.host.resolveDirectory`.
 - `webhookGateway: true` enables `ctx.host.webhookGateway` (desktop only). `relay` is one of the user's communities, by its `wss://` or `https://` origin; `ctx.host` refuses any other before a request, but the native command doesn't, so an unsandboxed plugin can reach the gateway another relay names. The host discovers the community’s gateway with `discover(relay)` and signs calls as the user. `createIntegration(relay, body)` returns the gateway-assigned ID and delivery URL. `putIntegration(relay, integrationId, body)` updates an existing webhook's settings. `putIntegrationSecret(relay, integrationId, body)` sets or rotates its provider signing secret, with the gateway's `operation_id`, next `revision` and `secret`. `listIntegrations(relay, after?)` lists the user’s webhooks. `deleteIntegration(relay, integrationId)` deletes one. Each call rejects on a non-2xx answer, a 2xx that isn't a JSON object, a redirect, a sign-in or proxy page, or a local failure. A rejection carries `status`, the gateway's error `code` and, for a `stale_revision` conflict, the gateway's `current` revision. A write was refused only when `status` is a 4xx and `code` is set. Any other rejection, with or without a `status`, may have been applied, so retry it with the same `operation_id` and revision. A delete has no `operation_id` and a repeat delete returns 404, so after an uncertain delete, a 404 or the webhook's absence from `listIntegrations` means it's gone. The grant names a well-behaved plugin, not proof: an unsandboxed plugin can call the host command with another plugin's id.
+- `agentInstructionReads: true` enables `ctx.agents.instructionBlocks` and `subscribeInstructions` (see [Read an agent's instruction blocks](#read-an-agents-instruction-blocks)). The blocks hold the agent's `core` memory, the owner's Canvas and other plugins' instructions, so the install review lists the grant. Without it both refuse.
 
 `host.secrets` declares credential slots, each with an `id`, a `label` and the request policy it's for. Your plugin asks the user to enter a value in Buzz's own form, and users can also save one in your plugin's details in Settings; your plugin never receives or sets one. Buzz adds a saved value to the requests that name its slot:
 

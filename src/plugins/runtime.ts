@@ -54,6 +54,10 @@ export class PluginRuntime {
           : undefined;
       },
       on: (id) => id in this.states,
+      name: (id) =>
+        id in this.states
+          ? this.entries.get(id)?.plugin.manifest.name
+          : undefined,
       list: () =>
         Object.entries(this.states).flatMap(([id, { status }]) => {
           const source = this.entries.get(id)?.plugin.source;
@@ -192,6 +196,8 @@ export class PluginRuntime {
               .slice(0, 16)
               .map((slot) => slot.id),
           ),
+          agentInstructionReads:
+            entry.plugin.manifest.host?.agentInstructionReads === true,
         }),
       );
       // The loader runs only the host's own module for a bundled source.

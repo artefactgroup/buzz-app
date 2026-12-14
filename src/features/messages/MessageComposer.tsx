@@ -5803,6 +5803,21 @@ function Composer({
                     place={sessionPlace}
                   />
                 )}
+              {active && extensions && (
+                <ComposerTools
+                  registry={extensions.tools}
+                  placement="send"
+                  session={session}
+                  scope={scope}
+                  channelId={channelId}
+                  threadRootId={threadRootId}
+                  disabled={editingDisabled}
+                  inviteAgents={agentChoices && !editing.target}
+                  recipients={recipients}
+                  audience={audience}
+                  {...toolCommands}
+                />
+              )}
               {submission?.sendButton !== false && (
                 <div
                   className={styles.composerSendGroup}

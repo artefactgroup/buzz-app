@@ -45,6 +45,8 @@ export function AgentTabs(props: {
   conversation?: AgentConversation | undefined;
   initialActivity?: boolean | undefined;
   initialTranscript?: TranscriptRequest | undefined;
+  /** Each new value shows the Memory tab, as choosing it would. */
+  memoryRequest?: string | undefined;
   close?: (() => void) | undefined;
   openConversation?: AgentViewProps["openConversation"];
   openLink?: ((target: string) => boolean) | undefined;
@@ -81,12 +83,15 @@ export function AgentTabs(props: {
       render: () => props.settingsContent,
     },
   ];
+  const memory = sections.some((section) => section.value === "agent:memory");
   const [tab, setTab] = useState<string>(
     props.showSettings
       ? "agent:management"
-      : props.initialActivity
-        ? "agent:activity"
-        : (sections[0]?.value ?? ""),
+      : props.memoryRequest && memory
+        ? "agent:memory"
+        : props.initialActivity
+          ? "agent:activity"
+          : (sections[0]?.value ?? ""),
   );
   // Hosts that replace or close the whole pane ask with the same total.
   useAgentSaveState(
@@ -120,6 +125,12 @@ export function AgentTabs(props: {
     }
   };
   const requestSettings = useEffectEvent(() => choose("agent:management"));
+  const requestMemory = useEffectEvent(() => {
+    if (memory) choose("agent:memory");
+  });
+  useEffect(() => {
+    if (props.memoryRequest) requestMemory();
+  }, [props.memoryRequest]);
   useEffect(() => {
     if (props.showSettings) requestSettings();
   }, [props.showSettings]);

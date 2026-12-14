@@ -187,6 +187,10 @@ export type ComposerTool = Readonly<{
   title: string;
   /** Lower values appear first; defaults to zero. Equal values sort by contribution key. */
   order?: number;
+  /** Where the tool shows: absent, with the composer's other tools; `send`,
+   * just before Send, after the host's own controls there. A host without
+   * `conversation.sendTools` shows it with the other tools. */
+  placement?: "send";
   component: ComponentType<ComposerToolProps>;
   /** Optional emoji-only chooser for the message reaction row. */
   reactionComponent?: ComponentType<ReactionToolProps>;

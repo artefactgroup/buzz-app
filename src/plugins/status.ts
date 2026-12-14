@@ -14,6 +14,8 @@ declare module "@deepseek-ai/cordis" {
       /** The base prompt sections plugin `id` declared, while the plugin is
        * active. Only the IDs: a plugin's `pluginOwner` stays in its scope. */
       promptSections?(id: string): readonly string[] | undefined;
+      /** Plugin `id`'s name, as its manifest gives it, while it is on. */
+      name?(id: string): string | undefined;
       /** Whether plugin `id` is on: it is starting, is active, or failed to
        * start. A plugin that is on can become active without the user. */
       on?(id: string): boolean;

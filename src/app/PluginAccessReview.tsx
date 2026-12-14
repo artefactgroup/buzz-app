@@ -7,6 +7,7 @@ import type { PluginManifest } from "../plugins/api";
 import { Accordion } from "../shared/design-system/ui/Accordion";
 import { Button } from "../shared/design-system/ui/Button";
 import {
+  BrainIcon,
   GlobeIcon,
   FolderOpenIcon,
   LockIcon,
@@ -340,6 +341,25 @@ function hostDeclarations(
               <p className="m-0">
                 These are the settings your agents can change for you. Every
                 plugin can read them; this lets the plugin change them too.
+              </p>
+            ),
+          },
+        ]
+      : []),
+    ...(manifest.host?.agentInstructionReads
+      ? [
+          {
+            key: "agentInstructionReads",
+            signature:
+              "Agent instructions: read what your local agents' turns carry",
+            title: "Agent instructions:",
+            label: "Read your agents' instructions and memory",
+            hint: "Can read what your agents on this device get with each turn: their instructions and memory, team notes, a Solo chat's Canvas and other plugins' instructions.",
+            icon: BrainIcon,
+            details: (
+              <p className="m-0">
+                The plugin can show these to you, and could send them anywhere
+                it can reach. It can't change them.
               </p>
             ),
           },

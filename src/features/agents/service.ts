@@ -91,7 +91,7 @@ import { PanelSubview } from "../panels/PanelSubview";
 import { AgentSaveButton } from "./AgentSaveButton";
 import { useOpenTranscript } from "./OpenedConversation";
 import { TranscriptPanel } from "./TranscriptPanel";
-import { isBundledOwner } from "../../plugins/provenance";
+import { isBundledOwner, isIssuedOwner } from "../../plugins/provenance";
 import { pluginInstalled } from "../../plugins/installation-status";
 import {
   awaitRecommendation,
@@ -168,7 +168,10 @@ import {
 import { pluginSection } from "../agent-harness/sections";
 import type { SectionChoices } from "../agent-harness/sections/choices";
 import { placeOf, replacedBy } from "../agent-harness/sections/compose";
-import type { InstructionSources } from "../agent-harness/instruction-blocks";
+import {
+  type InstructionSources,
+  readInstructionBlocks,
+} from "../agent-harness/instruction-blocks";
 import { worksElsewhere } from "../agent-harness/project";
 import { ownerChoices } from "./prompt-sections";
 // Agents: agents that are plugins from the start. A plugin registers an agent
@@ -342,6 +345,8 @@ import type {
   AgentCommunities,
   AgentCreationRequest,
   AgentInstructions,
+  AgentInstructionBlock,
+  AgentInstructionBlocks,
   AgentReadout,
   Agents,
   AgentsSnapshot,
@@ -5507,15 +5512,78 @@ export class AgentsService extends Service implements Agents {
       ? teamPrompt(this.allTeams(), this.teammates(origin), member.pubkey)
       : "";
   }
-  /** Internal, for the composer's instructions control, and not part of the
-   * plugin API: what the owner's agent `pubkey` reads to build its next turn
-   * in `place`, read from the sources its harness reads. "remote" when it
-   * runs elsewhere, where its prompt is put together; undefined when it is
-   * not the owner's agent or is not ready here. */
+  /** Whether the caller may read agents' instruction blocks: host code, or a
+   * plugin whose manifest declares `host.agentInstructionReads`. */
+  private readsInstructions() {
+    const owner = this.ctx.pluginOwner;
+    return (
+      !owner || (isIssuedOwner(owner) && owner.agentInstructionReads === true)
+    );
+  }
+  private refuseInstructionReads() {
+    if (!this.readsInstructions())
+      throw new Error(
+        "Declare host.agentInstructionReads in the plugin manifest to read agent instructions",
+      );
+  }
+  readonly instructionReads = true as const;
+  async instructionBlocks(
+    pubkey: string,
+    place: Readonly<{ channelId: string; root?: string }>,
+  ): Promise<AgentInstructionBlocks | undefined> {
+    this.refuseInstructionReads();
+    const sources = this.instructionSources(pubkey, {
+      channelId: place.channelId,
+      ...(place.root && { root: place.root }),
+    });
+    if (!sources) return undefined;
+    if (sources === "remote") return { place: "elsewhere" };
+    const read = await readInstructionBlocks(sources);
+    const status = this.ctx.pluginStatus as Context["pluginStatus"] | undefined;
+    const plugin = (id: string) => ({ id, name: status?.name?.(id) ?? id });
+    const managing = read.base.plugin;
+    return {
+      place: "here",
+      blocks: read.blocks.map(
+        (block): AgentInstructionBlock =>
+          block.kind === "plugin" || block.kind === "conversation"
+            ? { ...block, plugin: plugin(block.plugin) }
+            : block,
+      ),
+      solo: read.solo,
+      canvasKnown: read.canvasKnown,
+      memory: read.memory,
+      base: {
+        owner: read.base.owner,
+        ...(managing && {
+          plugin: { ...plugin(managing.id), sections: managing.sections },
+        }),
+        text: read.composeBase(),
+      },
+    };
+  }
+  subscribeInstructions(listener: () => void) {
+    this.refuseInstructionReads();
+    // Plugin instructions change with plugin activation, not agent state.
+    const status = this.ctx.pluginStatus as Context["pluginStatus"] | undefined;
+    const stopAgents = this.subscribe(listener);
+    const stopPlugins = status?.subscribe(listener);
+    return () => {
+      stopAgents();
+      stopPlugins?.();
+    };
+  }
+  /** Internal, for the composer's instructions control: what the owner's
+   * agent `pubkey` reads to build its next turn in `place`, read from the
+   * sources its harness reads. "remote" when it runs elsewhere, where its
+   * prompt is put together; undefined when it is not the owner's agent, is
+   * not ready here, or the caller may not read instructions. Plugins read
+   * `instructionBlocks` instead. */
   instructionSources(
     pubkey: string,
     place: SessionPlace,
   ): InstructionSources | "remote" | undefined {
+    if (!this.readsInstructions()) return undefined;
     const listed = this.find(pubkey);
     if (!listed) return undefined;
     // Hosted and elsewhere agents build their turns where they run.
