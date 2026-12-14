@@ -3,6 +3,10 @@ import {
   ConversationTimeline,
   useConversation,
 } from "../../features/conversation/Conversation";
+import {
+  type ConversationWorkspaceProps,
+  WORKSPACE_BODY_RECENT_ROWS,
+} from "../../features/conversation/contracts";
 import type { ChannelTimelineProps } from "../../features/messages/ChannelTimeline";
 import type { PageNavigation } from "../../features/navigation/service";
 import { useChannelWindow } from "../../features/relay/react";
@@ -33,7 +37,7 @@ export const ChannelBody = memo(function ChannelBody({
   onContentReady?(channelId: string): void;
   cached: boolean;
   intro?: ReactNode;
-  body?: import("../../features/conversation/contracts").ConversationWorkspaceProps["body"];
+  body?: ConversationWorkspaceProps["body"];
   trailing?: ChannelTimelineProps["trailing"];
   latestRequest?: AbortSignal | undefined;
   viewer?: string | undefined;
@@ -103,7 +107,8 @@ export const ChannelBody = memo(function ChannelBody({
         presented: true,
       });
   }, [cached, navigation, window.status]);
-  if (body && !holding) return body(window.rows.slice(-8));
+  if (body && !holding)
+    return body(window.rows.slice(-WORKSPACE_BODY_RECENT_ROWS));
   // While recovery retries this timeline's head read, its notice is the one
   // report, after the quiet delay; the empty timeline waits.
   if (window.status === "error" && !window.rows.length && !headRecovers)

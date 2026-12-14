@@ -51,10 +51,11 @@ import {
   useSyncExternalStore,
 } from "react";
 import { XIcon } from "../../shared/design-system/icons/index";
-import type {
-  ConversationExtensions,
-  ConversationKind,
-  ConversationWorkspaceProps,
+import {
+  type ConversationExtensions,
+  type ConversationKind,
+  type ConversationWorkspaceProps,
+  WORKSPACE_BODY_RECENT_ROWS,
 } from "../conversation/contracts";
 import type { ChannelMessage } from "../relay/contracts";
 import { compareMessages } from "../relay/message-order";
@@ -3006,7 +3007,7 @@ function ThreadMessages({
           }
         />
       )}
-      {body?.(snapshot.replies.slice(-8))}
+      {body?.(snapshot.replies.slice(-WORKSPACE_BODY_RECENT_ROWS))}
 
       {/* The reader's scrollport, with its edge material for a sheet. */}
       <div

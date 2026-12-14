@@ -846,6 +846,8 @@ export type ConversationWorkspaceHandle = {
   /** False requests the caller's full-page fallback (including Main placement). */
   openPanel?(target: string): boolean;
 };
+export const WORKSPACE_BODY_RECENT_ROWS = 8;
+
 /** A page-owned conversation with the host's reader, composer, and side pane. */
 export type ConversationWorkspaceProps = {
   /** Render only the reader and composer inside an existing panel. Omits
