@@ -1055,6 +1055,8 @@ export class AgentsService extends Service implements Agents {
   /** Agents whose last move to the community stopped, until a change to
    * their attention here tries again. */
   private readonly attentionStopped = new Set<AgentKey>();
+  /** Agents leaving a community, which no move may start for. */
+  private readonly attentionLeaving = new Set<AgentKey>();
   /** Agents whose refused removals are being made in their community. */
   private readonly attentionReplaying = new Map<AgentKey, Promise<void>>();
   /** When each agent's refused removals may be tried again after one failed. */
@@ -6478,7 +6480,11 @@ export class AgentsService extends Service implements Agents {
     const { pubkey } = member;
     // Refused while another copy of the app removes it, which says so.
     await native.holdRemoval(member);
+    // No move starts while it leaves, and one in flight finishes first, so
+    // none adds it back or restores what leaving removes.
+    this.attentionLeaving.add(member.key);
     try {
+      await this.attentionMoving.get(member.key)?.catch(() => {});
       try {
         const signal = AbortSignal.any([
           binding.controller.signal,
@@ -6542,6 +6548,7 @@ export class AgentsService extends Service implements Agents {
         await forgetConversationSections(this.storage, member.key);
       }
     } finally {
+      this.attentionLeaving.delete(member.key);
       await native.releaseRemoval(member);
     }
     // So the community's agent choices no longer offer it.
@@ -8130,6 +8137,7 @@ export class AgentsService extends Service implements Agents {
         // reconnect is tried again on the new connection (its stop updates
         // the agents, which comes back here).
         this.attentionMoving.has(agent.key) ||
+        this.attentionLeaving.has(agent.key) ||
         // A community that can't store attention keeps it here, quietly.
         !session.artifactSync ||
         (session.artifactSyncMaxEvents ?? 0) < HEAD_LIMIT ||
@@ -8223,6 +8231,9 @@ export class AgentsService extends Service implements Agents {
           record?.attentionStorage ?? null,
           canonical(record?.attention ?? null),
           canonical(record?.skipped ?? null),
+          record?.attentionJoining ?? null,
+          canonical(record?.attentionStaged ?? null),
+          canonical(record?.attentionRefused ?? null),
         ]);
       } catch {
         return undefined;
@@ -8295,8 +8306,9 @@ export class AgentsService extends Service implements Agents {
   }
   /** Moves the agent's attention from this device to its community (NIP-AP
    * "Turning relay storage on"). While the agent is not in its channel,
-   * nothing reads it: the move makes it exactly this device's set, reads it
-   * back, marks that it is adding the agent, adds it and switches. From the
+   * nothing reads it: the move makes it this device's set, replacing or
+   * removing only records it wrote itself, reads it back, marks that it is
+   * adding the agent, adds it and switches. From the
    * mark to the switch its attention takes no edits here. An agent already
    * in its channel was moved, by this device or another: it switches to the community's set
    * with nothing written. The result lists what differed. Its timers keep
@@ -8304,6 +8316,8 @@ export class AgentsService extends Service implements Agents {
   migrateAttention(key: AgentKey): Promise<AttentionMigration> {
     const moving = this.attentionMoving.get(key);
     if (moving) return moving;
+    if (this.attentionLeaving.has(key))
+      return Promise.reject(new Error("It is leaving this community"));
     const move = this.moveOnce(key).finally(() =>
       this.attentionMoving.delete(key),
     );
@@ -8369,10 +8383,46 @@ export class AgentsService extends Service implements Agents {
     const readSet = () =>
       readOnce((filter) => session.artifacts.sync(filter), channel);
     const sender = { read, send: ownerSender(artifacts, controller.signal) };
+    // Each write the move makes is saved as this device's before the next
+    // is sent, with a removal it refused moving to the new head, so a try
+    // that stops partway still knows which records there it wrote.
+    const wrote = (
+      slug: string,
+      prior: string | undefined,
+      head: string | undefined,
+    ) =>
+      this.changeNow(key, async (current) => {
+        if (!current || current.attentionStorage === "relay")
+          return current ?? null;
+        const { [slug]: _, ...staged } = current.attentionStaged ?? {};
+        const refused = current.attentionRefused?.[slug];
+        return {
+          ...current,
+          attentionStaged: head ? { ...staged, [slug]: head } : staged,
+          ...(refused &&
+            refused === prior && {
+              attentionRefused: head
+                ? { ...current.attentionRefused, [slug]: head }
+                : Object.fromEntries(
+                    Object.entries(current.attentionRefused ?? {}).filter(
+                      ([other]) => other !== slug,
+                    ),
+                  ),
+            }),
+        };
+      }).then(() => {});
+    /** The records in `set` this device's move didn't write. */
+    const foreign = (set: AttentionSet) =>
+      Object.entries(set.heads)
+        .filter(
+          ([slug, head]) =>
+            this.records[key]?.attentionStaged?.[slug] !== head.id,
+        )
+        .map(([slug]) => slug);
     // The next try writes again; a write's agent-tool advice ("show it
     // again") means nothing to the owner here.
     const publish = (set: AttentionSet, writes: AttentionEdit[]) =>
-      publishChanges(sender, set, writes).catch((error: unknown) => {
+      publishChanges(sender, set, writes, wrote).catch((error: unknown) => {
         if (error instanceof AttentionError && error.code === "invalid")
           throw error;
         throw new Error(
@@ -8383,12 +8433,23 @@ export class AgentsService extends Service implements Agents {
       });
     // The set it switches to, read back complete.
     let back = await readSet();
+    // The roster again, after the read: a move another device finished
+    // while this one read its set is one to adopt, not to stage over.
+    let members = found.members;
+    if (!members?.includes(identity.pubkey)) {
+      const fresh = await channels.find(
+        "agent-attention",
+        agentSubject(identity.pubkey),
+        controller.signal,
+      );
+      if (fresh?.id === channel) members = fresh.members;
+    }
     // The agent being in its channel means the add, this device's or
     // another's, was the move's commit point (Turning relay storage on,
     // step 4): the community's set counts and nothing is written. This
     // device's attention took no edits since its own add was sent, so
     // nothing here is lost.
-    if (!found.members?.includes(identity.pubkey)) {
+    if (!members?.includes(identity.pubkey)) {
       // Moving this device's set would lose a record here it can't read.
       const unreadable = Object.keys(saved.skipped ?? {});
       if (unreadable.length)
@@ -8396,38 +8457,23 @@ export class AgentsService extends Service implements Agents {
           `Fix or remove its unreadable attention first: ${unreadable.join(", ")}`,
         );
       // Nothing reads a channel its agent is not in (Reading attention,
-      // Find), so it is staging: the move, as its owner, makes it exactly
-      // this device's set, whatever an earlier try or another device left
-      // there, records this app can't read included.
+      // Find), so it is staging. The move replaces or removes only records
+      // it wrote itself: one it didn't, readable or not, may be another
+      // device's move or an owner's, so it stops before writing anything.
+      // That device's move finishes, and this one then adopts it.
+      const others = foreign(back);
+      if (others.length)
+        throw new Error(
+          `its community holds attention this device didn't write: ${others.join(", ")}`,
+        );
       const writes = stagingWrites(attention, back);
       if (writes.length) {
-        const written = await publish(back, writes);
-        // A removal an earlier try refused belongs to the registration this
-        // try wrote for its slug, saved before anything else here can stop.
-        // One this try left alone keeps its head: if another writer replaced
-        // it, the switch drops it (endMark).
-        const rebound = (refused: Readonly<Record<string, string>>) =>
-          Object.fromEntries(
-            Object.entries(refused).map(([slug, head]) => [
-              slug,
-              written.get(slug)?.head ?? head,
-            ]),
-          );
-        await this.changeNow(key, async (current) =>
-          current?.attentionRefused &&
-          current.attentionStorage !== "relay" &&
-          writes.some((write) => current.attentionRefused?.[write.slug])
-            ? {
-                ...current,
-                attentionRefused: rebound(current.attentionRefused),
-              }
-            : (current ?? null),
-        );
+        await publish(back, writes);
         back = await readSet();
       }
       // Another writer changed the set meanwhile: nothing switches, and the
       // next try writes it again.
-      if (!compareAttention(attention, back).migrated)
+      if (foreign(back).length || !compareAttention(attention, back).migrated)
         throw new Error("its community's copy changed during the move");
       // Saved before the add: from now until the switch, its attention takes
       // no edits here, so an add that lands with its answer lost costs none.
@@ -8516,15 +8562,15 @@ export class AgentsService extends Service implements Agents {
       // Its runtime keeps running the set it read back until its own first
       // sync, so nothing is held or dropped across the switch.
       this.attentionVerified.set(key, back);
-      // A run that started here finds its revision in the head the move
-      // wrote for it. A slug the community holds a different value for (its
-      // move came first) is another registration: its run keeps no claim on
-      // it.
-      const differs = new Set(result.different);
+      // A run that started here finds its revision in the head this
+      // device's move wrote for it. Any other head, even of the same value,
+      // is another registration: its run keeps no claim on it.
       this.attentionMoved.set(
         key,
         Object.fromEntries(
-          Object.entries(headIds(back)).filter(([slug]) => !differs.has(slug)),
+          Object.entries(headIds(back)).filter(
+            ([slug, head]) => current.attentionStaged?.[slug] === head,
+          ),
         ),
       );
       return {
@@ -9992,12 +10038,13 @@ const settledRefusal = (error: unknown) => {
   return kind !== "rate-limited" && kind !== "unknown";
 };
 /** Ends a move's mark, which every way out of it does through here: the
- * mark, the heads it staged and the removals it refused go. At the switch
- * to `back`, a refused removal stays to be made in its community while
- * `back` holds the registration the move staged (replayRefused); one that
- * holds another head is another registration, which keeps it. An add that
- * failed makes them here, where nothing changed since the mark. Leave
- * drops them with the rest. */
+ * mark and the removals it refused go. At the switch to `back`, a refused
+ * removal stays to be made in its community while `back` holds the
+ * registration the move staged (replayRefused); one that holds another head
+ * is another registration, which keeps it. An add that failed makes them
+ * here, where nothing changed since the mark, and keeps the heads the move
+ * staged, so the next try knows them as its own. The switch and Leave drop
+ * those too. */
 const endMark = (
   record: AgentRecord,
   end: AttentionSet | "failed" | "left",
@@ -10013,7 +10060,9 @@ const endMark = (
     return Object.keys(refused).reduce(
       (current, slug) =>
         current.attention[slug] ? setAttention(current, slug, null) : current,
-      rest,
+      record.attentionStaged
+        ? { ...rest, attentionStaged: record.attentionStaged }
+        : rest,
     );
   const heads = headIds(end);
   const kept = Object.fromEntries(

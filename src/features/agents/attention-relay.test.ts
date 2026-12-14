@@ -423,6 +423,35 @@ describe("the mirror", () => {
     expect([...after.settled].sort()).toEqual(["interest/x", "interest/y"]);
     expect(Object.keys(after.set.attention)).toEqual(["interest/y"]);
   });
+  it("reports each write as it lands, so one that stops partway names those that landed", async () => {
+    const r = relay();
+    let sends = 0;
+    const io = {
+      read: r.io.read,
+      send: (async (...args: Parameters<typeof r.io.send>) => {
+        if (sends++ === 1) throw new Error("offline");
+        return r.io.send(...args);
+      }) as typeof r.io.send,
+    };
+    const landed: [string, string | undefined, string | undefined][] = [];
+    await expect(
+      publishChanges(
+        io,
+        await r.set(),
+        [
+          { slug: "interest/x", value: interest },
+          { slug: "interest/y", value: interest },
+        ],
+        async (slug, prior, head) => {
+          landed.push([slug, prior, head]);
+        },
+      ),
+    ).rejects.toThrow();
+    const set = await r.set();
+    expect(landed).toEqual([
+      ["interest/x", undefined, set.heads["interest/x"]?.id],
+    ]);
+  });
   it("counts a delete it publishes, so an add after it fits at the head limit", async () => {
     const r = relay();
     await publishChange(r.io, await r.set(), {

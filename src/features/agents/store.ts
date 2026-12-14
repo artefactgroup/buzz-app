@@ -192,8 +192,9 @@ export type AgentRecord = Readonly<{
    * Until then its attention takes no edits here: the community's copy may
    * already be the one that counts. */
   attentionJoining?: string;
-  /** The head the move wrote for each slug it staged, saved with
-   * `attentionJoining` and cleared with it. */
+  /** The head this device's move wrote for each slug it staged, saved as
+   * each write lands and cleared by the switch or Leave. A move replaces or
+   * removes only these. */
   attentionStaged?: Readonly<Record<string, string>>;
   /** Runtime removals a move refused (a source that completed, a timer
    * that ran out): each slug's head as the move staged it. Each is made in
