@@ -8390,9 +8390,12 @@ export class AgentsService extends Service implements Agents {
       slug: string,
       prior: string | undefined,
       head: string | undefined,
+      found: boolean,
     ) =>
       this.changeNow(key, async (current) => {
-        if (!current || current.attentionStorage === "relay")
+        // Another device's create of the same value stays its own: the
+        // read-back finds it foreign, and this try stops.
+        if (!current || current.attentionStorage === "relay" || found)
           return current ?? null;
         const { [slug]: _, ...staged } = current.attentionStaged ?? {};
         const refused = current.attentionRefused?.[slug];
