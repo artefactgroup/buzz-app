@@ -28,3 +28,10 @@ export function rosterSigner(
 ): string {
   return (supported && metadataMembershipAuthority(metadata)) || relayAuthor;
 }
+
+/** NIP-MA: an `OK true` whose message starts `pending:` means the relay
+ * stored a membership request for the channel's authority to decide, not
+ * applied it. */
+export function pendingReceipt(receipt: unknown): boolean {
+  return typeof receipt === "string" && receipt.startsWith("pending:");
+}
