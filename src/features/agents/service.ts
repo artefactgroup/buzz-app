@@ -5512,13 +5512,13 @@ export class AgentsService extends Service implements Agents {
       ? teamPrompt(this.allTeams(), this.teammates(origin), member.pubkey)
       : "";
   }
-  /** Whether the caller may read agents' instruction blocks: host code, or a
-   * plugin whose manifest declares `host.agentInstructionReads`. */
+  /** Whether the caller may read agents' instruction blocks: a plugin whose
+   * manifest declares `host.agentInstructionReads`, on the owner the runtime
+   * issued it. A scope without an owner is refused too, since any plugin can
+   * extend its context to drop its own; no host code reads these. */
   private readsInstructions() {
     const owner = this.ctx.pluginOwner;
-    return (
-      !owner || (isIssuedOwner(owner) && owner.agentInstructionReads === true)
-    );
+    return isIssuedOwner(owner) && owner?.agentInstructionReads === true;
   }
   private refuseInstructionReads() {
     if (!this.readsInstructions())
@@ -5573,11 +5573,11 @@ export class AgentsService extends Service implements Agents {
       stopPlugins?.();
     };
   }
-  /** Internal, for the composer's instructions control: what the owner's
-   * agent `pubkey` reads to build its next turn in `place`, read from the
-   * sources its harness reads. "remote" when it runs elsewhere, where its
-   * prompt is put together; undefined when it is not the owner's agent, is
-   * not ready here, or the caller may not read instructions. Plugins read
+  /** Internal, the reader behind `instructionBlocks`: what the owner's agent
+   * `pubkey` reads to build its next turn in `place`, read from the sources
+   * its harness reads. "remote" when it runs elsewhere, where its prompt is
+   * put together; undefined when it is not the owner's agent, is not ready
+   * here, or the caller lacks `host.agentInstructionReads`. Plugins read
    * `instructionBlocks` instead. */
   instructionSources(
     pubkey: string,

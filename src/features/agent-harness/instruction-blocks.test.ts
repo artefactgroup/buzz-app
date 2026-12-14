@@ -3,7 +3,7 @@ import type { Context } from "@deepseek-ai/cordis";
 import { expect, it, vi } from "vitest";
 import { setup } from "../agents/service-setup";
 import { bot, channel, event, viewer } from "../agents/service-testing";
-import type { Delivery } from "../agents/service";
+import type { AgentsService, Delivery } from "../agents/service";
 import { workspaceCanvas } from "../solo/workspace";
 import { issuedOwner } from "../../plugins/provenance";
 import {
@@ -11,6 +11,15 @@ import {
   instructionBlocks,
   readInstructionBlocks,
 } from "./instruction-blocks";
+
+/** The agents service as a plugin granted `host.agentInstructionReads`
+ * calls it: only such a plugin reads instruction sources. */
+const granted = (f: Readonly<{ ctx: Context }>, id = "example.reader") =>
+  f.ctx.extend({
+    pluginOwner: issuedOwner(
+      Object.freeze({ id, revision: "one", agentInstructionReads: true }),
+    ),
+  }).agents as unknown as AgentsService;
 
 // What the composer shows must be what the agent's turn carries: the blocks
 // are compared with the prompt the harness kit builds for the same turn.
@@ -106,7 +115,8 @@ it("lists the sections the agent's next turn carries", async () => {
   });
   await vi.waitFor(() => expect(prompt).not.toBe(""));
 
-  const sources = f.service.instructionSources(bot, { channelId: channel });
+  const reader = granted(f);
+  const sources = reader.instructionSources(bot, { channelId: channel });
   if (!sources || sources === "remote")
     throw new Error("no sources for a local agent");
   const read = await readInstructionBlocks(sources);
@@ -146,7 +156,7 @@ it("lists the sections the agent's next turn carries", async () => {
 
   // An agent that does not run here has no blocks to list.
   expect(
-    f.service.instructionSources("e".repeat(64), { channelId: channel }),
+    reader.instructionSources("e".repeat(64), { channelId: channel }),
   ).toBeUndefined();
 
   // A plugin reads the same blocks only with the manifest grant: they hold
@@ -157,47 +167,40 @@ it("lists the sections the agent's next turn carries", async () => {
   expect(() => f.plugin.agents.subscribeInstructions?.(() => {})).toThrow(
     "host.agentInstructionReads",
   );
-  // The host's own reader is outside the plugin API, but the service is
-  // shared, so it refuses plugins too.
-  const shared = f.plugin.agents as unknown as typeof f.service;
+  // The internal reader is on the same shared service, so it refuses too.
+  const shared = f.plugin.agents as unknown as AgentsService;
   expect(
     shared.instructionSources(bot, { channelId: channel }),
   ).toBeUndefined();
-  const reader = f.ctx.extend({
-    pluginOwner: issuedOwner(
-      Object.freeze({
-        id: "example.reader",
-        revision: "one",
-        agentInstructionReads: true,
-      }),
-    ),
-  }).agents;
   expect(reader.instructionReads).toBe(true);
-  const granted = await reader.instructionBlocks?.(bot, { channelId: channel });
-  if (granted?.place !== "here") throw new Error("no blocks for the plugin");
-  expect(granted.blocks.map((block) => block.section)).toEqual(
+  const blocks = await reader.instructionBlocks(bot, { channelId: channel });
+  if (blocks?.place !== "here") throw new Error("no blocks for the plugin");
+  expect(blocks.blocks.map((block) => block.section)).toEqual(
     read.blocks.map((block) => block.section),
   );
-  expect(granted.blocks).toContainEqual(
+  expect(blocks.blocks).toContainEqual(
     expect.objectContaining({
       kind: "plugin",
       plugin: { id: "example.tasks", name: "example.tasks" },
     }),
   );
-  expect(granted.memory).toBe(read.memory);
-  expect(granted.base.text).toBe(read.composeBase());
-  // The grant only counts on an owner the plugin runtime issued.
-  await expect(
-    f.ctx
-      .extend({
-        pluginOwner: Object.freeze({
-          id: "example.claims",
-          revision: "one",
-          agentInstructionReads: true,
-        }),
-      })
-      .agents.instructionBlocks?.(bot, { channelId: channel }),
-  ).rejects.toThrow("host.agentInstructionReads");
+  expect(blocks.memory).toBe(read.memory);
+  expect(blocks.base.text).toBe(read.composeBase());
+  // The grant counts only on an owner the plugin runtime issued, and a scope
+  // that drops its owner is not taken for host code.
+  for (const pluginOwner of [
+    Object.freeze({
+      id: "example.claims",
+      revision: "one",
+      agentInstructionReads: true,
+    }),
+    undefined,
+  ])
+    await expect(
+      f.ctx
+        .extend({ pluginOwner })
+        .agents.instructionBlocks?.(bot, { channelId: channel }),
+    ).rejects.toThrow("host.agentInstructionReads");
 });
 
 // The base and the conversation instructions follow the session the turn
@@ -212,7 +215,7 @@ it("follows a conversation's folder and a community agent's thread", async () =>
     resolveDirectory: async (path: string) => path.replace(/^~/, "/home/me"),
   });
   await f.plugin.agents.assignConversationFolder(agent.key, thread, "~/site");
-  const sources = f.service.instructionSources(bot, thread);
+  const sources = granted(f).instructionSources(bot, thread);
   if (!sources || sources === "remote") throw new Error("no sources");
   // As harnesses do, the conversation starts in its folder and the base
   // names the agent's workspace. Runtimes pass the workspace resolved; the
@@ -247,8 +250,10 @@ it("follows a conversation's folder and a community agent's thread", async () =>
     thread,
     "This thread tracks the example.org launch.",
   );
-  const inThread = g.service.instructionSources(bot, thread);
-  const topLevel = g.service.instructionSources(bot, { channelId: channel });
+  const inThread = granted(g).instructionSources(bot, thread);
+  const topLevel = granted(g).instructionSources(bot, {
+    channelId: channel,
+  });
   if (!inThread || inThread === "remote" || !topLevel || topLevel === "remote")
     throw new Error("no sources");
   expect(instructionBlocks(inThread).blocks).toContainEqual(
