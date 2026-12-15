@@ -853,7 +853,7 @@ function InboxList({
     const left = unfollowed.current;
     if (!left || left.list === visible) return;
     unfollowed.current = undefined;
-    if (!visible.some((entry) => entry.id === left.id) && listOwnsFocus())
+    if (!visible.some((entry) => entry.id === left.id) && rowOwnsFocus(left.id))
       focusRow.current = left.next;
   });
   useLayoutEffect(() => {
@@ -1060,6 +1060,16 @@ function InboxList({
     const focused = document.activeElement;
     if (!focused || focused === document.body) return true;
     return !!listRef.current?.contains(focused);
+  }
+  /** Whether focus is still on row [id] (or was dropped with it), so a slow
+   * Unfollow save never pulls focus off a row the user has moved to. */
+  function rowOwnsFocus(id: string) {
+    const focused = document.activeElement;
+    if (!focused || focused === document.body) return true;
+    return (
+      focused.closest<HTMLElement>("li[data-inbox-row]")?.dataset.inboxRow ===
+      id
+    );
   }
   function markRead(item: InboxItem) {
     // Captured at click: the successor, if this row held focus.
@@ -1345,7 +1355,7 @@ function InboxList({
         const list = listView.current;
         if (list.some((entry) => entry.id === item.id))
           unfollowed.current = { id: item.id, next: held, list };
-        else if (listOwnsFocus()) moveFocus(held);
+        else if (rowOwnsFocus(item.id)) moveFocus(held);
       },
       () => notify("Couldn't save thread follow", "error"),
     );

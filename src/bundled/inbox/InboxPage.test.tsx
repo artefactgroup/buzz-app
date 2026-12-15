@@ -2651,6 +2651,37 @@ it("follows and unfollows a row's thread from its menu", async () => {
   expect(screen.queryByRole("menuitem", { name: /follow thread/i })).toBeNull();
 });
 
+it("a slow Unfollow keeps focus on the row the user moved to", async () => {
+  const h = fixture({ withDm: true });
+  render(h.view, { wrapper: ToastProvider });
+  await waitFor(() => expect(rows()).toHaveLength(3));
+  const row = (preview: string) => {
+    const item = rows().find((entry) => entry.textContent?.includes(preview));
+    if (!item) throw new Error(`Missing ${preview} row`);
+    return within(item).getByRole("button", { name: /^Open / });
+  };
+  let save!: () => void;
+  const follow = h.session.unread.follow.bind(h.session.unread);
+  vi.spyOn(h.session.unread, "follow").mockImplementation(
+    (...args) =>
+      new Promise((resolve, reject) => {
+        save = () => follow(...args).then(resolve, reject);
+      }),
+  );
+  row("A thread update").focus();
+  fireEvent.contextMenu(row("A thread update"));
+  fireEvent.click(
+    await screen.findByRole("menuitem", { name: "Unfollow thread" }),
+  );
+  await waitFor(() =>
+    expect(screen.queryByRole("menu")).not.toBeInTheDocument(),
+  );
+  row("A direct reply").focus();
+  save();
+  await waitFor(() => expect(rows()).toHaveLength(2));
+  expect(row("A direct reply")).toHaveFocus();
+});
+
 it("a Solo chat's timeline row offers no follow, while its threads do", async () => {
   const h = fixture({ soloChannel: true });
   render(h.view, { wrapper: ToastProvider });
