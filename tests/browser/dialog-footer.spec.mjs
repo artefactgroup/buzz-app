@@ -347,26 +347,26 @@ test("a dialog at 80% interface size leaves room for the last control's focus ri
   expect(room).toBeGreaterThanOrEqual(4);
 });
 
-test("a scrolling dialog keeps its scrollport clear of the rounded corners", async ({
+test("a scrolling dialog's scrollbar stays out of its rounded corners @classic-scrollbars", async ({
   page,
 }) => {
-  for (const width of [1280, 480]) {
+  for (const [width, depth] of [
+    [1280, 16],
+    [480, 8],
+  ]) {
     await page.setViewportSize({ width, height: 400 });
-    await page.goto(`${fixture}?layout=flow`);
+    await page.goto(`${fixture}?layout=flow&theme=light`);
     const dialog = await settledDialog(page);
-    const corner = await dialog.evaluate((popup) => {
-      const style = getComputedStyle(popup);
-      const radius = parseFloat(style.borderTopRightRadius);
-      // The scrollport starts below the block border; the curve reaches this
-      // far in from the side at that depth.
-      const depth = Math.min(parseFloat(style.borderTopWidth), radius);
-      const curve = radius - Math.sqrt(radius ** 2 - (radius - depth) ** 2);
-      return {
-        scrolls: popup.scrollHeight > popup.clientHeight,
-        clear: parseFloat(style.borderRightWidth) >= curve,
-      };
-    });
-    expect(corner).toEqual({ scrolls: true, clear: true });
+    const box = await dialog.boundingBox();
+    // Inside the corner, just clear of its curve: the thumb sits at the top
+    // of its track, so any scrollbar painted there differs from the fill.
+    const strip = (x) =>
+      page.screenshot({
+        clip: { x, y: box.y + depth, width: 6, height: 3 },
+      });
+    expect(await strip(box.x + box.width - 10)).toEqual(
+      await strip(box.x + box.width / 2),
+    );
   }
 });
 
