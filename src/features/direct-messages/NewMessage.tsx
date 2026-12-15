@@ -695,8 +695,16 @@ export function NewMessage({
   }
   async function discard() {
     if (!pending || !record?.recovery) return;
-    // Without a saved draft, the recovered text shown is its only copy.
-    const saved = readView<unknown>(scope, draftKey, null) !== null;
+    // Only the send goes. Its text becomes the draft to these people, unless
+    // a draft to them was saved since, so the outbox never holds its only copy.
+    const own = draftKeyFor(pending.people);
+    if (
+      readView<unknown>(scope, own, null) === null &&
+      !writeView(scope, own, pending.draft)
+    ) {
+      setError("Your draft couldn’t be kept. Try again.");
+      return;
+    }
     try {
       await outbox?.dismiss(pending.id, record.recovery);
     } catch (reason) {
@@ -708,9 +716,13 @@ export function NewMessage({
       return;
     }
     setError("");
-    // Only the send goes. Its draft stays editable, with any edits made
-    // since, to send anew if it is not in the conversation.
-    if (!saved) return;
+    if (own !== draftKey) return;
+    writeView(
+      scope,
+      "direct-message:recipients",
+      recipients.map(recipientView),
+    );
+    writeView(scope, NEW_MESSAGE_DRAFT_FOR, draftFor.map(recipientView));
     setRestoredDraft(undefined);
     setDraftRevision((revision) => revision + 1);
   }

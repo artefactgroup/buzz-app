@@ -447,6 +447,12 @@ it("offers Discard once an unconfirmed first send is too old to retry", async ()
   t.publish.mockRejectedValueOnce(new Error("Receipt lost"));
   const first = t.create();
   const page = t.mount(first);
+  // The draft is never saved, so the outbox holds the message's only copy.
+  const write = vi
+    .spyOn(Storage.prototype, "setItem")
+    .mockImplementation(() => {
+      throw new Error("Quota exceeded");
+    });
   await t.compose();
   await t.user.click(send());
   await screen.findByRole("alert");
@@ -455,6 +461,7 @@ it("offers Discard once an unconfirmed first send is too old to retry", async ()
   );
   page.unmount();
   first.dispose();
+  write.mockRestore();
   // The desktop host refuses a resend past the relay's age limit when the
   // event cannot be read back.
   t.publish.mockRejectedValue(new PublishRejected(OLD_EVENT_NOT_FOUND));
@@ -483,6 +490,9 @@ it("offers Discard once an unconfirmed first send is too old to retry", async ()
   expect(
     await screen.findByRole("button", { name: "Remove Avery" }),
   ).toBeEnabled();
+  expect(screen.getByRole("textbox")).toHaveTextContent(
+    "Durable first message",
+  );
 });
 
 it("removing a failed operation in Diagnostics unlocks the preserved draft on reopening", async () => {
