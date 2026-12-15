@@ -204,6 +204,195 @@ it("observes saved sessions with the live status of running ones", () => {
   ]);
 });
 
+const CLAUDE = "buzz.claude-code/claude-code";
+/** The Claude type as `apply` registers it, with these agents running. */
+function signInType() {
+  let type: AgentType | undefined;
+  apply({
+    settingsCards: { register: vi.fn() },
+    agentProtection: { registerModels: vi.fn() },
+    pluginOwner: { id: "buzz.claude-code", revision: "r1" },
+    host: { request: vi.fn() },
+    agents: {
+      register: (registered: AgentType) => {
+        type = registered;
+      },
+      relay: () => undefined,
+      snapshot: () => ({
+        running: [
+          { key: "here", type: CLAUDE },
+          { key: "keyed", type: CLAUDE },
+          { key: "guarded", type: CLAUDE, protection: true },
+          { key: "remote", type: CLAUDE },
+        ],
+      }),
+      executionBinding: (key: string) =>
+        key === "remote" ? { target: "t" } : undefined,
+    },
+    effect: vi.fn(),
+  } as never);
+  return type;
+}
+
+/** What `claude auth status` says of the person's own setup. */
+const ownSetup = (answer: object | undefined) =>
+  vi
+    .spyOn(
+      ClaudeAuth.prototype as unknown as {
+        connection(): Promise<object | undefined>;
+      },
+      "connection",
+    )
+    .mockResolvedValue(answer);
+
+it("says Claude can sign in again once its own setup has a new sign-in, asked as Buzz is focused again, for agents that run here", async () => {
+  vi.useFakeTimers();
+  try {
+    vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel");
+    ownSetup({});
+    const answers: (string | undefined)[] = [undefined, undefined, "new"];
+    vi.spyOn(ClaudeAuth.prototype, "login").mockImplementation(async () =>
+      answers.length > 1 ? answers.shift() : answers[0],
+    );
+    const listener = vi.fn();
+    const stop = signInType()?.credentialsRenewed?.(listener);
+    // Still expired.
+    globalThis.dispatchEvent(new Event("focus"));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(listener).not.toHaveBeenCalled();
+    // Fixed in the Claude CLI, noticed as Buzz is focused again.
+    globalThis.dispatchEvent(new Event("focus"));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(listener).toHaveBeenCalledOnce();
+    const covers = listener.mock.calls[0]?.[0] as (key: string) => boolean;
+    expect(covers("here")).toBe(true);
+    expect(covers("remote")).toBe(false);
+    // The same sign-in is not news.
+    globalThis.dispatchEvent(new Event("focus"));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(listener).toHaveBeenCalledOnce();
+    stop?.();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("takes Claude's first answer as the sign-in turns began with, even after a check it couldn't answer", async () => {
+  vi.useFakeTimers();
+  try {
+    vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel");
+    ownSetup({});
+    const answers: (() => Promise<string | undefined>)[] = [
+      async () => {
+        throw new Error("Claude could not say");
+      },
+    ];
+    vi.spyOn(ClaudeAuth.prototype, "login").mockImplementation(() =>
+      (answers.shift() ?? (async () => "same"))(),
+    );
+    const listener = vi.fn();
+    const stop = signInType()?.credentialsRenewed?.(listener);
+    globalThis.dispatchEvent(new Event("focus"));
+    await vi.advanceTimersByTimeAsync(0);
+    globalThis.dispatchEvent(new Event("focus"));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(listener).not.toHaveBeenCalled();
+    stop?.();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it.each([
+  ["a sign-out Claude reports", true],
+  ["a check Claude couldn't answer", false],
+])("counts the same sign-in again as new only after %s", async (_, renewed) => {
+  vi.useFakeTimers();
+  try {
+    vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel");
+    ownSetup({});
+    // A sign-in without an expiry reads as "" each time.
+    const answers: (() => Promise<string | undefined>)[] = [
+      async () => "",
+      renewed
+        ? async () => undefined
+        : async () => {
+            throw new Error("Claude could not say");
+          },
+    ];
+    vi.spyOn(ClaudeAuth.prototype, "login").mockImplementation(() =>
+      (answers.shift() ?? (async () => ""))(),
+    );
+    const listener = vi.fn();
+    const stop = signInType()?.credentialsRenewed?.(listener);
+    globalThis.dispatchEvent(new Event("focus"));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(listener).not.toHaveBeenCalled();
+    globalThis.dispatchEvent(new Event("focus"));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(listener).toHaveBeenCalledTimes(renewed ? 1 : 0);
+    stop?.();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("says Claude can sign in again once a key is saved, for agents that run here", async () => {
+  vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel");
+  vi.spyOn(ClaudeAuth.prototype, "login").mockResolvedValue(undefined);
+  let saved = () => {};
+  vi.spyOn(ClaudeAuth.prototype, "onSaved").mockImplementation((listener) => {
+    saved = listener;
+    return () => {};
+  });
+  const listener = vi.fn();
+  const stop = signInType()?.credentialsRenewed?.(listener);
+  saved();
+  expect(listener).toHaveBeenCalledOnce();
+  const covers = listener.mock.calls[0]?.[0] as (key: string) => boolean;
+  expect(["here", "guarded", "remote"].filter(covers)).toEqual([
+    "here",
+    "guarded",
+  ]);
+  stop?.();
+});
+
+it("offers every local agent's turns on a sign-in Buzz sees when a build's own authentication lacks the newer sign-in hooks", async () => {
+  vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel");
+  const proto = ClaudeAuth.prototype as unknown as Record<string, unknown>;
+  const methods = ["login", "onSaved"] as const;
+  for (const name of methods)
+    Object.defineProperty(proto, name, {
+      value: undefined,
+      configurable: true,
+    });
+  try {
+    let signedIn = () => {};
+    const off = vi.fn();
+    vi.spyOn(ClaudeSetup.prototype, "onSignedIn").mockImplementation(
+      (listener) => {
+        signedIn = listener;
+        return off;
+      },
+    );
+    const listener = vi.fn();
+    const stop = signInType()?.credentialsRenewed?.(listener);
+    expect(listener).not.toHaveBeenCalled();
+    signedIn();
+    expect(listener).toHaveBeenCalledOnce();
+    const covers = listener.mock.calls[0]?.[0] as (key: string) => boolean;
+    expect(["here", "keyed", "guarded", "remote"].filter(covers)).toEqual([
+      "here",
+      "keyed",
+      "guarded",
+    ]);
+    stop?.();
+    expect(off).toHaveBeenCalledOnce();
+  } finally {
+    for (const name of methods) delete proto[name];
+  }
+});
+
 it("declares its harness to the gateway for attribution only, so the route never holds or fails a turn", () => {
   vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel");
   let type: AgentType | undefined;
@@ -350,6 +539,10 @@ it.each([true, false])(
     expect(recovery).toContain("Claude CLI");
     expect(recovery).toContain(`\n\nClaude said:\n> ${EXPIRED}`);
     expect(runtime.explain("Error: overloaded")).toBe("Error: overloaded");
+    // The same failures keep their turns to offer once Claude signs in again.
+    expect(runtime.signedOut(missing)).toBe(true);
+    expect(runtime.signedOut(EXPIRED)).toBe(true);
+    expect(runtime.signedOut("Error: overloaded")).toBe(false);
   },
 );
 

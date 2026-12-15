@@ -50,6 +50,7 @@ export async function setup({
     | Pick<NonNullable<AgentType<Config>["sessionControls"]>, "state" | "run">
     | undefined,
   resumes = false,
+  credentialsRenewed = undefined as AgentType<Config>["credentialsRenewed"],
   invocationRouting = false,
   supportsGuardedWake = undefined as AgentType<Config>["supportsGuardedWake"],
   /** Settings the type syncs across devices. */
@@ -230,6 +231,7 @@ export async function setup({
         }
       : {}),
     ...(resumes ? { resumes } : {}),
+    ...(credentialsRenewed ? { credentialsRenewed } : {}),
     ...(syncedSettings ? { syncedSettings } : {}),
     ...(conversationFolders ? { conversationFolders } : {}),
     ...(conversationSections ? { conversationSections } : {}),

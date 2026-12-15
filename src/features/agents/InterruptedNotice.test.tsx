@@ -309,9 +309,7 @@ it("says which agents resumed without asking, and still asks about the rest", as
     screen.getByText("Claude was working when Buzz closed or reloaded."),
   ).toBeVisible();
   expect(await screen.findByText("Resumed interrupted agent")).toBeVisible();
-  expect(
-    screen.getByText("Echo was working when Buzz closed or reloaded."),
-  ).toBeVisible();
+  expect(screen.getByText("Echo picked up where it left off.")).toBeVisible();
   act(() =>
     fireEvent.click(
       screen.getByRole("button", { name: "Dismiss notification" }),

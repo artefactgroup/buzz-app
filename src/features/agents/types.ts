@@ -902,8 +902,10 @@ export type Delivery<Config = unknown> = Readonly<{
   signal: AbortSignal;
   /** Keeps the run counted as working after `run` returns, until `done`
    * settles, for a type that hands its work off and returns early. `done`
-   * resolving `{ ok: false, error }` fails the request; `{ ok: true,
-   * stopped: true }` says the owner's Stop ended its turn. */
+   * resolving `{ ok: false, error }` fails the request, and with
+   * `signedOut: true` says it failed because the harness was signed out
+   * (`AgentType.credentialsRenewed`); `{ ok: true, stopped: true }` says the
+   * owner's Stop ended its turn. */
   workingUntil(done: PromiseLike<unknown>): void;
   /** Optional presentation evidence supplied by the harness, not inferred by the UI. */
   /** `origin` is "buzz" only for a call the harness knows is a Buzz tool. */
@@ -1319,6 +1321,16 @@ export type AgentType<Config = unknown> = {
    * again marked `resumed` if the owner chooses to resume it, to carry on in
    * the conversation's saved session, or in a new one shown the conversation. */
   resumes?: boolean;
+  /** Calls `listener` when the harness can sign in again, such as after a
+   * sign-in finishes (never when credentials go), with which agents that
+   * covers when not all of its agents; returns a function that stops. The
+   * host listens only while turns wait for it: with `resumes`, a mention
+   * turn whose `workingUntil` result says `signedOut` is kept until then, or
+   * until a later turn of the same agent works, and is then offered to the
+   * owner like one closing the app stopped. */
+  credentialsRenewed?(
+    listener: (covers?: (agent: AgentKey) => boolean) => void,
+  ): () => void;
   /** The type can route inference through the agent gateway with
    * `Delivery.gateway`, under this stable harness name (e.g. "pi"). It does
    * only when this build configures an upstream for the harness and the
@@ -1593,6 +1605,7 @@ export type AgentsSnapshot = Readonly<{
    * whose Delete or Remove there is unfinished. */
   running: readonly Agent[];
   /** Running agents that were working when the app last closed or reloaded,
+   * or whose turns failed signed out once their harness can sign in again,
    * until the owner resumes or forgets those turns. */
   interrupted: readonly Agent[];
   /** Interrupted agents this page resumed without asking, as the owner chose
@@ -1979,6 +1992,9 @@ export type Agents = {
   /** Whether a change of harness stopped some of an `interrupted` agent's
    * turns, rather than Buzz closing or reloading. */
   interruptedBySwitch(agent: Agent): boolean;
+  /** Whether some of an `interrupted` agent's turns failed because its
+   * harness was signed out. */
+  interruptedBySignIn?(agent: Agent): boolean;
   /** Reads an `interrupted` agent's mentions from the relay, as Resume reads
    * them. Resume reads them again, so what it finds can differ. */
   readInterrupted(agent: Agent, signal: AbortSignal): Promise<RelayEvent[]>;

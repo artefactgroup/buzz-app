@@ -306,6 +306,12 @@ export class ClaudeSetup {
       this.renewals.delete(listener);
     };
   }
+  /** Told when an interactive sign-in succeeds: evidence Claude can run
+   * again, unlike `onCredentials`, which a cleared key also tells. */
+  onSignedIn(listener: () => void) {
+    this.renewals.add(listener);
+    return () => void this.renewals.delete(listener);
+  }
   subscribe = (listener: () => void) => {
     this.listeners.add(listener);
     return () => {

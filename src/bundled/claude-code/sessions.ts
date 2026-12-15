@@ -531,6 +531,7 @@ export class AgentSessions {
             ...delivered,
             error:
               "The remote Claude session cannot be restored. Start a new session to continue.",
+            ...(delivered.error ? { cause: delivered.error } : {}),
           };
         let retry: string;
         try {

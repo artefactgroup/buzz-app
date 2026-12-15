@@ -1469,6 +1469,11 @@ export class AgentsService extends Service implements Agents {
         read: () => readInterrupted(this.storage),
         write: (key, turns) => writeInterrupted(this.storage, key, turns),
         changed: () => this.update(true),
+        // A harness signed in again: its agents' turns that failed signed
+        // out are considered for resuming without asking, as at start.
+        renewed: (keys) => {
+          for (const key of keys) this.autoTried.delete(key);
+        },
         resumed: (key) => {
           const agent = this.state.running.find((item) => item.key === key);
           const shown = this.state.resumedAutomatically ?? [];
@@ -3465,6 +3470,8 @@ export class AgentsService extends Service implements Agents {
     runnersOf(this).dismissInterrupted(this.interruptedKeys());
     this.update();
   };
+  interruptedBySignIn = (agent: Agent) =>
+    runnersOf(this).interruptedBySignIn(agent.key);
   interruptedBySwitch = (agent: Agent) =>
     runnersOf(this).interruptedBySwitch(agent.key);
   dismissResumedAutomatically = () => {

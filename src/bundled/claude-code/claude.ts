@@ -168,6 +168,8 @@ export type Settled = Readonly<{
   undelivered?: true;
   /** The owner's interrupt ended the turn. */
   stopped?: true;
+  /** Claude's own error, when `error` replaced it with Buzz's words. */
+  cause?: string;
 }>;
 
 const STDERR_LIMIT = 4_000;

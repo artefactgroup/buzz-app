@@ -6,11 +6,15 @@ import { repositoriesContext } from "../../features/communities/repositories";
 // Claude answers with the in-process Buzz tools.
 import { isTauri } from "@tauri-apps/api/core";
 import { type ComponentType, createElement } from "react";
-import { pubkeyOf } from "../../features/agents/membership";
+import { type AgentKey, pubkeyOf } from "../../features/agents/membership";
 import { ownerReads, readyAgentReads } from "../../features/agents/reads";
 import { withProviderWords } from "../../features/agents/failure-words";
 import { PROTECTED_NEEDS, refusedByBuzz } from "./auth";
-import { type ClaudeTurnRecovery, formatClaudeTurnError } from "./turn-errors";
+import {
+  type ClaudeTurnRecovery,
+  classifyClaudeTurnError,
+  formatClaudeTurnError,
+} from "./turn-errors";
 import type { PluginModule } from "../../plugins/api";
 import { ClaudeLogoIcon } from "../../shared/design-system/icons";
 import { claudeRun, TYPE_ID } from "./run";
@@ -315,6 +319,10 @@ export const apply: PluginModule["apply"] = (ctx) => {
       ? explained
       : withProviderWords(explained, "Claude", error);
   };
+  // Whatever the setup, Claude's own words or Buzz's refusal to start it say
+  // when it was signed out.
+  runtime.signedOut = (error) =>
+    refusedByBuzz(error) || classifyClaudeTurnError(error) !== "unknown";
   const {
     Create,
     CreateAction,
@@ -543,6 +551,46 @@ export const apply: PluginModule["apply"] = (ctx) => {
         ]);
         return { servers, changed };
       },
+    },
+    // Turns that failed signed out are offered once Claude can sign in
+    // again: a sign-in in Buzz finished, a key was saved, or the person's
+    // own setup has a new sign-in, as a fix in the Claude CLI makes. That is
+    // asked when Buzz is focused again, as a fix made elsewhere returns there.
+    // Only agents that run here: a target signs in on its own.
+    credentialsRenewed: (listener) => {
+      const renew = () =>
+        listener((key: AgentKey) => !agents.executionBinding(key));
+      // Builds may replace authentication without these: then only a
+      // sign-in in Buzz renews.
+      const auth: Pick<typeof setup.auth, "subscribe"> & {
+        login?(): Promise<string | undefined>;
+        onSaved?(listener: () => void): () => void;
+      } = setup.auth;
+      const offSignedIn = setup.onSignedIn(renew);
+      const offSaved = auth.onSaved?.call(auth, renew) ?? (() => {});
+      const { login } = auth;
+      if (!login)
+        return () => {
+          offSignedIn();
+          offSaved();
+        };
+      // The sign-in Claude last told; null until it answers, whose first
+      // answer is no news. One it can't give keeps the last.
+      const ask = () => login.call(auth).catch(() => null);
+      let known = ask();
+      const poll = () => {
+        known = Promise.all([known, ask()]).then(([was, now]) => {
+          if (now === null) return was;
+          if (was !== null && now !== undefined && now !== was) renew();
+          return now;
+        });
+      };
+      globalThis.addEventListener?.("focus", poll);
+      return () => {
+        offSignedIn();
+        offSaved();
+        globalThis.removeEventListener?.("focus", poll);
+      };
     },
     ...claudeRun(runtime, async (signal, agent) => {
       // A remote target runs Recommended on its own default.

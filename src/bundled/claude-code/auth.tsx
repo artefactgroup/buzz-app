@@ -48,7 +48,12 @@ type Env = Readonly<Record<string, string | null>>;
 
 /** How long `claude auth status` may take; it reads only local settings. */
 const STATUS_TIMEOUT_MS = 15_000;
-type Connection = Readonly<{ account?: string }>;
+type Connection = Readonly<{
+  account?: string;
+  /** Which sign-in the person's own setup has, when Claude says: a new one
+   * changes it, though an expired one still reads as signed in. */
+  login?: string;
+}>;
 
 /** The person's own Claude setup, which works without Buzz's key: what
  * `claude auth status` finds in `~/.claude`, its settings and the app's
@@ -74,10 +79,18 @@ async function ownConnection(spawn: Spawn): Promise<Connection | undefined> {
     clearTimeout(timer);
   }
   // Signed out exits 1, still with its JSON.
-  const status = JSON.parse(stdout) as { loggedIn?: unknown } | null;
+  const status = JSON.parse(stdout) as {
+    loggedIn?: unknown;
+    authMethod?: unknown;
+    loginExpiresAt?: unknown;
+  } | null;
   if (!status || typeof status !== "object")
     throw new Error("Claude did not report its setup");
-  return status.loggedIn === true ? {} : undefined;
+  if (status.loggedIn !== true) return undefined;
+  const { authMethod, loginExpiresAt } = status;
+  return typeof loginExpiresAt === "string"
+    ? { login: `${String(authMethod)} ${loginExpiresAt}` }
+    : {};
 }
 
 /** The native store never returns saved credentials to setup or Settings.
@@ -128,6 +141,8 @@ export class ClaudeAuth {
    * one has. */
   private owned: boolean | undefined;
   private readonly listeners = new Set<() => void>();
+  /** Told when a key is saved, which may let failed turns carry on. */
+  private readonly saves = new Set<() => void>();
 
   private readonly store;
 
@@ -156,6 +171,28 @@ export class ClaudeAuth {
         connection={connection}
       />
     );
+  }
+
+  /** Told when a key is saved: unlike `subscribe`, never when one is
+   * cleared or the person's own setup goes. */
+  onSaved(listener: () => void) {
+    this.saves.add(listener);
+    return () => void this.saves.delete(listener);
+  }
+
+  /** Asks Claude which sign-in the person's own setup has: undefined when
+   * it has none, or one that has expired by its own account; otherwise a
+   * value a new sign-in changes. Rejects when Claude can't say. Its own
+   * probe, so it never changes what launches and checks were told. */
+  async login(): Promise<string | undefined> {
+    if (!this.spawn) return undefined;
+    const own = await ownConnection(this.spawn);
+    // A setup launches no longer match is asked again at the next launch.
+    if (!!own !== this.owned && this.ownCurrent) this.own = undefined;
+    if (!own) return undefined;
+    const expires = own.login && Date.parse(own.login.split(" ").pop() ?? "");
+    if (expires && expires <= Date.now()) return undefined;
+    return own.login ?? "";
   }
 
   /** Told when the credentials change, so running sessions start again. */
@@ -251,7 +288,10 @@ export class ClaudeAuth {
     this.saved = undefined;
     this.own = undefined;
     const own = await this.settled();
-    if (own) return own;
+    if (own) {
+      const { login: _, ...connection } = own;
+      return connection;
+    }
     // Asked together, so the device list adds no wait to the check.
     const [key, device] = await Promise.all([this.has(), deviceSetsKey()]);
     return key || device ? {} : undefined;
@@ -315,6 +355,7 @@ export class ClaudeAuth {
       this.saved = undefined;
     }
     for (const listener of this.listeners) listener();
+    for (const listener of this.saves) listener();
     return "Saved the Anthropic API key.";
   }
 

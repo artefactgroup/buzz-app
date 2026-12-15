@@ -737,6 +737,9 @@ export type RunnerHost = RunnerHandleHost & {
     changed(): void;
     /** Turns of the agent resumed without asking. */
     resumed?(key: AgentKey): void;
+    /** These agents, with no other turns offered, have turns that failed
+     * signed out offered now: they may resume without asking once more. */
+    renewed?(keys: readonly AgentKey[]): void;
   };
   /** The partition its community's activity is kept under, while live. */
   scope(agent: Agent): string | undefined;
@@ -978,6 +981,17 @@ export class AgentRunners {
   private readonly autoAsked = new Set<string>();
   /** Agents whose follow-ups wait for their stopped turns, as given then. */
   private readonly followUpHolds = new Map<string, Agent>();
+  /** Turns that failed as their harness was signed out: they stay saved, as
+   * if the app closed, and join `left` once the harness can sign in again
+   * (`AgentType.credentialsRenewed`) or a later turn of the agent works. */
+  private readonly signedOut = new Map<
+    AgentKey,
+    { ids: Set<string>; at: number; type: string | undefined }
+  >();
+  /** Those offered so, for the notice's wording. */
+  private readonly offeredSignedIn = new Set<string>();
+  private readonly renewals = new Map<RegisteredAgentType, () => void>();
+  private turnCount = 0;
   /** Per pubkey: native custody is one lock for an agent in every
    * community. */
   private readonly custodyLosses = new Map<string, number>();
@@ -1019,6 +1033,12 @@ export class AgentRunners {
   /** Whether a change of harness stopped some of `key`'s interrupted turns. */
   interruptedBySwitch(key: AgentKey) {
     return Object.values(this.left[key] ?? {}).some(interruptedBySwitch);
+  }
+  /** Whether `key`'s interrupted turns failed as their harness signed out. */
+  interruptedBySignIn(key: AgentKey) {
+    return Object.keys(this.left[key] ?? {}).some((id) =>
+      this.offeredSignedIn.has(`${key}:${id}`),
+    );
   }
   /** The mentions the app left `key` working on, each with its channel or
    * "" without one. */
@@ -1092,6 +1112,13 @@ export class AgentRunners {
    * turns: none resumes without asking, read in flight or waiting. */
   private lostTo(pubkey: string) {
     this.custodyLosses.set(pubkey, (this.custodyLosses.get(pubkey) ?? 0) + 1);
+    // Turns kept for a sign-in are offered now, as a restart would offer
+    // them: held again, they are checked against what is saved like any
+    // interrupted turn, before this copy saves the agent's turns again.
+    const kept = [...this.signedOut.keys()].filter(
+      (key) => pubkeyOf(key) === pubkey,
+    );
+    if (kept.length) this.renewed(kept);
     const keys = new Set([
       ...Object.keys(this.left),
       ...this.resuming,
@@ -1157,6 +1184,11 @@ export class AgentRunners {
         runner.type = type;
         void this.drain(runner);
       }
+    }
+    // Kept turns wait for the harness their agents run on now.
+    if (this.signedOut.size) {
+      this.switchSignedOut();
+      this.listenForRenewals();
     }
   }
   /** Resumes runners whose queue paused while their community was not live,
@@ -1688,6 +1720,8 @@ export class AgentRunners {
     if (this.heardCheckpointDirty) this.saveCheckpoints();
     for (const runner of this.runners.values()) this.retire(runner);
     this.runners.clear();
+    for (const off of this.renewals.values()) off();
+    this.renewals.clear();
   }
 
   private runner(
@@ -2608,7 +2642,100 @@ export class AgentRunners {
     // Asked again, though the owner resumed earlier turns.
     this.resuming.delete(key);
   }
+  /** Keeps a turn that failed signed out saved until its harness can sign
+   * in again. */
+  private keepSignedOut(key: AgentKey, id: string) {
+    const kept = this.signedOut.get(key);
+    this.signedOut.set(key, {
+      ids: new Set([...(kept?.ids ?? []), id]),
+      at: this.turnCount,
+      type: kept?.type ?? this.runners.get(key)?.type?.key,
+    });
+    this.listenForRenewals();
+  }
+  /** Kept turns of agents now on another harness are offered as a change of
+   * harness stopped them, as `leave` offers a running one. A type missing
+   * for a while, or registered again, is no change. */
+  private switchSignedOut() {
+    for (const [key, kept] of this.signedOut) {
+      const type = this.runners.get(key)?.type?.key;
+      if (!type || type === kept.type) continue;
+      this.signedOut.delete(key);
+      for (const id of kept.ids) {
+        const entry = this.turns[key]?.[id];
+        if (entry === undefined) continue;
+        // Only the copy holding the agent saves the mark; the notice offers
+        // it only there.
+        if (this.runs(key)) this.leave(key, id, entry);
+        else {
+          this.left = {
+            ...this.left,
+            [key]: { ...this.left[key], [id]: switchedEntry(entry) },
+          };
+          this.resuming.delete(key);
+        }
+      }
+      this.host.interrupted.changed();
+    }
+  }
+  /** Listens to the harness each agent with kept turns runs on now: a
+   * switch or a reload listens to the new one. */
+  private listenForRenewals() {
+    const typeOf = (key: AgentKey) => this.runners.get(key)?.type;
+    const types = new Set([...this.signedOut.keys()].map(typeOf));
+    for (const [type, off] of this.renewals)
+      if (!types.has(type)) {
+        off();
+        this.renewals.delete(type);
+      }
+    for (const type of types)
+      if (type?.credentialsRenewed && !this.renewals.has(type))
+        this.renewals.set(
+          type,
+          type.credentialsRenewed((covers) =>
+            this.renewed(
+              [...this.signedOut.keys()].filter(
+                (key) => typeOf(key) === type && (!covers || covers(key)),
+              ),
+            ),
+          ),
+        );
+  }
+  /** Offers `keys`' turns that failed signed out, as closing the app would
+   * have: the notice, and resuming without asking, take it from here. */
+  private renewed(keys: readonly AgentKey[]) {
+    const offered: AgentKey[] = [];
+    for (const key of keys) {
+      const kept = this.signedOut.get(key);
+      this.signedOut.delete(key);
+      const saved = this.turns[key] ?? {};
+      const turns: Record<string, InterruptedTurns[string]> = {};
+      for (const id of kept?.ids ?? []) {
+        const entry = saved[id];
+        if (entry !== undefined) turns[id] = entry;
+      }
+      if (!Object.keys(turns).length) continue;
+      if (!Object.keys(this.left[key] ?? {}).length) offered.push(key);
+      for (const id of Object.keys(turns))
+        this.offeredSignedIn.add(`${key}:${id}`);
+      this.left = { ...this.left, [key]: { ...turns, ...this.left[key] } };
+      // Asked again, though the owner resumed earlier turns.
+      this.resuming.delete(key);
+    }
+    this.listenForRenewals();
+    this.host.interrupted.renewed?.(offered);
+    this.host.interrupted.changed();
+  }
   private unmark(key: AgentKey, ids: readonly string[]) {
+    const waiting = this.signedOut.get(key);
+    for (const id of ids) {
+      waiting?.ids.delete(id);
+      this.offeredSignedIn.delete(`${key}:${id}`);
+    }
+    if (waiting && !waiting.ids.size) {
+      this.signedOut.delete(key);
+      this.listenForRenewals();
+    }
     const { [key]: turns = {}, ...rest } = this.turns;
     const kept = Object.fromEntries(
       Object.entries(turns).filter(([id]) => !ids.includes(id)),
@@ -4949,6 +5076,10 @@ export class AgentRunners {
     };
     let holds = 1;
     let outcome: WorkOutcome = { ok: true };
+    // The harness said the turn failed as it was signed out, or ran it.
+    let signedOut = false;
+    let worked = false;
+    const startedAt = ++this.turnCount;
     const halted = runner.turns.signal;
     let stopped!: () => void;
     const settled = new Promise<void>((resolve) => {
@@ -4966,6 +5097,8 @@ export class AgentRunners {
       typing?.();
       if (switched && mentionId)
         this.leave(runner.key, mentionId, entry(!!job.nativePlacement));
+      else if (resumable && signedOut && !outcome.ok)
+        this.keepSignedOut(runner.key, resumable);
       else if (resumable) this.unmark(runner.key, [resumable]);
     };
     const abort = () => {
@@ -4991,7 +5124,17 @@ export class AgentRunners {
             ? { errorCode: result.errorCode }
             : {}),
         };
+        signedOut ||= "signedOut" in result && result.signedOut === true;
       } else if (
+        result &&
+        typeof result === "object" &&
+        "ok" in result &&
+        result.ok === true &&
+        !("stopped" in result && result.stopped === true) &&
+        !("undelivered" in result && result.undelivered === true)
+      )
+        worked = true;
+      else if (
         result &&
         typeof result === "object" &&
         "stopped" in result &&
@@ -5003,6 +5146,10 @@ export class AgentRunners {
         work?.finish(outcome);
         stop();
         this.host.finished(agent.key);
+        // A later turn its harness ran shows it can sign in again.
+        const kept = this.signedOut.get(runner.key);
+        if (worked && outcome.ok && kept && startedAt > kept.at)
+          this.renewed([runner.key]);
       }
     };
     return {

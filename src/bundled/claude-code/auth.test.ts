@@ -207,6 +207,59 @@ it("counts a device-list key for ordinary agents, after the person's own setup",
   await expect(new ClaudeAuth(host().spawn).check()).resolves.toBeUndefined();
 });
 
+it("launches with a sign-in the person made in the Claude CLI once it is noticed, without a check", async () => {
+  const own = host({ loggedIn: false });
+  store(false);
+  const auth = new ClaudeAuth(own.spawn);
+  const launch = auth.authorize(own.spawn, true);
+  await expect(launch("claude", { env: ENV })).rejects.toThrow(
+    "Claude needs an Anthropic API key.",
+  );
+  own.status.own = { loggedIn: true, authMethod: "claude.ai" };
+  await expect(auth.login()).resolves.toBe("");
+  await launch("claude", { env: ENV });
+  expect(own.started.at(-1)).toEqual({ id: "claude", options: { env: ENV } });
+});
+
+it("tells a new sign-in of the person's own setup from the one before, and an expired one from none", async () => {
+  const own = host({ loggedIn: false });
+  const auth = new ClaudeAuth(own.spawn);
+  await expect(auth.login()).resolves.toBeUndefined();
+  const later = new Date(Date.now() + 60_000).toISOString();
+  own.status.own = {
+    loggedIn: true,
+    authMethod: "claude.ai",
+    loginExpiresAt: new Date(Date.now() - 1).toISOString(),
+  };
+  // Claude still says signed in, but by its own account the sign-in is over.
+  await expect(auth.login()).resolves.toBeUndefined();
+  own.status.own = { ...own.status.own, loginExpiresAt: later };
+  const first = await auth.login();
+  expect(first).toBeDefined();
+  await expect(auth.login()).resolves.toBe(first);
+  own.status.own = {
+    ...own.status.own,
+    loginExpiresAt: new Date(Date.now() + 120_000).toISOString(),
+  };
+  await expect(auth.login()).resolves.not.toBe(first);
+  // What Settings and setup show stays the same.
+  await expect(auth.check()).resolves.toEqual({});
+});
+
+it("rejects when Claude can't say which sign-in the person's own setup has, rather than reading it as signed out", async () => {
+  const own = host({ loggedIn: true, authMethod: "claude.ai" });
+  let broken = false;
+  const spawn: Spawn = (id, options) =>
+    broken ? Promise.reject(new Error("no process")) : own.spawn(id, options);
+  const auth = new ClaudeAuth(spawn);
+  await expect(auth.login()).resolves.toBe("");
+  broken = true;
+  await expect(auth.login()).rejects.toThrow();
+  broken = false;
+  own.status.own = { loggedIn: false };
+  await expect(auth.login()).resolves.toBeUndefined();
+});
+
 it("asks again until a key is saved, then once until it is saved or checked", async () => {
   const { spawn } = host();
   store(false);
@@ -350,13 +403,13 @@ it("points a refusal at both the saved key and the own setup while protected lau
     "Invalid API key · Please run /login",
   ])
     expect(auth.explainTurn(error, settings)).toBe(
-      `Claude could not authenticate. Protected agents use the API key in [Settings](${settings}): replace it there if it was revoked or ran out of credit. Other agents use your own Claude setup: fix it with the Claude CLI. Then try again.`,
+      `Claude could not authenticate. Protected agents use the API key in [Settings](${settings}): replace it there if it was revoked or ran out of credit. Other agents use your own Claude setup: fix it with the Claude CLI. Buzz offers to resume requests you sent once it works again.`,
     );
   // Once the key is removed, only the own setup is left to fix.
   await auth.clear();
   await auth.check();
   expect(auth.explainTurn("Invalid API key", settings)).toBe(
-    "Claude could not authenticate with your own Claude setup. Fix it with the Claude CLI, then try again.",
+    "Claude could not authenticate with your own Claude setup. Fix it with the Claude CLI; Buzz offers to resume requests you sent once it works again.",
   );
 });
 
@@ -493,7 +546,7 @@ it("points a refused own setup at the Claude CLI rather than a key", async () =>
     "Not logged in · Please run /login",
   ])
     expect(auth.explainTurn(error, settings)).toBe(
-      "Claude could not authenticate with your own Claude setup. Fix it with the Claude CLI, then try again.",
+      "Claude could not authenticate with your own Claude setup. Fix it with the Claude CLI; Buzz offers to resume requests you sent once it works again.",
     );
   expect(auth.explainTurn("Error: overloaded", settings)).toBe(
     "Error: overloaded",

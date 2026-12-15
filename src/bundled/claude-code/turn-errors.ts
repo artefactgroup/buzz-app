@@ -87,20 +87,20 @@ function explained(
   // An expired session is never the key's, so no key is offered for it; the
   // link is to review the setup, not a promise of signing in there.
   else if (expired)
-    text = `Claude's connection on this computer expired. Use the Claude CLI to make sure your connection is working, then try again. Open ${link} to review your Claude setup.`;
+    text = `Claude's connection on this computer expired. Use the Claude CLI to make sure your connection is working; Buzz offers to resume requests you sent once it does. Open ${link} to review your Claude setup.`;
   // Claude's words don't say which credential failed, except an expired
   // token, which is never the key's. Beside the person's own setup, a saved
   // key is still what protected launches use.
   else if (recovery.mode === "own-setup")
     text =
       recovery.savedKey && kind !== "oauth-token-expired"
-        ? `Claude could not authenticate. Protected agents use the API key in ${link}: replace it there if it was revoked or ran out of credit. Other agents use your own Claude setup: fix it with the Claude CLI. Then try again.`
-        : "Claude could not authenticate with your own Claude setup. Fix it with the Claude CLI, then try again.";
+        ? `Claude could not authenticate. Protected agents use the API key in ${link}: replace it there if it was revoked or ran out of credit. Other agents use your own Claude setup: fix it with the Claude CLI. Buzz offers to resume requests you sent once it works again.`
+        : "Claude could not authenticate with your own Claude setup. Fix it with the Claude CLI; Buzz offers to resume requests you sent once it works again.";
   else
     text =
       kind === "auth-rejected"
         ? `Anthropic rejected Claude's API key. It may have been revoked or run out of credit. Head to ${link} to replace it.`
-        : `Claude could not authenticate. Open ${link} to check its API key, or use the Claude CLI to set up your own connection. Then try again.`;
+        : `Claude could not authenticate. Open ${link} to check its API key, or use the Claude CLI to set up your own connection. Buzz offers to resume requests you sent once it works again.`;
   return { text, said: true };
 }
 
