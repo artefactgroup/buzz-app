@@ -71,6 +71,10 @@ export type RunnerHandleHost = {
    * channel is public; undefined as for `member`. Only a member may be
    * delivered to. */
   reads(agent: Agent, event: Pick<RelayEvent, "tags">): boolean | undefined;
+  /** The channels the agent's owner has muted in its community, by the
+   * owner's confirmed preferences: undefined while they load, null on a host
+   * that cannot read them. Without it, no host can. */
+  mutes?(agent: Agent): readonly string[] | null | undefined;
   /** Resolves listening metadata before an enabled watch is admitted. */
   resolveChannels?(
     agent: Agent,
@@ -362,13 +366,22 @@ function createRunnerAttention(
               const prior =
                 previous?.type === "interest" ? undefined : previous;
               const enabling = !prior?.enabled;
+              if (
+                value.type === "event" &&
+                value.channels === "muted" &&
+                (!host.mutes || host.mutes(agent) === null)
+              )
+                throw new AttentionError(
+                  "invalid-operation",
+                  "This app can't read your owner's muted channels, so a muted-channels watch would hear nothing here.",
+                );
               const channels =
-                value.type === "event" && value.channels !== "all"
+                value.type === "event" && Array.isArray(value.channels)
                   ? value.channels.filter(
                       (channel) =>
                         enabling ||
                         prior?.type !== "event" ||
-                        prior.channels === "all" ||
+                        !Array.isArray(prior.channels) ||
                         !prior.channels.includes(channel),
                     )
                   : [];

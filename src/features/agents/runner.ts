@@ -416,7 +416,11 @@ const streamOf = (
   key: AgentKey,
   { watch, slug, event }: Pick<WatchTrigger, "watch" | "slug" | "event">,
 ) =>
-  streamKey(key, slug, watch.channels === "all" ? undefined : channelOf(event));
+  streamKey(
+    key,
+    slug,
+    Array.isArray(watch.channels) ? channelOf(event) : undefined,
+  );
 /** Classifier calls a trigger's job makes before it queues. */
 const classifications = (trigger: Trigger) =>
   trigger.type === "watch" && trigger.watch.classifier
@@ -3279,7 +3283,19 @@ export class AgentRunners {
     >;
     const outcomes = Promise.all(
       inputs.map((input) =>
-        this.classify(runner, agent, classifier, input, live).catch((error) => {
+        this.classify(
+          runner,
+          agent,
+          classifier,
+          input,
+          // Each event is checked on its own: an unmuted one stops here even
+          // while the rest of its catch-up still runs.
+          () =>
+            live() &&
+            (trigger.type === "source" ||
+              !("event" in input) ||
+              watchMatches(trigger.watch, input.event, this.stillMuted(agent))),
+        ).catch((error) => {
           console.warn(
             `Agent ${agent.name} could not classify an event`,
             error,
@@ -3383,6 +3399,18 @@ export class AgentRunners {
     });
     return pass ? result : undefined;
   }
+  /** Whether the agent's owner muted a channel, undefined while unknown. */
+  private muted(agent: Agent) {
+    const mutes = this.host.mutes ? this.host.mutes(agent) : null;
+    return (channel: string) =>
+      mutes === undefined ? undefined : !!mutes?.includes(channel);
+  }
+  /** As `muted` for an event already taken muted: only a confirmed unmute
+   * lets it go, so mutes reloading lose nothing. */
+  private stillMuted(agent: Agent) {
+    const muted = this.muted(agent);
+    return (channel: string) => muted(channel) ?? true;
+  }
   /** What `event` wakes now, and whether other matching watches still wait
    * for its channel's roster to be confirmed. Mentions wake an agent only in
    * what the owner's app hears for the owner: an event it has only because
@@ -3425,8 +3453,23 @@ export class AgentRunners {
     const pending = !!agent.attentionPending;
     const waiting = !agent.attentionEnabled && (pending || this.starting());
     if (!agent.attentionEnabled && !waiting) return { triggers: [] };
-    const matches = this.watches(runner, agent).filter(
-      ({ slug, watch }) => !done.has(slug) && watchMatches(watch, event),
+    const muted = this.muted(agent);
+    const watches = this.watches(runner, agent).filter(
+      ({ slug }) => !done.has(slug),
+    );
+    // Unknown mutes are not taken as none: the event waits for them.
+    const channel = channelOf(event);
+    if (
+      channel &&
+      muted(channel) === undefined &&
+      watches.some(
+        ({ watch }) =>
+          watch.channels === "muted" && watchMatches(watch, event, () => true),
+      )
+    )
+      return { triggers: [], held: true };
+    const matches = watches.filter(({ watch }) =>
+      watchMatches(watch, event, muted),
     );
     // While its relay set is read, its watches may differ from the ones
     // here, so one none of them takes waits too: catch-up reads only up to
@@ -3516,6 +3559,7 @@ export class AgentRunners {
     }
     if (trigger.type !== "watch" && trigger.type !== "catch-up") return job;
     if (!agent.attentionEnabled) return undefined;
+    const still = this.stillMuted(agent);
     if (
       !job.matched ||
       job.matched.epoch !== runner.epoch ||
@@ -3527,7 +3571,7 @@ export class AgentRunners {
         ({ slug }) => slug === trigger.slug,
       );
       const events = trigger.events.filter(
-        ({ event }) => match && watchMatches(match.watch, event),
+        ({ event }) => match && watchMatches(match.watch, event, still),
       );
       if (!match || !events.length) return undefined;
       return {
@@ -3544,7 +3588,7 @@ export class AgentRunners {
     }
     const match = this.watches(runner, agent).find(
       ({ slug, watch }) =>
-        slug === trigger.slug && watchMatches(watch, trigger.event),
+        slug === trigger.slug && watchMatches(watch, trigger.event, still),
     );
     if (!match) return undefined;
     return {

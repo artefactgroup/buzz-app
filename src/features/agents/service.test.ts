@@ -12082,6 +12082,49 @@ it("runs once per matching watch, and passes a classifier watch it cannot classi
   expect(triggers[1]).not.toHaveProperty("interest");
 });
 
+it("hears a muted-channels watch only where the owner's confirmed mutes say", async () => {
+  const { service, run, emit, prefer } = await setup();
+  await service.create({ type: "example/echo", name: "Echo" });
+  await service.save(bot, { attentionEnabled: true });
+  await service.save(bot, {
+    attention: {
+      "watch/muted": {
+        type: "event",
+        interest_id: "default",
+        enabled: true,
+        since: 1,
+        channels: "muted",
+        kinds: [],
+      },
+    },
+  });
+  const heard = () =>
+    run.mock.calls
+      .map(([delivery]) => delivery.trigger)
+      .filter((trigger) => "slug" in trigger && trigger.slug === "watch/muted")
+      .map((trigger) => "event" in trigger && trigger.event.id[0]);
+  // Cached mutes are not yet the owner's: the event waits, unseen.
+  prefer({ status: "loading", cached: true, data: { muted: [channel] } });
+  emit({ events: [deploy("a")] });
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  expect(heard()).toEqual([]);
+  prefer({ status: "ready", data: { muted: [channel] } });
+  await vi.waitFor(() => expect(heard()).toEqual(["a"]));
+  // Unmuted, the channel is the owner's again.
+  prefer({ status: "ready", data: { muted: [] } });
+  emit({ events: [deploy("b")] });
+  await vi.waitFor(() =>
+    expect(
+      run.mock.calls.some(
+        ([delivery]) =>
+          "event" in delivery.trigger &&
+          delivery.trigger.event.id === deploy("b").id,
+      ),
+    ).toBe(true),
+  );
+  expect(heard()).toEqual(["a"]);
+});
+
 /** The community of the agent `classifiedAgent` makes. */
 const agentRelay = "wss://relay.example.test";
 /** Native TypeSafe: the saved key, and the answers the test sets. */
@@ -24008,6 +24051,7 @@ it("fences workspace discovery when its community binding changes during the rea
         await gate.promise;
       },
       writable: true,
+      subscribe: () => () => {},
       snapshot: () => ({
         status: "ready",
         data: { sections: [{ id: "work", name: "Private name" }] },

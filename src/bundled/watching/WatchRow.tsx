@@ -153,7 +153,9 @@ export function createWatchComponents({
             target:
               watch.channels === "all"
                 ? "All joined channels"
-                : watch.channels.map(name).join(", "),
+                : watch.channels === "muted"
+                  ? "Muted channels"
+                  : watch.channels.map(name).join(", "),
           };
         case "timer":
           return {
@@ -242,9 +244,11 @@ export function createWatchComponents({
                           {watch.type === "event"
                             ? watch.channels === "all"
                               ? "All channels"
-                              : watch.channels.length === 1
-                                ? name(watch.channels[0] ?? "")
-                                : `${watch.channels.length} channels`
+                              : watch.channels === "muted"
+                                ? "Muted channels"
+                                : watch.channels.length === 1
+                                  ? name(watch.channels[0] ?? "")
+                                  : `${watch.channels.length} channels`
                             : (shown?.target ?? type)}
                         </span>
                       </Button>
@@ -267,18 +271,20 @@ export function createWatchComponents({
                             <dd>
                               {watch.channels === "all"
                                 ? "All joined channels"
-                                : watch.channels.map((channel) => (
-                                    <div
-                                      key={channel}
-                                      className="attention-destination-label"
-                                    >
-                                      {h(channelIcon(find(channel)), {
-                                        size: 16,
-                                        "aria-hidden": true,
-                                      })}
-                                      {name(channel)}
-                                    </div>
-                                  ))}
+                                : watch.channels === "muted"
+                                  ? "Muted channels"
+                                  : watch.channels.map((channel) => (
+                                      <div
+                                        key={channel}
+                                        className="attention-destination-label"
+                                      >
+                                        {h(channelIcon(find(channel)), {
+                                          size: 16,
+                                          "aria-hidden": true,
+                                        })}
+                                        {name(channel)}
+                                      </div>
+                                    ))}
                             </dd>
                           </div>
                           <div>
@@ -555,7 +561,7 @@ export function createWatchComponents({
                       watch.type === "source"
                         ? label.text
                         : watch.type === "event"
-                          ? `New messages in ${watch.channels === "all" ? "all joined channels" : watch.channels.map(name).join(", ")}${watch.classifier ? ", filtered for relevance" : ""}.`
+                          ? `New messages in ${watch.channels === "all" ? "all joined channels" : watch.channels === "muted" ? "muted channels" : watch.channels.map(name).join(", ")}${watch.classifier ? ", filtered for relevance" : ""}.`
                           : `${description.title}. ${watch.prompt}`,
                     )}
                 {!shown?.details && label.url && (

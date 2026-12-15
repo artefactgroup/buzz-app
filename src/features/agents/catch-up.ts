@@ -464,9 +464,9 @@ function streamsMade(agent: Pick<Agent, "key" | "attention">) {
   ];
   for (const { slug, value } of Object.values(agent.attention)) {
     if (value.type !== "event") continue;
-    for (const channel of value.channels === "all"
-      ? [undefined]
-      : value.channels)
+    for (const channel of Array.isArray(value.channels)
+      ? value.channels
+      : [undefined])
       streams.push({
         key: streamKey(agent.key, slug, channel),
         slug,
