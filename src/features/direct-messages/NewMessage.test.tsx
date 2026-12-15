@@ -39,6 +39,7 @@ import {
   publicKeyLabels,
 } from "../../shared/identity/public-key";
 import type { RelaySession } from "../relay/session";
+import type { PresenceStatus } from "../presence/presence";
 import { NewMessage } from "./NewMessage";
 import { readView, writeView } from "../../shared/view-state";
 import { mentionDraft } from "../messages/mention-draft";
@@ -169,6 +170,7 @@ function setup({ archived = [] as string[] } = {}) {
     }),
   };
   const sidebarPreferences = { setStar: vi.fn(async () => []) };
+  const statuses = new Map<string, PresenceStatus>();
   const session = {
     viewer: "f".repeat(64),
     directMessages,
@@ -196,6 +198,11 @@ function setup({ archived = [] as string[] } = {}) {
       ensure: async () => {},
     },
     media: (url: string) => url,
+    presence: {
+      status: (pubkey: string) => statuses.get(pubkey) ?? "unknown",
+      subscribe: () => () => {},
+      limited: () => false,
+    },
   } as unknown as RelaySession;
   const onOpenThread = vi.fn();
   const onStarted = vi.fn();
@@ -298,6 +305,7 @@ function setup({ archived = [] as string[] } = {}) {
   };
   return {
     session,
+    statuses,
     profiles,
     channels,
     directMessages,
@@ -605,6 +613,20 @@ it("highlights the first typed match, so Enter adds it, and keeps it as results 
   expect(first).toHaveAttribute("aria-selected", "true");
   await t.user.keyboard("{Enter}");
   expect(screen.getByRole("button", { name: "Remove Avery" })).toBeVisible();
+});
+
+it("shows whether a person is online while choosing them and once chosen", async () => {
+  const t = setup();
+  t.statuses.set(people[0]?.pubkey ?? "", "online");
+  t.statuses.set(people[2]?.pubkey ?? "", "away");
+  t.mount();
+  await screen.findByRole("option", { name: "Person 3, away" });
+  await t.user.click(
+    await screen.findByRole("option", { name: "Person 1, online" }),
+  );
+  expect(
+    screen.getByRole("button", { name: "Remove Person 1" }).parentElement,
+  ).toHaveTextContent("Person 1, online");
 });
 
 it("orders typed matches by exact name, earlier choice, relationship, then usage, and underlines them", async () => {
