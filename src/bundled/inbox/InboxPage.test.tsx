@@ -2597,6 +2597,49 @@ it.each(["button", "menu"] as const)(
   },
 );
 
+it("follows and unfollows a row's thread from its menu, with Undo", async () => {
+  const h = fixture({ withDm: true });
+  render(h.view, { wrapper: ToastProvider });
+  await waitFor(() => expect(rows()).toHaveLength(3));
+  const row = (preview: string) => {
+    const item = rows().find((entry) => entry.textContent?.includes(preview));
+    if (!item) throw new Error(`Missing ${preview} row`);
+    return within(item).getByRole("button", { name: /^Open / });
+  };
+  const choose = async (preview: string, action: string) => {
+    fireEvent.contextMenu(row(preview));
+    fireEvent.click(await screen.findByRole("menuitem", { name: action }));
+    await waitFor(() =>
+      expect(screen.queryByRole("menu")).not.toBeInTheDocument(),
+    );
+  };
+  // Replying in a thread follows it; leaving drops its replies from Activity.
+  await choose("A thread update", "Unfollow thread");
+  await waitFor(() => expect(rows()).toHaveLength(2));
+  fireEvent.click(
+    await screen.findByRole("button", { name: "Undo", hidden: true }),
+  );
+  await waitFor(() => expect(rows()).toHaveLength(3));
+  await choose("A thread update", "Unfollow thread");
+  // A channel message offers to follow the thread it would start.
+  await choose("Please review", "Follow thread");
+  await screen.findByText("Following thread");
+  fireEvent.contextMenu(row("Please review"));
+  expect(
+    await screen.findByRole("menuitem", { name: "Unfollow thread" }),
+  ).toBeInTheDocument();
+  fireEvent.keyDown(document.activeElement ?? document.body, {
+    key: "Escape",
+  });
+  await waitFor(() =>
+    expect(screen.queryByRole("menu")).not.toBeInTheDocument(),
+  );
+  // A DM has no threads to follow, as in its messages' own menu.
+  fireEvent.contextMenu(row("A direct reply"));
+  await screen.findByRole("menuitem", { name: /^Mark as/ });
+  expect(screen.queryByRole("menuitem", { name: /follow thread/i })).toBeNull();
+});
+
 it("with Unread off, Mark as read offers no Undo and keeps focus on its row", async () => {
   const h = fixture();
   render(h.view, { wrapper: ToastProvider });
@@ -2695,7 +2738,7 @@ it("Mark as read under Unread moves focus to the next row as its row leaves", as
   );
 });
 
-it("a saving read leaves an unread row's one action in its menu, disabled", async () => {
+it("a saving read leaves an unread row's read action in its menu, disabled", async () => {
   const h = fixture();
   render(h.view);
   await waitFor(() => expect(rows()).toHaveLength(2));
@@ -2712,13 +2755,15 @@ it("a saving read leaves an unread row's one action in its menu, disabled", asyn
     ).toBeInTheDocument();
     const action = await openRowMenu("context", "Mark as read");
     expect(action).toHaveAttribute("aria-disabled", "true");
-    expect(screen.getAllByRole("menuitem")).toEqual([action]);
+    expect(screen.getAllByRole("menuitem", { name: /^Mark as/ })).toEqual([
+      action,
+    ]);
   } finally {
     await act(async () => release());
   }
 });
 
-// The menu's action is the one that applied when it opened. A row that changes
+// The menu's read action is the one that applied when it opened. A row that changes
 // state under the open menu keeps that item, disabled, rather than reversing
 // it under the pointer.
 it.each(["context", "keyboard"] as const)(
@@ -2750,7 +2795,9 @@ it.each(["context", "keyboard"] as const)(
     // The open menu hides the page from role queries, so read the row's state.
     await waitFor(() => expect(row).toHaveAttribute("data-unread"));
     expect(row).toBeInTheDocument();
-    expect(screen.getAllByRole("menuitem")).toEqual([action]);
+    expect(screen.getAllByRole("menuitem", { name: /^Mark as/ })).toEqual([
+      action,
+    ]);
     expect(action).toHaveTextContent("Mark as unread");
     expect(action).toHaveAttribute("aria-disabled", "true");
     const before = h.journal();
@@ -2773,7 +2820,9 @@ it("a row read elsewhere under its open menu leaves Mark as read in place, disab
   await markRead(h, "room");
   await waitFor(() => expect(row).not.toHaveAttribute("data-unread"));
   expect(row).toBeInTheDocument();
-  expect(screen.getAllByRole("menuitem")).toEqual([action]);
+  expect(screen.getAllByRole("menuitem", { name: /^Mark as/ })).toEqual([
+    action,
+  ]);
   expect(action).toHaveTextContent("Mark as read");
   expect(action).toHaveAttribute("aria-disabled", "true");
   const before = h.journal();

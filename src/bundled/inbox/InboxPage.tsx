@@ -14,6 +14,7 @@ import {
 import type { RelayData } from "../../features/relay/service";
 import type { RelaySession } from "../../features/relay/session";
 import type { InboxItem } from "../../features/relay/inbox";
+import type { ChannelSummary } from "../../features/relay/contracts";
 import type {
   PageTabsProps,
   PageTabTarget,
@@ -57,6 +58,8 @@ import {
 } from "../../shared/design-system/ui/PanelHeader";
 import {
   BellIcon,
+  BellMinusIcon,
+  BellPlusIcon,
   CheckIcon,
   EnvelopeIcon,
   EnvelopeOpenIcon,
@@ -142,6 +145,31 @@ const targetOf = (item: InboxItem) => ({
 // A press on one of these, or one of these keys, chooses something else.
 const CHOICES =
   'a[href], button, input, select, textarea, summary, [contenteditable="true"], [contenteditable=""], [role="button"], [role="tab"], [role="link"], [role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"], [role="option"], [role="checkbox"], [role="radio"], [role="switch"]';
+/** A row whose menu is opening or open, with the state its actions show. */
+type MenuTarget = {
+  id: string;
+  unread: boolean;
+  follow?: { rootId: string; following: boolean };
+};
+
+/** The thread a row's menu follows: its thread, or the one its top-level
+ * message would start. None in a DM, for a reply whose root is unknown, or
+ * where a message's own menu offers none (a channel not joined or not
+ * current). */
+function followRoot(item: InboxItem, channel: ChannelSummary | undefined) {
+  if (
+    !channel ||
+    channel.channelType === "dm" ||
+    channel.cached ||
+    (channel.readOnly && channel.viewerRole !== "guest") ||
+    item.rootUnknown
+  )
+    return;
+  if (item.target.kind === "thread") return item.target.rootId;
+  if (item.target.kind === "message")
+    return item.rootId ?? item.target.messageId;
+}
+
 const CHOICE_KEYS = new Set(["Enter", " ", "Escape", "ContextMenu"]);
 const MODIFIER_KEYS = new Set([
   "Shift",
@@ -594,17 +622,14 @@ function InboxList({
   const [pending, setPending] = useState(false);
   const [refreshAfterRoster, setRefreshAfterRoster] = useState(false);
   const [error, setError] = useState<string>();
-  /** `unread` is the row's read state when its menu opened, which fixes the
-   * menu's one read action for as long as it stays open. */
-  const [menu, setMenu] = useState<{
-    id: string;
-    unread: boolean;
-    anchor?: HTMLElement;
-  }>();
+  /** `unread` is the row's read state when its menu opened, and `follow` its
+   * thread's follow state then, which fix the menu's actions for as long as
+   * it stays open. */
+  const [menu, setMenu] = useState<MenuTarget & { anchor?: HTMLElement }>();
   /** The menu that is closing, whose action stays while it animates out. */
   const [closing, setClosing] = useState<typeof menu>();
   /** The row a context gesture pressed, until Base UI decides to open. */
-  const pressed = useRef<{ id: string; unread: boolean }>(undefined);
+  const pressed = useRef<MenuTarget>(undefined);
   const active = useRef(false);
   const busy = useRef(false);
   const failedMutation = useRef<
@@ -1258,19 +1283,54 @@ function InboxList({
       />
     </header>
   );
-  // The message row under a press or key, with its read state then.
-  const menuTarget = (element: Element) => {
+  // The message row under a press or key, with its read and follow state then.
+  const menuTarget = (element: Element): MenuTarget | undefined => {
     const id = element.closest<HTMLElement>("li[data-inbox-menu]")?.dataset
       .inboxRow;
     const item = id ? visible.find((entry) => entry.id === id) : undefined;
-    return item && { id: item.id, unread: hasUnread(item) };
+    if (!item) return;
+    const rootId = followRoot(item, channelById.get(item.channelId));
+    return {
+      id: item.id,
+      unread: hasUnread(item),
+      ...(rootId && {
+        follow: {
+          rootId,
+          following: session.unread.following(item.channelId, rootId),
+        },
+      }),
+    };
   };
+  /** Saves a thread follow from a row's menu. Unfollowing can drop the row
+   * from Activity, so each change offers its undo. */
+  function saveFollow(
+    channelId: string,
+    rootId: string,
+    following: boolean,
+    undoable = true,
+  ) {
+    session.unread.follow(channelId, rootId, following).then(
+      () => {
+        if (!undoable) return;
+        notify(
+          following ? "Following thread" : "Unfollowed thread",
+          "success",
+          {
+            label: "Undo",
+            onClick: () => saveFollow(channelId, rootId, !following, false),
+          },
+        );
+      },
+      () => notify("Couldn't save thread follow", "error"),
+    );
+  }
   const press = (element: Element) => {
     pressed.current = menuTarget(element);
     return pressed.current;
   };
   const shown = menu ?? closing;
   const shownItem = shown && visible.find((item) => item.id === shown.id);
+  const shownFollow = shown?.follow;
   const shownIdentity =
     shownItem &&
     rowIdentity(
@@ -1596,11 +1656,12 @@ function InboxList({
                 }
                 anchor={menu?.anchor}
               >
-                {/* One action, for the row's read state when the menu
+                {/* The read action, for the row's read state when the menu
                     opened. It stays, disabled, when it cannot run, so
                     the menu is never empty. That includes the row's
                     state changing under the open menu: the item keeps
-                    its label rather than reversing under the pointer. */}
+                    its label rather than reversing under the pointer, as
+                    the follow action does. */}
                 {shown && shownItem && (
                   <MenuItem
                     disabled={
@@ -1622,6 +1683,28 @@ function InboxList({
                       )}
                     </MenuIcon>
                     {shown.unread ? "Mark as read" : "Mark as unread"}
+                  </MenuItem>
+                )}
+                {shownFollow && shownItem && (
+                  <MenuItem
+                    onClick={() =>
+                      saveFollow(
+                        shownItem.channelId,
+                        shownFollow.rootId,
+                        !shownFollow.following,
+                      )
+                    }
+                  >
+                    <MenuIcon>
+                      {shownFollow.following ? (
+                        <BellMinusIcon size={14} />
+                      ) : (
+                        <BellPlusIcon size={14} />
+                      )}
+                    </MenuIcon>
+                    {shownFollow.following
+                      ? "Unfollow thread"
+                      : "Follow thread"}
                   </MenuItem>
                 )}
               </MenuPopup>

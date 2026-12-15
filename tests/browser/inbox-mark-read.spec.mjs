@@ -110,8 +110,11 @@ test("Activity filter choices combine, persist, and hold menu focus through row 
   await unreadSwitch(inbox).click();
   await rows.getByRole("button", { name: /^Open / }).focus();
   await page.keyboard.press("Shift+F10");
-  // An unread row offers only Mark as read.
-  await expect(page.getByRole("menuitem")).toHaveText(["Mark as read"]);
+  // An unread row offers Mark as read, not Mark unread.
+  await expect(page.getByRole("menuitem")).toHaveText([
+    "Mark as read",
+    "Unfollow thread",
+  ]);
   await page
     .getByRole("menuitem", { name: "Mark as read", exact: true })
     .click();
