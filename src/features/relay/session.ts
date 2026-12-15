@@ -1,3 +1,4 @@
+import { createGroupMentions } from "./group-mentions";
 import { threadReference } from "./thread-reference";
 import type { LocalAgentSource } from "../agents/local-activity";
 // FOUNDATION: One relay session owns reads, local intent, delivery and shared views.
@@ -1845,6 +1846,10 @@ export function createRelaySession(
       ),
     );
   unreadRevision = unread.eventsRevision;
+  // Mentionable groups: read on demand by the composer, resolved at send.
+  const groupMentions = createGroupMentions(
+    channels.queries.findMentionableGroups,
+  );
   const inboxFeed = createInboxFeed({
     reactionReader: {
       read: (filters, settings) =>
@@ -3993,6 +3998,9 @@ export function createRelaySession(
               return row && { row, events };
             }
           : undefined,
+        groupMentions.available
+          ? (content) => groupMentions.resolve(content)
+          : undefined,
       ),
       /** UI eligibility only; signing/publication recheck the same role proof. */
       canRetry(event: Pick<EventData, "kind" | "tags">) {
@@ -4219,6 +4227,7 @@ export function createRelaySession(
     agentLibrary: agentLibrary.queries,
     agentChoices,
     inboxFeed,
+    groupMentions,
     workflows: workflows.capability,
     repositories,
     projectGit: transport?.projectGit
@@ -5529,6 +5538,7 @@ export function createRelaySession(
       threadFollows.dispose();
       unread.dispose();
       inboxFeed.dispose();
+      groupMentions.dispose();
       writes?.dispose();
       requests.dispose();
       channels.dispose();
