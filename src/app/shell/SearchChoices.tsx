@@ -579,7 +579,10 @@ export function SearchChoices({
       ?.querySelector("[data-search-cut]")
       ?.getBoundingClientRect();
     const top = Math.max(view.top, heading?.bottom ?? view.top);
-    return box.bottom > top && box.top < view.bottom;
+    // The scrollport ends above the bottom border, at a fractional edge.
+    const bottom =
+      view.bottom - parseFloat(getComputedStyle(content).borderBottomWidth);
+    return box.bottom > top && box.top < bottom;
   };
   const keepPlace = () => {
     const content = resultsContent.current;

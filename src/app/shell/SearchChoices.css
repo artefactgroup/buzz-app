@@ -75,6 +75,14 @@
     margin-block: var(--space-2) 0;
     margin-inline: calc(-1 * var(--space-1));
     padding: var(--space-1) var(--space-1) var(--space-3);
+    /* Keep the scrollbar clear of the dialog's rounded bottom corner. */
+    border-bottom: calc(var(--space-3) - var(--dialog-ring-room)) solid
+      transparent;
+    padding-bottom: var(--dialog-ring-room);
+
+    @media (forced-colors: active) {
+      border-bottom-color: Canvas;
+    }
   }
 
   .search-palette-results {
@@ -419,7 +427,8 @@
     min-height: 0;
     margin-block: var(--space-3);
     overflow: clip;
-    border-radius: var(--radius-control);
+    /* Corners stay within the preview's scrollbar inset, so it clears them. */
+    border-radius: var(--radius-chip);
     background: var(--surface-inset-subtle);
   }
   .search-peek-preview {
@@ -427,6 +436,14 @@
     min-height: 0;
     overflow-y: auto;
     padding: var(--space-4);
+    /* Keep the scrollbar inside the pane's rounded corners. */
+    border-block: calc(var(--space-4) - var(--dialog-ring-room)) solid
+      transparent;
+    padding-block: var(--dialog-ring-room);
+
+    @media (forced-colors: active) {
+      border-block-color: Canvas;
+    }
   }
   .search-peek-card {
     display: flex;

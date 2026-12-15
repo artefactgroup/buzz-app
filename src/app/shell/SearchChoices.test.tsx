@@ -21,9 +21,11 @@ import {
 const ROW = 40;
 const VIEW = 200;
 let scrollTop = 0;
+let bottomBorder = 0;
 // jsdom has no layout: rows stack 40px apart in a 200px scrolled view.
 beforeEach(() => {
   scrollTop = 0;
+  bottomBorder = 0;
   run.mockClear();
   vi.stubGlobal(
     "ResizeObserver",
@@ -46,6 +48,15 @@ beforeEach(() => {
       if (this.classList.contains("search-palette-scroll")) scrollTop = value;
     },
   });
+  Object.defineProperty(HTMLElement.prototype, "clientHeight", {
+    configurable: true,
+    get() {
+      // Like the browser, an integer that can round past the real clip.
+      return this.classList.contains("search-palette-scroll")
+        ? Math.round(VIEW - bottomBorder)
+        : 0;
+    },
+  });
   vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(
     function (this: HTMLElement) {
       const index = [...document.querySelectorAll('[role="option"]')].indexOf(
@@ -63,6 +74,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
   Reflect.deleteProperty(HTMLElement.prototype, "scrollIntoView");
   Reflect.deleteProperty(HTMLElement.prototype, "scrollTop");
+  Reflect.deleteProperty(HTMLElement.prototype, "clientHeight");
 });
 
 const run = vi.fn();
@@ -106,6 +118,34 @@ it("forgets a highlight scrolled out of view, so Enter never opens a hidden row"
   render(choices(place));
   expect(screen.queryByRole("option", { selected: true })).toBeNull();
   fireEvent.keyDown(screen.getByRole("combobox"), { key: "Enter" });
+  expect(run).not.toHaveBeenCalled();
+});
+
+it.each([
+  [8, 4],
+  // The row starts 0.2px past the clip, short of the rounded client edge.
+  [8.4, 8.2],
+])("drops a highlight scrolled behind a %spx bottom border", (border, top) => {
+  bottomBorder = border;
+  render(choices({ top: 0, key: "" }));
+  const field = screen.getByRole("combobox");
+  for (let step = 0; step < 5; step++)
+    fireEvent.keyDown(field, { key: "ArrowDown" });
+  expect(screen.getByRole("option", { name: "channel-5" })).toHaveAttribute(
+    "aria-selected",
+    "true",
+  );
+  const scroller = document.querySelector<HTMLElement>(
+    ".search-palette-scroll",
+  );
+  if (!scroller) throw new Error("No results scroller");
+  scroller.style.borderBottom = `${border}px solid transparent`;
+  // The row starts inside the border, below the visible list.
+  fireEvent.wheel(scroller);
+  scrollTop = top;
+  fireEvent.scroll(scroller);
+  expect(screen.queryByRole("option", { selected: true })).toBeNull();
+  fireEvent.keyDown(field, { key: "Enter" });
   expect(run).not.toHaveBeenCalled();
 });
 

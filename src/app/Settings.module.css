@@ -111,7 +111,8 @@
   margin-block-end: calc(-1 * var(--dialog-padding));
 }
 .navigationPane[data-plugin-catalog] {
-  height: calc(100% + 2 * var(--dialog-padding));
+  /* End above the dialog's rounded bottom corner, at the scrollport's inset. */
+  height: calc(100% + 2 * var(--dialog-padding) - var(--dialog-scroll-inset));
   min-height: 0;
   margin: calc(-1 * var(--dialog-padding));
 }
@@ -133,6 +134,7 @@
 .navigationPane[data-plugin-catalog] .detail[data-integrated] {
   overflow-y: auto;
   padding: var(--dialog-padding);
+  padding-bottom: calc(var(--dialog-padding) - var(--dialog-scroll-inset));
 }
 
 .pluginHeading > [class~="buzz-content-header"] {

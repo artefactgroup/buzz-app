@@ -90,7 +90,7 @@ for (const layout of ["flow", "padded", "compact", "wide"]) {
                 ? bounds.top + parseFloat(style.paddingTop) / 2
                 : region === "beside"
                   ? button.top + button.height / 2
-                  : button.bottom + 6;
+                  : button.bottom + 3;
             popup.scrollTop +=
               field.getBoundingClientRect().top + field.clientHeight / 2 - y;
             return {
@@ -296,8 +296,107 @@ for (const feature of ["forced-colors", "prefers-reduced-transparency"]) {
     ).toBe(true);
     await page.getByRole("button", { name: "Save", exact: true }).click();
     await expect(page.getByLabel("Saved count")).toHaveText("1");
+    if (feature !== "forced-colors") return;
+    // The scrollbar inset bands paint as the dialog's own background.
+    const box = await page.getByRole("dialog").boundingBox();
+    const strip = (x, y) =>
+      page.screenshot({ clip: { x, y, width: 20, height: 2 } });
+    const fill = await strip(box.x + 4, box.y + box.height / 2);
+    expect(await strip(box.x + 40, box.y + 8)).toEqual(fill);
+    expect(await strip(box.x + 40, box.y + box.height - 10)).toEqual(fill);
+    // A focused destination preview card still shows its focus ring.
+    await page.keyboard.press("Escape");
+    const card = await page.evaluateHandle(() => {
+      const link = document.createElement("a");
+      link.className = "buzz-preview-card";
+      link.dataset.destination = "";
+      link.dataset.buzzUi = "";
+      link.tabIndex = 0;
+      link.href = "#preview";
+      link.textContent = "Preview";
+      link.style.cssText = "position: fixed; top: 40px; left: 40px";
+      document.body.append(link);
+      return link;
+    });
+    const area = { x: 20, y: 20, width: 200, height: 100 };
+    const resting = await page.screenshot({ clip: area });
+    await card.evaluate((link) => {
+      document.documentElement.dataset.keyboardNavigation = "";
+      link.focus({ focusVisible: true });
+    });
+    expect(await page.screenshot({ clip: area })).not.toEqual(resting);
   });
 }
+
+test("a dialog at 80% interface size leaves room for the last control's focus ring", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 500 });
+  await page.goto(`${fixture}?layout=navigation&scale=0.8`);
+  const dialog = await settledDialog(page);
+  const field = dialog.getByRole("textbox", { name: "Field 16", exact: true });
+  const room = await field.evaluate((input) => {
+    const pane = input.closest(".buzz-dialog-navigation-detail");
+    pane.scrollTop = pane.scrollHeight;
+    const end =
+      pane.getBoundingClientRect().bottom -
+      parseFloat(getComputedStyle(pane).borderBottomWidth);
+    return end - input.getBoundingClientRect().bottom;
+  });
+  // The ring is 2px wide with a 2px offset.
+  expect(room).toBeGreaterThanOrEqual(4);
+});
+
+test("a scrolling dialog keeps its scrollport clear of the rounded corners", async ({
+  page,
+}) => {
+  for (const width of [1280, 480]) {
+    await page.setViewportSize({ width, height: 400 });
+    await page.goto(`${fixture}?layout=flow`);
+    const dialog = await settledDialog(page);
+    const corner = await dialog.evaluate((popup) => {
+      const style = getComputedStyle(popup);
+      const radius = parseFloat(style.borderTopRightRadius);
+      // The scrollport starts below the block border; the curve reaches this
+      // far in from the side at that depth.
+      const depth = Math.min(parseFloat(style.borderTopWidth), radius);
+      const curve = radius - Math.sqrt(radius ** 2 - (radius - depth) ** 2);
+      return {
+        scrolls: popup.scrollHeight > popup.clientHeight,
+        clear: parseFloat(style.borderRightWidth) >= curve,
+      };
+    });
+    expect(corner).toEqual({ scrolls: true, clear: true });
+  }
+});
+
+test("a fitting dialog stays still and Save keeps its place at the end of a scroll", async ({
+  page,
+}) => {
+  for (const width of [850, 480]) {
+    await page.setViewportSize({ width, height: 400 });
+    await page.goto(`${fixture}?layout=header-only`);
+    const fitting = await settledDialog(page);
+    expect(
+      await fitting.evaluate(
+        (popup) => popup.scrollHeight - popup.clientHeight,
+      ),
+    ).toBe(0);
+    await page.goto(`${fixture}?layout=flow`);
+    const dialog = await settledDialog(page);
+    const save = dialog.getByRole("button", { name: "Save", exact: true });
+    const before = await save.boundingBox();
+    await dialog.evaluate((popup) => {
+      popup.scrollTop = popup.scrollHeight;
+    });
+    await expect.poll(() => save.boundingBox()).toEqual(before);
+    await page.mouse.click(
+      before.x + before.width / 2,
+      before.y + before.height / 2,
+    );
+    await expect(page.getByLabel("Saved count")).toHaveText("1");
+  }
+});
 
 test("overflowing sticky footer accepts wheel input over gaps and reveals keyboard focus", async ({
   page,

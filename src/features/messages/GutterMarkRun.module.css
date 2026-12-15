@@ -164,6 +164,7 @@
 .preview {
   width: min(22rem, var(--available-width, 100vw));
   max-width: calc(100vw - var(--space-4));
+  border-block-width: 1px;
   padding: var(--space-1);
   gap: 0;
 }

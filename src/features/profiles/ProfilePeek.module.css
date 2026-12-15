@@ -2,6 +2,7 @@
   width: 14rem;
   --floating-radius: var(--radius-panel);
   --floating-inset: var(--space-half);
+  border-block-width: 1px;
   padding: var(--floating-inset);
 }
 /* The profile panel replaces the preview; fading both would overlap them. */
