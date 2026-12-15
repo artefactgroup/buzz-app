@@ -4,12 +4,11 @@ import {
   NEEDS_HISTORY_CHOICE,
   validDirectMessageParticipants,
 } from "./direct-message-policy";
-import { foldProfiles } from "./profiles";
 import type { ChannelQueries } from "./contracts";
 import type { ReadTransport } from "./transport";
 import type { RelayReader } from "./reader";
 import type { Outbox } from "./outbox";
-import type { ProfileSearch } from "./profile-search";
+import { searchedProfiles, type ProfileSearch } from "./profile-search";
 import type { ProfileQueries } from "./profile-directory";
 import { hasEventProof, newer, type RelayEvent } from "./events";
 import { typedPublicKey } from "../../shared/identity/public-key";
@@ -163,7 +162,7 @@ export function createDirectMessages(
             );
       active.throwIfAborted();
       return {
-        people: [...foldProfiles(events)]
+        people: [...searchedProfiles(events, verifiedAuthority())]
           .filter(([pubkey]) => pubkey !== transport?.viewer)
           .map(
             ([pubkey, { name, username, picture, isAgent, ownerPubkey }]) => ({

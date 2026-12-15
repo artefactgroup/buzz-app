@@ -765,6 +765,46 @@ describe("verified names for a search page", () => {
     },
   );
 
+  it("finds a person the relay verified who has no profile", async () => {
+    const viewer = keypair(),
+      relay = keypair(),
+      stranger = keypair(),
+      fake = keypair(),
+      forged = keypair();
+    const owner = createRelaySession({
+      viewer: viewer.pubkey,
+      relayAuthor: relay.pubkey,
+      media: () => undefined,
+      query: async () => [],
+      searchProfiles: async () =>
+        [
+          assertion(relay, fake.pubkey, { display: "fname" }),
+          assertion(stranger, forged.pubkey, { display: "fname" }),
+        ].map((event) => eventDto(event)),
+      verifiedProfiles: {
+        pubkey: relay.pubkey,
+        multipleIssuers: false,
+        searchable: true,
+      },
+    });
+    try {
+      const signal = new AbortController().signal;
+      const { people } = await owner.session.directMessages.people(
+        "fna",
+        1,
+        signal,
+      );
+      expect(people.map(({ pubkey }) => pubkey)).toEqual([fake.pubkey]);
+      const verified = await owner.session.directMessages.verified(
+        [fake.pubkey],
+        signal,
+      );
+      expect(verified?.profiles.get(fake.pubkey)?.username).toBe("fname");
+    } finally {
+      owner.dispose();
+    }
+  });
+
   const changes: [string, () => VerifiedProfileAuthority | undefined][] = [
     ["withdrawn", () => undefined],
     ["rotated", () => ({ pubkey: keypair().pubkey, multipleIssuers: false })],
