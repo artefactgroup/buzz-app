@@ -1,10 +1,10 @@
-import { messageCopyLink } from "../messages/message-copy";
+import { messageBuzzLink } from "../messages/message-copy";
 import { messageListOf } from "../messages/message-selection";
 import { parseBuzzLink } from "../navigation/buzz-links";
 import { safeLinkUrl } from "../relay/message-content";
 import { plainText } from "../markdown/plain-text";
 
-/** Resolve the same address that the target's Copy link action exposes. */
+/** Resolve a dropped item to a link for the Ask draft. */
 export function askContextTarget(node: Element | null, scope: string) {
   if (!node || node.closest("[inert], [hidden]")) return;
   // Linkable objects, including contributed sidebar rows, can expose their
@@ -62,7 +62,8 @@ export function askContextTarget(node: Element | null, scope: string) {
   const owner = messageListOf(listElement);
   if (owner?.list.scope !== scope) return;
   const row = owner.list.row(id);
-  const link = row && messageCopyLink(row, scope);
+  // Keep the internal message reference so Ask can save it as a post-back source.
+  const link = row && messageBuzzLink(row, scope);
   if (link)
     return {
       element,
