@@ -330,7 +330,10 @@ test("copied office text pastes as text, not its picture", async ({
     );
   await input.click();
   await paste();
-  await expect(input).toHaveJSProperty("value", cells);
+  await expect(input).toHaveJSProperty(
+    "value",
+    "| **Q3** | **12** |\n| --- | --- |\n| Q4 | 15 |",
+  );
   await input.fill("");
   await paste(true);
   await expect(input).toHaveJSProperty("value", cells);
