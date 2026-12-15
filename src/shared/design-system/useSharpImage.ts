@@ -112,21 +112,23 @@ function drawnBox({ contentRect }: ResizeObserverEntry) {
 }
 
 /** Hands `use` a copy of `src` shrunk to `element`'s drawn size in device
- * pixels whenever that is smaller than the original, again after a resize or
- * a move to a display of another density, until the returned stop runs. */
+ * pixels, or undefined once the original is no bigger than that, again after
+ * a resize or a move to a display of another density, until the returned stop
+ * runs. Only the latest size's copy is handed over. */
 function sharpenWhileShown(
   element: HTMLImageElement,
   src: string,
-  use: (url: string) => void,
+  use: (url: string | undefined) => void,
 ) {
   const natural = Math.max(element.naturalWidth, element.naturalHeight);
   let box = 0;
-  let live = true;
+  let latest = 0;
   const refresh = () => {
+    const request = ++latest;
     const side = Math.ceil(box * (window.devicePixelRatio || 1));
-    if (!side || side >= natural) return;
+    if (!side || side >= natural) return use(undefined);
     void copyOf(src, side).then((url) => {
-      if (live && url) use(url);
+      if (request === latest) use(url);
     });
   };
   const observer = new ResizeObserver(([entry]) => {
@@ -136,7 +138,7 @@ function sharpenWhileShown(
   observer.observe(element);
   const unwatch = watchDensity(refresh);
   return () => {
-    live = false;
+    latest = -1;
     observer.disconnect();
     unwatch();
   };
@@ -153,7 +155,9 @@ export function useSharpImage(ready: ReadyImage) {
     const element = ref.current;
     if (status !== "loaded" || !element) return;
     if (!canSharpen(src)) return;
-    return sharpenWhileShown(element, src, (url) => setCopy({ src, url }));
+    return sharpenWhileShown(element, src, (url) =>
+      setCopy(url ? { src, url } : undefined),
+    );
   }, [status, src, ref]);
   if (copy?.src !== src) return image;
   return {
