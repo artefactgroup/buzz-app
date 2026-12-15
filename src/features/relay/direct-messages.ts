@@ -161,19 +161,38 @@ export function createDirectMessages(
               { signal: active, priority },
             );
       active.throwIfAborted();
+      const authority = verifiedAuthority();
+      // A person found by their verified head alone has no kind:0. Name the
+      // row from that head, so a picker's name filter keeps it before the
+      // picker has looked up their verified name.
+      const heads = new Map<string, VerifiedProfile>();
+      if (authority)
+        for (const event of events) {
+          const subject = verifiedProfileSubject(event, authority);
+          const head = subject && verifiedProfile(event, authority, true);
+          if (subject && head) heads.set(subject, head);
+        }
       return {
-        people: [...searchedProfiles(events, verifiedAuthority())]
+        people: [...searchedProfiles(events, authority)]
           .filter(([pubkey]) => pubkey !== transport?.viewer)
-          .map(
-            ([pubkey, { name, username, picture, isAgent, ownerPubkey }]) => ({
+          .map(([pubkey, profile]) => {
+            const head = profile.nameIsFallback ? heads.get(pubkey) : undefined;
+            const { name, username, picture, isAgent, ownerPubkey } = head
+              ? {
+                  ...profile,
+                  name: head.fullName ?? head.displayName,
+                  username: head.username,
+                }
+              : profile;
+            return {
               pubkey,
               name,
               ...(username ? { username } : {}),
               ...(picture ? { picture } : {}),
               ...(isAgent ? { isAgent } : {}),
               ...(ownerPubkey ? { ownerPubkey } : {}),
-            }),
-          ),
+            };
+          }),
         hasMore: events.length >= limit,
       };
     },

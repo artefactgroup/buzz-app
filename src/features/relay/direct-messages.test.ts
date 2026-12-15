@@ -778,7 +778,10 @@ describe("verified names for a search page", () => {
       query: async () => [],
       searchProfiles: async () =>
         [
-          assertion(relay, fake.pubkey, { display: "fname" }),
+          assertion(relay, fake.pubkey, {
+            display: "fname",
+            full: "Fake Name",
+          }),
           assertion(stranger, forged.pubkey, { display: "fname" }),
         ].map((event) => eventDto(event)),
       verifiedProfiles: {
@@ -794,12 +797,10 @@ describe("verified names for a search page", () => {
         1,
         signal,
       );
-      expect(people.map(({ pubkey }) => pubkey)).toEqual([fake.pubkey]);
-      const verified = await owner.session.directMessages.verified(
-        [fake.pubkey],
-        signal,
-      );
-      expect(verified?.profiles.get(fake.pubkey)?.username).toBe("fname");
+      // Named by the head, so a picker's name filter keeps the row.
+      expect(people).toEqual([
+        { pubkey: fake.pubkey, name: "Fake Name", username: "fname" },
+      ]);
     } finally {
       owner.dispose();
     }
