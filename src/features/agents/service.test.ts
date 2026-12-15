@@ -12636,6 +12636,121 @@ it("classifies a watched event of an agent whose community is not selected", asy
   });
 });
 
+describe("a classified muted-channels watch", () => {
+  const classified = {
+    type: "event",
+    interest_id: "default",
+    enabled: true,
+    since: 1,
+    kinds: [9],
+    classifier: {
+      questions: {
+        deploy: { question: "Is it about a deploy?", threshold: 0.5 },
+      },
+    },
+  } as const;
+  const attention = {
+    "watch/channel": null,
+    "watch/muted": { ...classified, channels: "muted" },
+    "watch/lobby": { ...classified, channels: [lobby] },
+  } as const;
+  const slugs = (run: { mock: { calls: readonly (readonly unknown[])[] } }) =>
+    run.mock.calls.map(
+      ([input]) => (input as { trigger: { slug: string } }).trigger.slug,
+    );
+
+  it("does not send Jev an event once its channel's mutes went unknown", async () => {
+    const jev = fakeJev();
+    const f = await setup({ jev });
+    await f.service.create({ type: "example/echo", name: "Echo" });
+    f.prefer({ status: "ready", data: { muted: [channel] } });
+    await f.service.save(bot, { attentionEnabled: true, attention });
+    await vi.waitFor(() =>
+      expect(f.service.classifier(agentRelay)).toBe("available"),
+    );
+    let found!: (events: RelayEvent[]) => void;
+    f.native.query.mockImplementation(
+      () => new Promise((resolve) => (found = resolve)),
+    );
+    f.emit({
+      events: [
+        event("r", {
+          tags: [
+            ["h", channel],
+            ["e", "b".repeat(64), "", "reply"],
+          ],
+        }),
+      ],
+    });
+    await vi.waitFor(() => expect(f.native.query).toHaveBeenCalled());
+    f.prefer({ status: "loading", cached: true, data: { muted: [channel] } });
+    found([]);
+    await settle();
+    await settle();
+    expect(jev.decide).not.toHaveBeenCalled();
+    expect(f.run).not.toHaveBeenCalled();
+  });
+
+  it("parks its job for the mutes without holding up another classified watch", {
+    timeout: 20_000,
+  }, async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      const jev = fakeJev();
+      const storage = memoryStorage();
+      const first = await setup({ jev, storage, identities: [echo] });
+      first.prefer({ status: "ready", data: { muted: [channel] } });
+      await first.service.save(bot, { attentionEnabled: true, attention });
+      await settle();
+      first.connect(false);
+      vi.setSystemTime(Date.now() + 60_000);
+      let read!: () => void;
+      const reading = new Promise<void>((resolve) => (read = resolve));
+      const f = await setup({
+        jev,
+        storage,
+        identities: [echo],
+        extend: ({ session }) => {
+          const remote = vi.mocked(session.readRemote);
+          const original = remote.getMockImplementation();
+          // The muted-channels watch's read, of no one channel.
+          remote.mockImplementation(async (...args) => {
+            const [filter] = args[0];
+            if (!filter?.["#p"] && !filter?.["#h"]) await reading;
+            return (await original?.(...args)) ?? [];
+          });
+        },
+      });
+      f.prefer({ status: "ready", data: { muted: [channel] } });
+      await vi.waitFor(() =>
+        expect(f.service.classifier(agentRelay)).toBe("available"),
+      );
+      await vi.waitFor(() => expect(f.session.readRemote).toHaveBeenCalled(), {
+        timeout: 10_000,
+      });
+      // Heard live while its watch catches up, so it waits for that.
+      f.emit({ events: [event("m", { created_at: nowSeconds() })] });
+      await settle();
+      f.prefer({ status: "loading", cached: true, data: { muted: [channel] } });
+      read();
+      await settle();
+      await settle();
+      f.emit({
+        events: [
+          event("l", { created_at: nowSeconds(), tags: [["h", lobby]] }),
+        ],
+      });
+      await vi.waitFor(() => expect(f.run).toHaveBeenCalledOnce());
+      expect(slugs(f.run)).toEqual(["watch/lobby"]);
+      f.prefer({ status: "ready", data: { muted: [channel] } });
+      await vi.waitFor(() => expect(f.run).toHaveBeenCalledTimes(2));
+      expect(slugs(f.run)).toEqual(["watch/lobby", "watch/muted"]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
 it("classifies a reply without its parent when the parent lookup does not answer", async () => {
   vi.useFakeTimers({ shouldAdvanceTime: true });
   try {
@@ -16198,9 +16313,15 @@ it("catches a muted-channels watch up once on what it missed, once mutes are kno
     });
     await settle();
     vi.setSystemTime((start + 200) * 1000);
+    const own = {
+      ...eventDto(message(author, channel, "its own", start + 102)),
+      pubkey: bot,
+    };
+    proven.add(own);
     f.history.push(
       eventDto(message(author, channel, "theirs", start + 100, [["p", bot]])),
       ownerMessage(channel, "mine", start + 101, [["p", bot]]),
+      own,
     );
     f.recover();
     await vi.waitFor(() => expect(f.run).toHaveBeenCalledTimes(2));
@@ -16210,11 +16331,12 @@ it("catches a muted-channels watch up once on what it missed, once mutes are kno
     await vi.waitFor(() => expect(f.run).toHaveBeenCalledTimes(3));
     await settle();
     await settle();
-    expect(turns(f.run)).toEqual(["mention", "catch-up watch/chat 1", "watch"]);
+    expect(turns(f.run)).toEqual([
+      "mention",
+      "catch-up watch/chat 1",
+      "catch-up watch/muted 1",
+    ]);
     expect(heard(f.run)).toEqual(["mine", "theirs", "theirs"]);
-    // It was set aside as no mention took it: the watch hears it untagged.
-    const [{ trigger }] = f.run.mock.calls[2] as [{ trigger: Trigger }];
-    expect(trigger).toMatchObject({ type: "watch", slug: "watch/muted" });
   } finally {
     vi.useRealTimers();
   }
@@ -16737,20 +16859,56 @@ describe("a muted-channels watch", () => {
     expect(f.muted()).toEqual(["waited", "live"]);
   });
 
-  it("gives each event it set aside once, when mutes are known", async () => {
-    const f = await muting(false);
-    f.prefer({ status: "loading" });
-    const count = 12;
-    for (let i = 0; i < count; i++)
-      f.post(`m${i}`, nowSeconds() - 50 + (i % 30));
-    await settle();
-    expect(f.muted()).toEqual([]);
-    f.prefer({ status: "ready", data: { muted: [channel] } });
-    await vi.waitFor(() => expect(f.muted()).toHaveLength(count), {
-      timeout: 10_000,
+  it("gives each of more events than it keeps waiting on once, and none again after a restart", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const storage = memoryStorage();
+    const first = await setup({ storage, identities: [echo] });
+    const now = nowSeconds();
+    vi.setSystemTime(now * 1000);
+    first.prefer({ status: "loading" });
+    await first.service.save(bot, {
+      attentionEnabled: true,
+      attention: {
+        "watch/channel": null,
+        "watch/muted": { ...chat["watch/chat"], channels: "muted" },
+      },
     });
-    expect(new Set(f.muted()).size).toBe(count);
-  }, 30_000);
+    await settle();
+    vi.setSystemTime((now + 60) * 1000);
+    const count = 300;
+    const events = Array.from({ length: count }, (_, i) =>
+      posted(`m${i}`, now + 10 + (i % 30)),
+    );
+    first.history.push(...events);
+    first.emit({ events });
+    const slug = (s: string) =>
+      first.run.mock.calls.flatMap(([{ trigger }]) =>
+        trigger.type === "catch-up" && trigger.slug === s
+          ? trigger.events.map(({ event }) => event.content)
+          : trigger.type === "watch" && trigger.slug === s
+            ? [trigger.event.content]
+            : [],
+      );
+    await settle();
+    expect(first.run).not.toHaveBeenCalled();
+    first.prefer({ status: "ready", data: { muted: [channel] } });
+    await vi.waitFor(() => expect(slug("watch/muted")).toHaveLength(count), {
+      timeout: 20_000,
+    });
+    await settle();
+    expect(new Set(slug("watch/muted")).size).toBe(count);
+    first.connect(false);
+    vi.setSystemTime((now + 120) * 1000);
+    const second = await setup({
+      storage,
+      identities: [echo],
+      history: [...first.history],
+    });
+    second.prefer({ status: "ready", data: { muted: [channel] } });
+    await settle();
+    await settle();
+    expect(second.run).not.toHaveBeenCalled();
+  }, 60_000);
 
   it("parks admitted work while mutes are unknown, then gives only what is still muted", async () => {
     vi.useFakeTimers({ toFake: ["Date"] });
