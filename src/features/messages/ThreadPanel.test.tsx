@@ -339,31 +339,15 @@ function messagesHarness(
     },
   };
 }
-it("restores the broadcast choice for another human root or reply and live policy changes", () => {
-  const h = messagesHarness();
-  const agent = "e".repeat(64);
-  h.agents.snapshot = readyAgentChoices([{ pubkey: agent, name: "Agent" }]);
+function installBroadcastPolicies(
+  h: ReturnType<typeof messagesHarness>,
+  policies: Contribution<ThreadBroadcastPolicy>[],
+) {
   Object.assign(h.session, {
     channels: {
       list: () => ({ channels: [{ id: "channel", channelType: "stream" }] }),
     },
   });
-  let enabled = true;
-  const changes = new EventTarget();
-  const policies: Contribution<ThreadBroadcastPolicy>[] = [
-    {
-      id: "quiet",
-      key: "example/quiet",
-      pluginId: "example",
-      revision: "1",
-      hideWhenAlone: ({ channelId, threadRootId }) =>
-        enabled && channelId === row.channelId && threadRootId === row.id,
-      subscribe(listener: () => void) {
-        changes.addEventListener("change", listener);
-        return () => changes.removeEventListener("change", listener);
-      },
-    },
-  ];
   Object.assign(h.props, {
     extensions: {
       threadBroadcastPolicies: {
@@ -372,12 +356,42 @@ it("restores the broadcast choice for another human root or reply and live polic
       },
     },
   });
+}
+it("restores the broadcast choice for another human root or reply and live policy changes", () => {
+  const h = messagesHarness();
+  const agent = "e".repeat(64);
+  h.agents.snapshot = readyAgentChoices([{ pubkey: agent, name: "Agent" }]);
+  let enabled = true;
+  let hideForEveryone = false;
+  const changes = new EventTarget();
+  const policies: Contribution<ThreadBroadcastPolicy>[] = [
+    {
+      id: "quiet",
+      key: "example/quiet",
+      pluginId: "example",
+      revision: "1",
+      hide: ({ channelId, threadRootId, hasOtherHuman }) =>
+        enabled &&
+        (hideForEveryone || !hasOtherHuman) &&
+        channelId === row.channelId &&
+        threadRootId === row.id,
+      subscribe(listener: () => void) {
+        changes.addEventListener("change", listener);
+        return () => changes.removeEventListener("change", listener);
+      },
+    },
+  ];
+  installBroadcastPolicies(h, policies);
   h.render();
   const composer = screen.getByRole("region", { name: "Composer" });
   expect(composer).toHaveAttribute("data-broadcast", "true");
+  h.snapshot.root = { ...row, agentEnvelope: true };
+  h.render();
+  expect(composer).toHaveAttribute("data-broadcast", "false");
   h.snapshot.root = { ...row, authorId: viewer };
   h.snapshot.replies = [
     { ...threadReply("d", row.id), authorId: agent },
+    { ...threadReply("3", row.id), agentEnvelope: true },
     { ...threadReply("2", row.id), workflowOwnerId: viewer },
     {
       ...threadReply("f", row.id),
@@ -400,6 +414,38 @@ it("restores the broadcast choice for another human root or reply and live polic
   ];
   h.render();
   expect(composer).toHaveAttribute("data-broadcast", "true");
+  hideForEveryone = true;
+  act(() => {
+    changes.dispatchEvent(new Event("change"));
+  });
+  expect(composer).toHaveAttribute("data-broadcast", "false");
+});
+it("removes remaining broadcast listeners when one policy throws on cleanup", () => {
+  const h = messagesHarness();
+  const listeners = new Set<() => void>();
+  const policies: Contribution<ThreadBroadcastPolicy>[] = [
+    "broken",
+    "healthy",
+  ].map((id) => ({
+    id,
+    key: `example/${id}`,
+    pluginId: "example",
+    revision: "1",
+    hide: () => false,
+    subscribe(listener: () => void) {
+      if (id === "broken")
+        return () => {
+          throw new Error("Failed cleanup");
+        };
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+  }));
+  installBroadcastPolicies(h, policies);
+  h.render();
+  expect(listeners.size).toBe(1);
+  h.unmount();
+  expect(listeners.size).toBe(0);
 });
 it("allocates only after commit and disposes distinct owned views under StrictMode", () => {
   const h = messagesHarness();
