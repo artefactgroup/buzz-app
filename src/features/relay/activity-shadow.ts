@@ -6,7 +6,12 @@
  */
 
 import type { ActivityRow } from "./activity-api";
-import type { ActivityState, ActivityStore } from "./activity-store";
+import type { ActivityV1Mode } from "./activity-flag";
+import type {
+  ActivityState,
+  ActivityStatus,
+  ActivityStore,
+} from "./activity-store";
 import { rowUnread, type UnreadCapability } from "./unread";
 
 export const SHADOW_SCOPES = [
@@ -113,6 +118,138 @@ export function sumShadowSummaries(
     }
   }
   return freezeShadowSummary(compared, mismatch);
+}
+
+export type ShadowRelayStatus = "unsupported" | ActivityStatus;
+export type ShadowCarryoverStatus = "held" | "done";
+
+export type ShadowReport = Readonly<{
+  mode: Exclude<ActivityV1Mode, "off">;
+  relay: ShadowRelayStatus;
+  carryover: ShadowCarryoverStatus;
+  compared: ShadowSummary["compared"];
+  mismatch: ShadowSummary["mismatch"];
+}>;
+
+export type ShadowSessionReport = Readonly<{
+  mode: Exclude<ActivityV1Mode, "off">;
+  relay: ShadowRelayStatus;
+  carryover: ShadowCarryoverStatus;
+  summary: ShadowSummary;
+}>;
+
+export type ShadowSessionSource = Readonly<{
+  snapshot: () => ShadowSessionReport;
+  subscribe: (listener: () => void) => () => void;
+}>;
+
+export type ShadowReportRegistry = Readonly<{
+  register(source: ShadowSessionSource): () => void;
+  snapshot(): ShadowReport | undefined;
+  subscribe(listener: () => void): () => void;
+  dispose(): void;
+}>;
+
+const RELAY_PRIORITY: readonly ShadowRelayStatus[] = [
+  "unsupported",
+  "empty",
+  "loading",
+  "stale",
+  "ready",
+];
+
+function equalShadowReport(
+  a: ShadowReport | undefined,
+  b: ShadowReport | undefined,
+): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return (
+    a.mode === b.mode &&
+    a.relay === b.relay &&
+    a.carryover === b.carryover &&
+    equalShadowSummary(a, b)
+  );
+}
+
+/** Host-side registry aggregating shadow reports across active sessions. */
+export function createShadowReportRegistry(): ShadowReportRegistry {
+  let closed = false;
+  const sources = new Map<ShadowSessionSource, () => void>();
+  const listeners = new Set<() => void>();
+  let current: ShadowReport | undefined;
+
+  const recompute = () => {
+    if (closed) return;
+    let next: ShadowReport | undefined;
+    if (sources.size > 0) {
+      let mode: Exclude<ActivityV1Mode, "off"> = "shadow";
+      let relayRank = 0;
+      let supportedCount = 0;
+      let doneCount = 0;
+      const summaries: ShadowSummary[] = [];
+      for (const source of sources.keys()) {
+        const entry = source.snapshot();
+        if (entry.mode === "on") mode = "on";
+        const rank = RELAY_PRIORITY.indexOf(entry.relay);
+        if (rank > relayRank) relayRank = rank;
+        if (entry.relay !== "unsupported") {
+          supportedCount++;
+          if (entry.carryover === "done") doneCount++;
+        }
+        summaries.push(entry.summary);
+      }
+      const summary = sumShadowSummaries(summaries);
+      next = Object.freeze({
+        mode,
+        relay: RELAY_PRIORITY[relayRank] as ShadowRelayStatus,
+        carryover:
+          supportedCount > 0 && doneCount === supportedCount ? "done" : "held",
+        compared: summary.compared,
+        mismatch: summary.mismatch,
+      });
+    }
+    if (equalShadowReport(current, next)) return;
+    current = next;
+    for (const listener of [...listeners]) listener();
+  };
+
+  return {
+    register(source) {
+      if (closed) return () => {};
+      const stop = source.subscribe(recompute);
+      sources.set(source, stop);
+      recompute();
+      return () => {
+        const unsubscribe = sources.get(source);
+        if (!unsubscribe) return;
+        sources.delete(source);
+        unsubscribe();
+        recompute();
+      };
+    },
+    snapshot: () => current,
+    subscribe(listener) {
+      if (closed) return () => {};
+      const call = () => {
+        try {
+          listener();
+        } catch (error) {
+          (globalThis.reportError ?? console.error)(error);
+        }
+      };
+      listeners.add(call);
+      return () => void listeners.delete(call);
+    },
+    dispose() {
+      if (closed) return;
+      closed = true;
+      for (const stop of sources.values()) stop();
+      sources.clear();
+      listeners.clear();
+      current = undefined;
+    },
+  };
 }
 
 function diffUnread(

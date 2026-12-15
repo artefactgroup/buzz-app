@@ -105,7 +105,9 @@ import { createActivityUnread } from "./activity-unread";
 import { bindRelayActivity } from "./activity-binding";
 import {
   createShadowComparer,
+  emptyShadowSummary,
   type ShadowMember,
+  type ShadowReportRegistry,
 } from "./activity-shadow";
 import { viewerMember } from "./membership";
 import type { SnapshotRead } from "../agents/agent-config-artifacts";
@@ -320,6 +322,8 @@ export function createRelaySession(
     /** Conversations plugins made quiet for agents, read for this session's
      * viewer and community. */
     quietAgents?: QuietAgentRegistry;
+    /** Host-side registry collecting this session's unread shadow report. */
+    shadowReports?: ShadowReportRegistry;
   } = {},
 ) {
   let closed = false;
@@ -4824,9 +4828,41 @@ export function createRelaySession(
             sidebarPreferences.queries.subscribe(listener),
         })
       : undefined;
+  const stopShadowReport =
+    transport && activityMode !== "off" && options.shadowReports
+      ? options.shadowReports.register(
+          relayActivity && shadowComparer
+            ? {
+                snapshot: () => ({
+                  mode: activityMode,
+                  relay: relayActivity.snapshot().status,
+                  carryover: relayActivity.isCarried ? "done" : "held",
+                  summary: shadowComparer.snapshot(),
+                }),
+                subscribe: (listener) => {
+                  const stopStore = relayActivity.subscribe(listener);
+                  const stopComparer = shadowComparer.subscribe(listener);
+                  return () => {
+                    stopStore();
+                    stopComparer();
+                  };
+                },
+              }
+            : {
+                snapshot: () => ({
+                  mode: activityMode,
+                  relay: "unsupported",
+                  carryover: "held",
+                  summary: emptyShadowSummary(),
+                }),
+                subscribe: () => () => {},
+              },
+        )
+      : undefined;
   lifetime.signal.addEventListener(
     "abort",
     () => {
+      stopShadowReport?.();
       shadowComparer?.dispose();
       relayBinding?.dispose();
     },

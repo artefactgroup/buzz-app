@@ -3,10 +3,25 @@
 import { Service, type Context } from "@deepseek-ai/cordis";
 import { createContributions } from "../../plugins/contributions";
 import {
+  createShadowReportRegistry,
+  type ShadowReport,
+  type ShadowReportRegistry,
+} from "./activity-shadow";
+import {
   createQuietAgentRegistry,
   type QuietAgentConversations,
   type QuietAgentRegistry,
 } from "./quiet-agents";
+
+export type {
+  ShadowCarryoverStatus,
+  ShadowDirection,
+  ShadowMismatchCounts,
+  ShadowRelayStatus,
+  ShadowReport,
+  ShadowScope,
+  ShadowSummary,
+} from "./activity-shadow";
 
 export interface Unread {
   /** While registered, agents' messages in the conversations it names are
@@ -14,6 +29,12 @@ export interface Unread {
    * plugin removes it too. Check `typeof ctx.unread?.quietAgentConversations
    * === "function"`; older hosts count agents' messages like anyone's. */
   quietAgentConversations(contribution: QuietAgentConversations): () => void;
+  /** Aggregated `/buzz/v1` unread shadow comparison across active sessions, or
+   * `undefined` when shadow mode is off or no session is active. Counts and
+   * status enums only; frozen and read-only. */
+  shadow(): ShadowReport | undefined;
+  /** Subscribes to changes in `shadow()`. Returns an unsubscribe function. */
+  subscribeShadow(listener: () => void): () => void;
 }
 declare module "@deepseek-ai/cordis" {
   interface Context {
@@ -21,32 +42,62 @@ declare module "@deepseek-ai/cordis" {
   }
 }
 
-export class UnreadService extends Service implements Unread {
-  private readonly contributions;
+export type UnreadHostRegistries = Readonly<{
   /** Host-only reader shared by unread, notifications and agent tools. */
-  readonly quietAgents: QuietAgentRegistry;
-  constructor(ctx: Context) {
-    super(ctx, "unread");
-    this.contributions = createContributions<QuietAgentConversations>(ctx);
-    const registry = createQuietAgentRegistry(this.contributions);
-    this.quietAgents = registry;
-    ctx.effect(() => () => registry.dispose());
+  quietAgents: QuietAgentRegistry;
+  /** Host-only registry collecting per-session unread shadow summaries. */
+  shadowReports: ShadowReportRegistry;
+}>;
+
+/** Provides the frozen, read-only `unread` service to plugins while keeping
+ * the mutable host registries (`quietAgents`, `shadowReports`) off the Cordis
+ * proxy, following the same rules as `provideDeviceSettings`. */
+export function provideUnread(ctx: Context): UnreadHostRegistries {
+  const contributions = createContributions<QuietAgentConversations>(ctx);
+  const quietAgents = createQuietAgentRegistry(contributions);
+  const shadowReports = createShadowReportRegistry();
+  ctx.effect(() => () => {
+    quietAgents.dispose();
+    shadowReports.dispose();
+  });
+  // Registries stay in this closure: cordis hands plugins a proxy that reads
+  // any data property, private ones included.
+  class UnreadService extends Service implements Unread {
+    constructor() {
+      super(ctx, "unread");
+      // Frozen, so no plugin can replace a method for the others. cordis's
+      // proxy answers `ctx` with the caller's scope, which a frozen data
+      // property would forbid, so `ctx` becomes an accessor first.
+      Object.defineProperty(this, "ctx", { get: () => ctx });
+      Object.freeze(this);
+    }
+    quietAgentConversations(contribution: QuietAgentConversations) {
+      if (
+        !contribution ||
+        typeof contribution.id !== "string" ||
+        !/^[a-z0-9][a-z0-9._-]{0,127}$/.test(contribution.id) ||
+        typeof contribution.conversations !== "function" ||
+        typeof contribution.subscribe !== "function" ||
+        (contribution.mentionsOfMe !== undefined &&
+          typeof contribution.mentionsOfMe !== "function") ||
+        (contribution.mentionRefusalHint !== undefined &&
+          typeof contribution.mentionRefusalHint !== "string")
+      )
+        throw new Error(
+          "Quiet agent conversations need an id, conversations() and subscribe()",
+        );
+      return contributions.register(this.ctx, contribution);
+    }
+    shadow(): ShadowReport | undefined {
+      return shadowReports.snapshot();
+    }
+    subscribeShadow(listener: () => void): () => void {
+      if (typeof listener !== "function")
+        throw new Error("subscribeShadow needs a listener function");
+      return shadowReports.subscribe(listener);
+    }
   }
-  quietAgentConversations(contribution: QuietAgentConversations) {
-    if (
-      !contribution ||
-      typeof contribution.id !== "string" ||
-      !/^[a-z0-9][a-z0-9._-]{0,127}$/.test(contribution.id) ||
-      typeof contribution.conversations !== "function" ||
-      typeof contribution.subscribe !== "function" ||
-      (contribution.mentionsOfMe !== undefined &&
-        typeof contribution.mentionsOfMe !== "function") ||
-      (contribution.mentionRefusalHint !== undefined &&
-        typeof contribution.mentionRefusalHint !== "string")
-    )
-      throw new Error(
-        "Quiet agent conversations need an id, conversations() and subscribe()",
-      );
-    return this.contributions.register(this.ctx, contribution);
-  }
+  Object.freeze(UnreadService.prototype);
+  new UnreadService();
+  return { quietAgents, shadowReports };
 }
