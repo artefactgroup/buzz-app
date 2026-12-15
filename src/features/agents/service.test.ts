@@ -20182,18 +20182,18 @@ it("adds plugins' tools to every session, each name once", async () => {
 
 it("lists and runs a tool with when only for the agents it accepts, checked as each call runs", async () => {
   const { service, ctx } = await setup();
-  let granted = true;
   const ran = vi.fn();
   class AccountOwner {
     name = "crm_account_owner";
     description = "Does it.";
     inputSchema = { type: "object" };
+    allowed = true;
     call = async () => {
       ran();
       return "owner";
     };
     when(agent: Agent) {
-      return granted && agent.name === "Echo";
+      return this.allowed && agent.name === "Echo";
     }
   }
   class Ticket {
@@ -20207,11 +20207,26 @@ it("lists and runs a tool with when only for the agents it accepts, checked as e
   }
   const owner = (id: string) =>
     ctx.extend({ pluginOwner: Object.freeze({ id, revision: "bundled" }) });
-  owner("buzz.crm").agents.addTool(new AccountOwner());
-  owner("buzz.helpdesk").agents.addTool(new Ticket());
   const agent = await service.create({ type: "example/echo", name: "Echo" });
+  const accountOwner = new AccountOwner();
+  const contacts = {
+    name: "crm_contacts",
+    description: "Does it.",
+    inputSchema: { type: "object" },
+    allowed: new Set([agent.key]),
+    call: async () => "contacts",
+    when(caller: Agent) {
+      return this.allowed.has(caller.key);
+    },
+  };
+  owner("buzz.crm").agents.addTool(accountOwner);
+  owner("buzz.crm").agents.addTool(contacts);
+  owner("buzz.helpdesk").agents.addTool(new Ticket());
   const added = service.tools(agent.key);
-  expect(added.map(({ name }) => name)).toEqual(["crm_account_owner"]);
+  expect(added.map(({ name }) => name)).toEqual([
+    "crm_account_owner",
+    "crm_contacts",
+  ]);
   let release = () => {};
   const held = new Promise<void>((resolve) => {
     release = resolve;
@@ -20223,11 +20238,17 @@ it("lists and runs a tool with when only for the agents it accepts, checked as e
     },
   } as unknown as BuzzClient;
   const call = callSessionTool(client, {}, "crm_account_owner", {}, added);
-  granted = false;
+  accountOwner.allowed = false;
   release();
   await expect(call).rejects.toThrow("No tool crm_account_owner");
+  await expect(
+    callSessionTool(client, {}, "crm_account_owner", {}, added),
+  ).rejects.toThrow("No tool crm_account_owner");
   expect(ran).not.toHaveBeenCalled();
-  granted = true;
+  expect(service.tools(agent.key).map(({ name }) => name)).toEqual([
+    "crm_contacts",
+  ]);
+  accountOwner.allowed = true;
   expect(
     await callSessionTool(
       client,
@@ -20237,9 +20258,9 @@ it("lists and runs a tool with when only for the agents it accepts, checked as e
       service.tools(agent.key),
     ),
   ).toBe("owner");
-  await expect(
-    callSessionTool(client, {}, "helpdesk_ticket", {}, added),
-  ).rejects.toThrow("No tool helpdesk_ticket");
+  expect(await callSessionTool(client, {}, "crm_contacts", {}, added)).toBe(
+    "contacts",
+  );
 });
 
 it("leaves a tool with when out of plugin_status", async () => {

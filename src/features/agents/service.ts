@@ -2633,13 +2633,14 @@ export class AgentsService extends Service implements Agents {
     // are not active yet, and the second to take a name must fail.
     if (this.toolNames.has(tool.name))
       throw new Error(`Another plugin adds agent tool ${tool.name}`);
+    const allow = when?.bind(tool);
     this.addedTools.register(this.ctx, {
       ...tool,
       id: name,
-      ...(when && {
-        when,
+      ...(allow && {
+        when: allow,
         call: (client, context, args, proof) => {
-          if (!admitted({ name, when }, this.agent(client.key)))
+          if (!admitted({ name, when: allow }, this.agent(client.key)))
             throw new Error(`No tool ${name}`);
           return call.call(tool, client, context, args, proof);
         },
