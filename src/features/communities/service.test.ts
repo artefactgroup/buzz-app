@@ -7,7 +7,6 @@ import {
 } from "./service";
 import { createCommunityUnreads } from "../notifications/community-unread";
 import { communityDestination } from "./destination";
-import { localCommunityNameKey } from "./names";
 import * as destinations from "./destination";
 import { flush } from "../relay/testing";
 import type { ReadTransport } from "../relay/transport";
@@ -1268,19 +1267,15 @@ it("applies a server list in one record write: adds under the host name, forgets
   expect(requests.filter((url) => url.endsWith("/session"))).toHaveLength(2);
 });
 
-it("a synced-in community shows the viewer's local name and reads its presentation", async () => {
+it("a synced-in community reads its presentation", async () => {
   const client = setup();
   await flush();
-  localStorage.setItem(
-    localCommunityNameKey("https://new.example", viewer),
-    "Mine",
-  );
   const release = client.retainPresentation();
   await client.applySync({ known: ["wss://new.example"], outbox: [] }, [
     "wss://new.example",
   ]);
   expect(client.snapshot().memberships).toEqual([
-    { id: "https://new.example", name: "new.example", localName: "Mine" },
+    { id: "https://new.example", name: "new.example" },
   ]);
   await flush();
   expect(requests).toContain(

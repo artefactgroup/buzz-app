@@ -55,7 +55,6 @@ import { NavigationItem } from "../../shared/design-system/ui/NavigationItem";
 import styles from "./Communities.module.css";
 import {
   communityName,
-  communityDefaultName,
   communityActionLabel,
   communitySwitcherLabels,
 } from "./names";
@@ -551,13 +550,13 @@ export function CommunityPicker({
         <AlertDialog
           title={
             leaving.intent === "leave"
-              ? `Leave ${communityDefaultName(leaving.membership)}?`
-              : `Couldn’t leave ${communityDefaultName(leaving.membership)}`
+              ? `Leave ${communityName(leaving.membership)}?`
+              : `Couldn’t leave ${communityName(leaving.membership)}`
           }
           description={
             leaving.intent === "leave"
-              ? `This sends a leave request to the community’s relay, then removes ${communityDefaultName(leaving.membership)} from this device along with its saved drafts and reading positions. Rejoining may need a new invite.`
-              : `Its relay didn’t confirm the leave, so you may still be a member. You can remove ${communityDefaultName(leaving.membership)} from this device instead, along with its saved drafts and reading positions. This doesn’t change your membership.`
+              ? `This sends a leave request to the community’s relay, then removes ${communityName(leaving.membership)} from this device along with its saved drafts and reading positions. Rejoining may need a new invite.`
+              : `Its relay didn’t confirm the leave, so you may still be a member. You can remove ${communityName(leaving.membership)} from this device instead, along with its saved drafts and reading positions. This doesn’t change your membership.`
           }
           pending={leaving.pending}
           onClose={() => setLeaving(null)}
@@ -586,18 +585,9 @@ export function CommunityPicker({
             </>
           }
         >
-          <div className="min-w-0 space-y-2 text-body-sm">
-            {leaving.membership.localName &&
-              leaving.membership.localName !==
-                communityDefaultName(leaving.membership) && (
-                <p className="text-muted">
-                  Shown as {leaving.membership.localName} on this device
-                </p>
-              )}
-            <p className="break-all">
-              {communityDestination(leaving.membership.id).url}
-            </p>
-          </div>
+          <p className="min-w-0 break-all text-body-sm">
+            {communityDestination(leaving.membership.id).url}
+          </p>
         </AlertDialog>
       )}
     </>

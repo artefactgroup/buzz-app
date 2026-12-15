@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import {
   communityActionLabel,
-  communityDefaultName,
+  communityName,
 } from "../features/communities/names";
 import { communityDestination } from "../features/communities/destination";
 import type { Communities, Membership } from "../features/communities/service";
@@ -158,8 +158,8 @@ export function CommunityDepartureSettings({
         <AlertDialog
           title={
             intent === "leave"
-              ? `Leave ${communityDefaultName(community)}?`
-              : `Remove ${communityDefaultName(community)} from this device?`
+              ? `Leave ${communityName(community)}?`
+              : `Remove ${communityName(community)} from this device?`
           }
           description={
             intent === "leave"
@@ -192,17 +192,9 @@ export function CommunityDepartureSettings({
             </>
           }
         >
-          <div className="min-w-0 space-y-2 text-body-sm">
-            {community.localName &&
-              community.localName !== communityDefaultName(community) && (
-                <p className="text-muted">
-                  Shown as {community.localName} on this device
-                </p>
-              )}
-            <p className="break-all">
-              {communityDestination(community.id).url}
-            </p>
-          </div>
+          <p className="min-w-0 break-all text-body-sm">
+            {communityDestination(community.id).url}
+          </p>
         </AlertDialog>
       )}
     </section>

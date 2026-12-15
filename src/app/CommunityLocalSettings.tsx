@@ -1,14 +1,10 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { CommunityDialog } from "../features/communities/CommunityDialog";
 import { CommunityRepositoriesSettings } from "./CommunityRepositoriesSettings";
 import { DefaultLifetimeSettings } from "../features/solo/DefaultLifetimeSettings";
 import { relayPartition } from "../features/relay/partition";
 import type { Communities, Membership } from "../features/communities/service";
 import { communityDestination } from "../features/communities/destination";
-import {
-  COMMUNITY_NAME_MAX_LENGTH,
-  communityDefaultName,
-} from "../features/communities/names";
 import { Header } from "../shared/design-system/ui/Header";
 import { SettingsGroup } from "../shared/design-system/ui/SettingsGroup";
 import { Field } from "../shared/design-system/ui/Field";
@@ -26,7 +22,7 @@ const size = (bytes: number) => (bytes ? formatFileSize(bytes) : "0 MB");
 const measureCache = (address: string, viewer: string | undefined) =>
   viewer ? relayCacheUsage(address, viewer) : Promise.resolve(undefined);
 
-/** Captured viewer/community; never saves into a newly selected destination. */
+/** Device-only settings for one community and the signed-in viewer. */
 export function CommunityLocalSettings({
   communities,
   community,
@@ -78,33 +74,6 @@ export function CommunityLocalSettings({
     }
   };
   const [editingConnection, setEditingConnection] = useState(false);
-  const nameInput = useRef<HTMLInputElement>(null);
-  const [draft, setDraft] = useState<string | null>(null);
-  const [error, setError] = useState("");
-  const [saved, setSaved] = useState(false);
-  const value = draft ?? community.localName ?? "";
-  const changed = value.trim() !== (community.localName ?? "");
-  const save = (value: string) => {
-    setSaved(false);
-    try {
-      if (!viewer)
-        throw new Error(
-          "Your account is unavailable. Open Local settings again.",
-        );
-      communities.setLocalName(community.id, viewer, value);
-      setDraft(null);
-      setError("");
-      setSaved(true);
-      if (nameInput.current?.form?.contains(document.activeElement))
-        nameInput.current.focus();
-    } catch (error) {
-      setError(
-        error instanceof Error
-          ? error.message
-          : "Couldn’t save the display name. Try again.",
-      );
-    }
-  };
   return (
     <section aria-labelledby="community-local-settings-title">
       <Header
@@ -112,66 +81,8 @@ export function CommunityLocalSettings({
         title="Local settings"
         subtitle="Settings only apply on this device."
       />
-      <form
-        onSubmit={(event) => {
-          event.preventDefault();
-          if (changed) save(value);
-        }}
-      >
-        <SettingsGroup layout="form">
-          <Field
-            label="Display name"
-            description="This name is only visible to you. Other users can’t see your display name for this community."
-            error={error}
-          >
-            <Input
-              ref={nameInput}
-              value={value}
-              placeholder={communityDefaultName(community)}
-              maxLength={COMMUNITY_NAME_MAX_LENGTH}
-              onValueChange={(value) => {
-                setDraft(value);
-                setError("");
-                setSaved(false);
-              }}
-            />
-          </Field>
-          <div className="flex flex-wrap items-center justify-end gap-3">
-            <Button
-              type="button"
-              variant="ghost"
-              disabled={!community.localName && !draft}
-              onClick={() => save("")}
-            >
-              Reset name
-            </Button>
-            <Button
-              type="button"
-              disabled={draft === null}
-              onClick={() => {
-                setDraft(null);
-                setError("");
-                setSaved(false);
-                nameInput.current?.focus();
-              }}
-            >
-              Cancel
-            </Button>
-            <Button type="submit" variant="primary" disabled={!changed}>
-              Save
-            </Button>
-          </div>
-          {saved && (
-            <p role="status" className="m-0 text-body-sm text-muted">
-              Display name saved on this device.
-            </p>
-          )}
-        </SettingsGroup>
-      </form>
       {viewer && (
-        <div className="mt-section-gap">
-          <DefaultLifetimeSettings scope={relayPartition(address, viewer)} />
-        </div>
+        <DefaultLifetimeSettings scope={relayPartition(address, viewer)} />
       )}
       <CommunityRepositoriesSettings
         communities={communities}

@@ -415,7 +415,7 @@
       ]
     },
     "tests/browser/community-local-focus.spec.mjs": {
-      "local settings retain keyboard focus through save, recovery, cancel and reset without stealing it": [
+      "the repositories folder keeps keyboard focus through save, recovery, cancel and reset without stealing it": [
         2.8, 3.6
       ]
     },

@@ -76,7 +76,7 @@ it("registers before NIP-11 discovery without opening a session", async () => {
   ]);
 });
 
-it("resolves canonical community presentation with local names and safe published icons", () => {
+it("resolves canonical community presentation with published names and safe published icons", () => {
   expect(
     communityPresentation("wss://RELAY.example:443/", [
       { id: "https://other.example", name: "Other" },
@@ -84,14 +84,13 @@ it("resolves canonical community presentation with local names and safe publishe
         id: "https://relay.example",
         name: "Saved",
         publishedName: "Published",
-        localName: "Local",
         icon: "https://images.example/old.png",
         publishedIcon: "https://images.example/current.png",
       },
     ]),
   ).toEqual({
     id: "https://relay.example",
-    name: "Local",
+    name: "Published",
     src: "https://images.example/current.png",
   });
   expect(communityPresentation("wss://relay.example")).toEqual({

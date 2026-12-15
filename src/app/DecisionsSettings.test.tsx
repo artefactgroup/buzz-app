@@ -36,7 +36,7 @@ const FRIENDS = "wss://friends.example";
 const DESIGN = "wss://design.block.example";
 const memberships: Membership[] = [
   { id: BLOCK, name: "Block" },
-  { id: FRIENDS, name: "Friends", localName: "Pals" },
+  { id: FRIENDS, name: "Friends" },
 ];
 
 /** The real service, with providers the test registers, changes and
@@ -157,7 +157,7 @@ it("shows each community's provider setup", async () => {
   expect(row("Block")).not.toHaveTextContent("Set up");
   // A Builderlab chosen where it is not offered says that.
   act(() => decisions.setBackend(BUILDERLAB, FRIENDS));
-  expect(row("Pals")).toHaveTextContent(
+  expect(row("Friends")).toHaveTextContent(
     "builderlab isn’t offered in this community",
   );
   // Its setup can't help there, so the row shows none.
@@ -166,7 +166,7 @@ it("shows each community's provider setup", async () => {
   act(() => decisions.setBackend(TYPESAFE, FRIENDS));
   typesafe = "needs-setup";
   changed();
-  expect(row("Pals")).toHaveTextContent(
+  expect(row("Friends")).toHaveTextContent(
     "Set up TypeSafe to use decisions here",
   );
 });
@@ -239,8 +239,8 @@ it("chooses a provider for each community, offering only those it can be set up 
     screen.getByRole("combobox", { name: `Decision provider for ${name}` });
   // Until chosen, each answers with the first default that can.
   expect(menu("Block")).toHaveTextContent("builderlab");
-  expect(menu("Pals")).toHaveTextContent("TypeSafe");
-  await user.click(menu("Pals"));
+  expect(menu("Friends")).toHaveTextContent("TypeSafe");
+  await user.click(menu("Friends"));
   const offered = await screen.findByRole("option", { name: /builderlab/ });
   expect(offered).toHaveAttribute("aria-disabled", "true");
   expect(offered).toHaveTextContent("Not offered in this community");
@@ -283,7 +283,7 @@ it("turns decisions off in one community, with no setup shown there", async () =
   expect(screen.queryByText("Sign-in for block.example")).toBeNull();
   // Other communities are unchanged.
   expect(decisions.chosenIn(FRIENDS)).toBeUndefined();
-  expect(menu("Pals")).toHaveTextContent("TypeSafe");
+  expect(menu("Friends")).toHaveTextContent("TypeSafe");
   // Choosing a provider turns them back on.
   await user.click(menu("Block"));
   await user.click(await screen.findByRole("option", { name: /builderlab/ }));
@@ -516,7 +516,7 @@ it("saves Off in a community while no provider is turned on", async () => {
   await user.click(menu());
   await user.click(await screen.findByRole("option", { name: "Off" }));
   expect(decisions.chosenIn(BLOCK)).toBe(DECISIONS_OFF);
-  // It stays off when TypeSafe returns; Pals made no choice and uses it.
+  // It stays off when TypeSafe returns; Friends made no choice and uses it.
   await act(() => register(TYPESAFE, () => "ready"));
   expect(menu()).toHaveTextContent("Off");
   expect(decisions.backend(BLOCK)).toBeUndefined();

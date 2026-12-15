@@ -14,7 +14,6 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, expect, it, vi } from "vitest";
 import { CommunityLocalSettings } from "./CommunityLocalSettings";
 import { createCommunities } from "../features/communities/service";
-import { localCommunityNameKey } from "../features/communities/names";
 import { flush } from "../features/relay/testing";
 import { ToastProvider } from "../shared/design-system/ui/Toast";
 import { readDefaultLifetime } from "../features/solo/default-lifetime";
@@ -74,65 +73,6 @@ afterEach(async () => {
   vi.restoreAllMocks();
   mediaUsage.mockReset();
   vi.useRealTimers();
-});
-
-it("saves an explicit device name and resets to the default without changing the community address", async () => {
-  const { user, communities } = await setup();
-  expect(screen.getByLabelText("Community address")).toHaveValue(origin);
-  expect(screen.getByLabelText("Community address")).toHaveAttribute(
-    "readonly",
-  );
-  const input = screen.getByLabelText("Display name");
-  expect(input).toHaveValue("");
-  expect(input).toHaveAttribute("placeholder", "Published");
-  await user.type(input, "Work");
-  await user.click(screen.getByRole("button", { name: "Save" }));
-  expect(
-    screen.getByText(/saved on this device/, { selector: '[role="status"]' }),
-  ).toBeVisible();
-  expect(communities.snapshot().memberships[0]?.localName).toBe("Work");
-  await user.click(screen.getByRole("button", { name: "Reset name" }));
-  expect(input).toHaveValue("");
-  expect(
-    localStorage.getItem(localCommunityNameKey(origin, viewer)),
-  ).toBeNull();
-  expect(communities.snapshot().selected).toBe(origin);
-});
-
-it("retains the draft when storage is denied and lets the same Save retry", async () => {
-  const { user, communities } = await setup();
-  const input = screen.getByLabelText("Display name");
-  await user.type(input, "Work");
-  const write = vi
-    .spyOn(Storage.prototype, "setItem")
-    .mockImplementation(() => {
-      throw new Error("denied");
-    });
-  await user.click(screen.getByRole("button", { name: "Save" }));
-  expect(screen.getByRole("alert")).toHaveTextContent("Couldn’t save");
-  expect(screen.queryByText(/saved on this device/)).toBeNull();
-  expect(input).toHaveValue("Work");
-  expect(communities.snapshot().memberships[0]?.localName).toBeUndefined();
-  write.mockRestore();
-  await user.click(screen.getByRole("button", { name: "Save" }));
-  expect(screen.queryByRole("alert")).toBeNull();
-  expect(communities.snapshot().memberships[0]?.localName).toBe("Work");
-});
-
-it("does not replace a dirty draft when another window changes the saved name", async () => {
-  const { user } = await setup();
-  const input = screen.getByLabelText("Display name");
-  await user.type(input, "My draft");
-  const key = localCommunityNameKey(origin, viewer);
-  act(() => {
-    localStorage.setItem(key, "Other window");
-    window.dispatchEvent(
-      new StorageEvent("storage", { key, storageArea: localStorage }),
-    );
-  });
-  expect(input).toHaveValue("My draft");
-  await user.click(screen.getByRole("button", { name: "Cancel" }));
-  expect(input).toHaveValue("Other window");
 });
 
 it("copies the exact community URL, keeps it selectable on clipboard failure, and allows retry", async () => {

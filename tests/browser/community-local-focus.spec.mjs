@@ -4,7 +4,7 @@ import { pauseClock } from "./clock.mjs";
 
 // Native disabled/blur behavior requires real engines, not jsdom. The fixture
 // mounts the actual forms/service; IPC is held at the native boundary only.
-test("local settings retain keyboard focus through save, recovery, cancel and reset without stealing it", async ({
+test("the repositories folder keeps keyboard focus through save, recovery, cancel and reset without stealing it", async ({
   page,
 }) => {
   await page.addInitScript(() => {
@@ -27,24 +27,10 @@ test("local settings retain keyboard focus through save, recovery, cancel and re
     };
   });
   await page.goto("/tests/fixtures/community-local-settings.html");
-  const name = page.getByLabel("Display name", { exact: true });
   const folder = page.getByLabel("Repositories folder", { exact: true });
   const button = (label) =>
     page.getByRole("button", { name: label, exact: true });
-  const nameForm = name.locator("xpath=ancestor::form");
   const folderForm = folder.locator("xpath=ancestor::form");
-  await name.fill("Draft");
-  await nameForm.getByRole("button", { name: "Cancel", exact: true }).focus();
-  await page.keyboard.press("Enter");
-  await expect(name).toBeFocused();
-  await name.fill("Saved name");
-  await nameForm.getByRole("button", { name: "Save", exact: true }).focus();
-  await page.keyboard.press("Enter");
-  await expect(name).toBeFocused();
-  await button("Reset name").focus();
-  await page.keyboard.press("Enter");
-  await expect(name).toBeFocused();
-
   await button("Choose folder…").focus();
   await page.keyboard.press("Enter");
   await expect(folder).toHaveValue("~/Development");

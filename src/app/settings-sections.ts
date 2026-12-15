@@ -27,7 +27,6 @@ import type { Contribution } from "../plugins/contributions";
 
 type Community = {
   name: string;
-  localName?: string | undefined;
   publishedName?: string | undefined;
 };
 export type SettingsSection = {
