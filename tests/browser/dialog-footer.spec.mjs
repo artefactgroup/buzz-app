@@ -324,11 +324,16 @@ for (const feature of ["forced-colors", "prefers-reduced-transparency"]) {
   });
 }
 
-test("a stable-height dialog keeps its actions whole at 200% in a short window", async ({
+test("a stable-height or expanded dialog keeps its actions whole at 200% in a short window", async ({
   page,
 }) => {
-  await page.setViewportSize({ width: 1280, height: 784 });
-  for (const layout of ["stable", "stable-tall", "flex"]) {
+  for (const [layout, height] of [
+    ["stable", 784],
+    ["stable-tall", 784],
+    ["flex", 784],
+    ["expanded", 400],
+  ]) {
+    await page.setViewportSize({ width: 1280, height });
     await page.goto(`${fixture}?layout=${layout}&scale=2`);
     const dialog = await settledDialog(page);
     // Visible before focus or a click could scroll it into view.

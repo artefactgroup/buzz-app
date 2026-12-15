@@ -56,13 +56,14 @@
      transparent block borders inset the scrollport, the padding keeps the
      content box in place, and the outline draws the 1px edge. Alert, stepped
      and stable-height dialogs scroll only when their chrome overflows, which
-     the full padding hides, so they keep it. */
+     the full padding hides, and expanded dialogs never scroll, so they keep it. */
   .buzz-dialog:not(
     [data-stepped],
     [data-navigation],
     [data-presentation="search"],
     [data-placement="right"],
     [data-height^="stable"],
+    [data-size="expanded"],
     [role="alertdialog"]
   ) {
     border-color: transparent;
