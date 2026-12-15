@@ -48,6 +48,7 @@ errors before trusting a number.
 | `scroll-paging-fast-keyboard`, `-markdown`, `-first-seen` | The fast case in keyboard modality, with Markdown messages, or with older pages the app hasn't verified yet |
 | `thread-open-rich`, `-close-rich`, `-reopen-rich` | A 120-reply unread thread with media, tables and code, which opens on its unread line with an image and a video in view. Opening is observed in the thread, closing in the channel |
 | `thread-unread-open-60`, `-200` | Opening a thread whose 60 or 200 replies are all unread |
+| `thread-hinted-warm`, `-cold` | Opening a search hit to a reply in another channel, in the inline thread sheet, with every read taking 200ms. Cold holds the channel's head until the click. Reports when the reply shows and when the target and root reads leave |
 | `thread-scroll-open`, `-fling`, `-reverse` | The [long-thread workload](#thread-scrolling) |
 | `background-traffic` | Reading one channel while 30 others get a message every 200ms for 30 seconds |
 | `background-traffic-large-sidebar` | The same, with 128 DMs and 1,001 participants |

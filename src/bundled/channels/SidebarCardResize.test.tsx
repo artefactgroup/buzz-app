@@ -12,7 +12,11 @@ import { useState, type ReactNode } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { readView, writeView } from "../../shared/view-state";
 import type { SeenStore } from "../../shared/design-system/ui/EducationHint";
-import { SidebarCardResize, useSidebarCardSize } from "./SidebarCardResize";
+import {
+  SidebarCardResize,
+  useSidebarCardSize,
+  useSidebarCardWindow,
+} from "./SidebarCardResize";
 import { SeenContext, sidebarTourKey } from "./seen-context";
 
 const ROW = 32;
@@ -393,6 +397,34 @@ it("leaves out a conversation on its way out", async () => {
   expect(screen.queryByRole("button", { name: /unread/ })).toBeNull();
 });
 
+it("settles what changed while the window was hidden before it shows again", async () => {
+  const { rerender } = render(
+    <Card rows={7} marks={{ 4: "mention", 5: "dm", 6: "mention" }} />,
+  );
+  const list = layOut();
+  const grip = screen.getByRole("separator", { name: "Resize Work" });
+  for (const _ of [1, 2, 3]) fireEvent.keyDown(grip, { key: "ArrowUp" });
+  expect(
+    screen.getByRole("button", { name: "3 more unread in Work" }),
+  ).toBeInTheDocument();
+  // The window goes to another Space: it draws no frames until it's back.
+  const frames: FrameRequestCallback[] = [];
+  vi.stubGlobal("requestAnimationFrame", (run: FrameRequestCallback) => {
+    frames.push(run);
+    return frames.length;
+  });
+  vi.stubGlobal("cancelAnimationFrame", () => {});
+  vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+  // Meanwhile two of them are read elsewhere.
+  rerender(<Card rows={7} marks={{ 4: "mention" }} />);
+  await act(async () => {});
+  // The card already shows where it lands, so nothing moves as it returns.
+  expect(
+    screen.getByRole("button", { name: "1 more unread in Work" }),
+  ).toBeInTheDocument();
+  expect(list.style.maxHeight).toBe(`${4 * ROW}px`);
+});
+
 it("never counts a muted conversation past the edge", () => {
   render(<Card rows={5} marks={{ 3: "muted", 4: "dm" }} />);
   layOut();
@@ -596,6 +628,23 @@ it("pins the open conversation under the last row while it sorts past the edge",
   expect(screen.getByRole("separator")).toHaveAttribute("aria-valuenow", "7");
   // The size it saves is the card's own, not counting the pinned row.
   expect(saved()).toEqual({});
+  // Caught mid-slide, as a reorder made while the window is hidden leaves it,
+  // it still takes one row under the edge, not the slide's distance more.
+  vi.stubGlobal(
+    "DOMMatrixReadOnly",
+    class {
+      m42: number;
+      constructor(transform: string) {
+        this.m42 = Number(/translateY\((-?[\d.]+)px\)/.exec(transform)?.[1]);
+      }
+    },
+  );
+  pinned.dataset.moving = "";
+  pinned.style.transform = `translateY(${-ROW}px)`;
+  pinned.getBoundingClientRect = () =>
+    ({ top: 9 * ROW, bottom: 10 * ROW }) as DOMRect;
+  resized();
+  expect(list.style.maxHeight).toBe(`${8 * ROW}px`);
   // Opening one that shows, or none, puts it back.
   rerender(<Card rows={12} open={2} />);
   resized();
@@ -874,4 +923,60 @@ it("falls back to stops() when leaving rows overlap reflowed survivors", () => {
   // Base stops([0, 32, 0, 32, 64]) = [32, 64, 32, 64, 96]: cap 64px, 2 shown.
   expect(list.style.maxHeight).toBe("64px");
   expect(screen.getByRole("separator")).toHaveAttribute("aria-valuenow", "2");
+});
+
+it("exposes windowLimit while clipped and resets expansion after grip hover and blur", () => {
+  function Probe() {
+    const limit = useSidebarCardWindow();
+    const ids = ["r0", "r1", "r2", "r3", "r4", "r5", "r6", "r7", "r8", "r9"];
+    return (
+      <>
+        {ids.map((id, index) => (
+          <div
+            key={id}
+            data-card-row=""
+            data-window-limit={index === 0 ? (limit ?? "full") : undefined}
+          >
+            {id}
+          </div>
+        ))}
+      </>
+    );
+  }
+  render(
+    <SidebarCardResize
+      label="Channels"
+      size={5}
+      onResize={vi.fn()}
+      onToggle={vi.fn()}
+      windowable
+    >
+      <Probe />
+    </SidebarCardResize>,
+  );
+  const rows = [...document.querySelectorAll<HTMLElement>("[data-card-row]")];
+  const list = rows[0]?.parentElement as HTMLElement;
+  for (const [index, row] of rows.entries()) {
+    row.getBoundingClientRect = () =>
+      ({ top: index * 32, bottom: (index + 1) * 32 }) as DOMRect;
+  }
+  list.getBoundingClientRect = () => ({ top: 0 }) as DOMRect;
+  Object.defineProperty(list, "scrollHeight", {
+    value: rows.length * 32,
+    configurable: true,
+  });
+  resized();
+  const probe = document.querySelector<HTMLElement>("[data-window-limit]");
+  const grip = screen.getByRole("separator");
+  expect(probe).toHaveAttribute("data-window-limit", "7");
+
+  fireEvent.pointerEnter(grip);
+  expect(probe).toHaveAttribute("data-window-limit", "full");
+  fireEvent.pointerLeave(grip);
+  expect(probe).toHaveAttribute("data-window-limit", "7");
+
+  fireEvent.focus(grip);
+  expect(probe).toHaveAttribute("data-window-limit", "full");
+  fireEvent.blur(grip);
+  expect(probe).toHaveAttribute("data-window-limit", "7");
 });

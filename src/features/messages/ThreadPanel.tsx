@@ -59,7 +59,7 @@ import type {
 import type { ChannelMessage } from "../relay/contracts";
 import { compareMessages } from "../relay/message-order";
 import type { RelaySession } from "../relay/session";
-import { ClaimMainDraft, MainComposer } from "./reply-hold";
+import { ClaimMainDraft, MainComposer, useReplyHold } from "./reply-hold";
 import {
   threadFailure,
   type ThreadRetarget,
@@ -72,10 +72,12 @@ import { plainText } from "../markdown/plain-text";
 import { createMediaSeek, type MediaSeek } from "./collapsed-media";
 import type { DetailsState } from "./DetailsMessage";
 import { MessageRow, type MessageLinkOrigin } from "./MessageRow";
+import { findMessageRenderer } from "../conversation/MessageBody";
 import { MessageContextMenus } from "./MessageActionBar";
 import {
   continuesMessageGroup,
   publicMessageNeighbor,
+  ownsSurface,
 } from "./message-grouping";
 import { MessageComposer, type MessageComposerProps } from "./MessageComposer";
 import { ChannelJoinNotice } from "./ChannelJoinNotice";
@@ -88,6 +90,7 @@ import { useTrailingSheet } from "./use-trailing-sheet";
 import { useMessageReveal } from "./use-message-reveal";
 import { useArrivalAnnouncement } from "./ArrivalAnnouncement";
 import { useMessageLinkOffer } from "./use-message-link-offer";
+import { checkingThreadRoot, verifiedThreadRoot } from "./thread-link-offer";
 import { glideTarget, useWheelSmoothing } from "./wheel-smoothing";
 import { useOpeningFocus, usePendingRequest } from "./use-pending-request";
 import {
@@ -154,7 +157,8 @@ export type ThreadPanelProps = {
   headerActions?: ReactNode | undefined;
   /** Saved drafts may compose only against a verified matching root. */
   requireReadyRoot?: boolean | undefined;
-  onDraftSaved?: (() => void) | undefined;
+  /** The composer cleaned up a sent draft; see MessageComposer's. */
+  onDraftSaved?: ((sent: string | undefined) => void) | undefined;
   /** The hosting preview may track delivery of this exact outgoing message. */
   onSend?: ((id: string) => void) | undefined;
   active?: boolean | undefined;
@@ -840,12 +844,24 @@ function ThreadMessages({
     channelId,
     (listed) => (listed ?? session.channels?.get?.(channelId))?.joinRole,
   );
+  const canBroadcast = useListedChannel(
+    session.channels,
+    channelId,
+    (channel) =>
+      !channel?.huddle &&
+      (channel?.channelType === "stream" || channel?.channelType === "forum"),
+  );
   const [joinNoticeHeight, setJoinNoticeHeight] = useState(0);
   const [joining, setJoining] = useState(false);
   const snapshot = useSyncExternalStore(
     view.subscribe,
     view.snapshot,
     view.snapshot,
+  );
+  const messageRenderers = useSyncExternalStore(
+    extensions?.messages?.subscribe ?? noSubscribe,
+    extensions?.messages?.snapshot ?? noContributions,
+    noContributions,
   );
   const activitySnapshot = useActivityHistorySnapshot(
     session.agentActivity,
@@ -964,8 +980,18 @@ function ThreadMessages({
     session.agentChoices.snapshot,
     session.agentChoices.snapshot,
   );
+  // Only this level seeds the reply box: the root and the replies directly
+  // under it. A branch's nested replies are its own level, as on mobile, even
+  // before their parent's page loads.
+  const levelRows = useMemo(() => {
+    const root = snapshot.root;
+    const level = snapshot.replies.filter(
+      (row) => !row.replyParentId || row.replyParentId === root?.id,
+    );
+    return root ? [root, ...level] : level;
+  }, [snapshot.root, snapshot.replies]);
   // Remembered agents follow the viewer's latest message here, not the root.
-  // Before the viewer writes, a thread that only one of their own agents has
+  // Before the viewer writes, a level that only one of their own agents has
   // written in is addressed to that agent; any other author ends that. Rows
   // resumed from a closed view, or missing older pages, may not be the whole
   // thread, so they never seed it. Keyed by the root, so the agent's next
@@ -973,7 +999,9 @@ function ThreadMessages({
   // first page lands: the seeded root is not yet the thread.
   const threadSeed = useMemo(() => {
     if (snapshot.status !== "ready") return undefined;
-    const own = rows.filter((row) => row.authorId === session.viewer).at(-1);
+    const own = levelRows
+      .filter((row) => row.authorId === session.viewer)
+      .at(-1);
     const root = snapshot.root;
     if (
       own ||
@@ -983,7 +1011,7 @@ function ThreadMessages({
       snapshot.resumed
     )
       return own;
-    return rows.every((row) => row.authorId === root.authorId) &&
+    return levelRows.every((row) => row.authorId === root.authorId) &&
       agentChoices.identities.some(
         (choice) => choice.pubkey === root.authorId && !choice.deleting,
       )
@@ -995,7 +1023,7 @@ function ThreadMessages({
     snapshot.canLoadMore,
     snapshot.limited,
     snapshot.resumed,
-    rows,
+    levelRows,
     session.viewer,
     agentChoices,
   ]);
@@ -1333,25 +1361,14 @@ function ThreadMessages({
   const rootTarget =
     navigation?.target.kind === "conversation" &&
     navigation.target.threadRootId === messageId;
-  const verifiedRoot = useCallback(() => {
-    const { rootVerified, root, target, targetStatus } = view.snapshot();
-    if (!rootVerified || !root || root.delivery || root.threadRootId)
-      return undefined;
-    if (root.id === messageId) return root.id;
-    if (
-      targetStatus === "ready" &&
-      target?.id === messageId &&
-      target.threadRootId === root.id &&
-      !target.delivery
-    )
-      return root.id;
-  }, [view, messageId]);
+  const verifiedRoot = useCallback(
+    () => verifiedThreadRoot(view.snapshot(), messageId),
+    [view, messageId],
+  );
   const offeringLink = useMessageLinkOffer(
     active ? (linkNavigation ?? navigation) : undefined,
     verifiedRoot,
-    (snapshot.status === "loading" && snapshot.targetStatus === "ready") ||
-      ((snapshot.status === "loading" || snapshot.resumed) &&
-        snapshot.root?.id === messageId),
+    checkingThreadRoot(snapshot, messageId),
   );
   useLayoutEffect(() => {
     if (
@@ -1634,6 +1651,10 @@ function ThreadMessages({
     focus:
       revealFocus !== false &&
       !replyTakesFocus &&
+      // A visit that leaves focus with its opener still reveals and marks.
+      !(
+        navigation?.focus === "preserve" && revealSignal === navigation.signal
+      ) &&
       !(
         navigation?.target.kind === "conversation" &&
         navigation.target.panel === "members"
@@ -2284,6 +2305,34 @@ function ThreadMessages({
     observer.observe(end);
     return () => observer.disconnect();
   }, [followEnd]);
+  // A reply-hold release remounts the composer below the history, and the
+  // browser can clamp a history at its end while it lays out the new one, with
+  // no size change for the observer above to see. The scroll that clamp reports
+  // reads as the reader leaving the end, so a reader who followed it and has
+  // not since scrolled, pressed or typed is put back there.
+  const replyHeld = useReplyHold().held;
+  const wasHeld = useRef(replyHeld);
+  useLayoutEffect(() => {
+    const released = wasHeld.current && !replyHeld;
+    wasHeld.current = replyHeld;
+    const element = scroller.current;
+    if (!released || !element || !positioned.current || !follow.current) return;
+    const since = intent.current;
+    // Latest details that no longer fit show from their start and stop
+    // following there; a later pass must not take that back.
+    let left = false;
+    const restore = () => {
+      if (left || intent.current !== since || jumpingToLatest.current) return;
+      follow.current = true;
+      followEnd(element);
+      left = !follow.current;
+    };
+    // The composer remounts in the commit after this one, before paint; the
+    // next frame catches a remount that lands later.
+    queueMicrotask(restore);
+    const frame = requestAnimationFrame(restore);
+    return () => cancelAnimationFrame(frame);
+  }, [replyHeld, followEnd]);
   // Main's retained presentation can be usable before the initial history walk
   // finishes. That is not yet automatic reading intent. Exact revealed targets
   // remain individually readable; later background refreshes keep earned readiness.
@@ -2459,15 +2508,24 @@ function ThreadMessages({
           ? siblings[index + 1]
           : publicMessageNeighbor(siblings, index, 1);
       const children = tree.children.get(row.id);
+      const previousRow =
+        row.audience === "agents"
+          ? previousReply
+          : publicMessageNeighbor(siblings, index, -1);
       const continuation =
         !!previousReply &&
         previousReply !== snapshot.root &&
         previousParent === parent &&
-        continuesMessageGroup(
-          row.audience === "agents"
-            ? previousReply
-            : publicMessageNeighbor(siblings, index, -1),
-          row,
+        continuesMessageGroup(previousRow, row);
+      // Only the directly rendered row above: an activity group drawn in
+      // between keeps its own gap.
+      const previousOwnsSurface =
+        continuation &&
+        !!previousRow &&
+        previousRow === previousReply &&
+        ownsSurface(
+          previousRow,
+          findMessageRenderer(messageRenderers, previousRow),
         );
       // Day dividers mark only the top level. A branch's replies can be later
       // than the next top-level reply, so dividers inside one would read out of
@@ -2524,6 +2582,7 @@ function ThreadMessages({
             row={row}
             getThreadRoot={getThreadRoot}
             stackPrevious={inside || continuation}
+            previousOwnsSurface={!inside && previousOwnsSurface}
             stackNext={
               inside ||
               presentation.bubbleAnchors.has(row.id) ||
@@ -3294,6 +3353,12 @@ function ThreadMessages({
             channelName={channelName}
             placeholder={replyPlaceholder(composerRoot)}
             threadRootId={composerRoot.id}
+            allowChannelBroadcast={
+              canBroadcast &&
+              !subthreadId &&
+              !composerRoot.threadRootId &&
+              !composerRoot.audience
+            }
             sourceRootId={sourceRootId}
             shown={composerShown}
             threadSeed={threadSeed}
@@ -3414,3 +3479,7 @@ function contentTop(row: HTMLElement) {
   return (row.querySelector(contentSelector) ?? row).getBoundingClientRect()
     .top;
 }
+
+const noSubscribe = () => () => {};
+const emptyContributions: readonly never[] = [];
+const noContributions = () => emptyContributions;

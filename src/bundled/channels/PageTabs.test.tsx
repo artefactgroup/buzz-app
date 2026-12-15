@@ -11,10 +11,13 @@ import {
   within,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { use } from "react";
+import { createRef, use } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { ConversationHostServices } from "../../features/conversation/ConversationHost";
-import type { ConversationExtensions } from "../../features/conversation/contracts";
+import type {
+  ConversationExtensions,
+  ConversationWorkspaceHandle,
+} from "../../features/conversation/contracts";
 import { LinkThreadTabContext } from "../../features/conversation/LinkLabelContext";
 import { MessageMarkdown } from "../../features/messages/MessageMarkdown";
 import { setThreadPlacementPreference } from "../../features/messages/thread-preferences";
@@ -65,6 +68,7 @@ vi.mock("./ConversationTab", async () => {
       trailing,
       canOpenLink,
       openLink,
+      sheet,
     }: {
       intro?: import("react").ReactNode;
       trailing?: { content(state: object): import("react").ReactNode };
@@ -75,6 +79,7 @@ vi.mock("./ConversationTab", async () => {
       parent?: { label: string; open(): void };
       canOpenLink(target: string): boolean;
       openLink(target: string): boolean;
+      sheet?: import("react").ReactNode;
     }) => (
       <div
         data-tab={tab.id}
@@ -111,10 +116,37 @@ vi.mock("./ConversationTab", async () => {
             <Composer />
           </hold.MainComposer>
         </hold.ClaimMainDraft>
+        {sheet}
       </div>
     ),
   };
 });
+// The sheet draws itself over a mounted composer; this owner decides it shows.
+vi.mock("./InlineThreadSheet", () => ({
+  InlineThreadSheet: ({
+    channelId,
+    rootId,
+    messageId,
+    close,
+    onResolvedRoot,
+  }: {
+    channelId: string;
+    rootId: string;
+    messageId?: string;
+    close(): void;
+    onResolvedRoot?: (rootId: string) => void;
+  }) => (
+    <section aria-label="Inline thread">
+      {`${rootId} in ${channelId} at ${messageId ?? rootId}`}
+      <button type="button" onClick={close}>
+        Close thread
+      </button>
+      <button type="button" onClick={() => onResolvedRoot?.("root")}>
+        Resolve root
+      </button>
+    </section>
+  ),
+}));
 beforeEach(() => {
   vi.stubGlobal(
     "ResizeObserver",
@@ -157,6 +189,7 @@ function fixture(visits?: boolean) {
   const available: never[] = [];
   const session = {
     viewer: "viewer",
+    outbox: { supports: () => true },
     channels: {
       ensureList: () => () => {},
       subscribeList: () => () => {},
@@ -734,5 +767,89 @@ it.each([false, true])(
     const reader = screen.getByText("conversation in alpha", { exact: false });
     if (editing) expect(reader).not.toHaveAttribute("data-focus");
     else expect(reader).toHaveAttribute("data-focus", "1");
+  },
+);
+
+it.each(["inline", "side"] as const)(
+  "a workspace's openMessage shows a message where %s threads go, refuses one the viewer can't read, and closeMessage closes only a sheet",
+  (placement) => {
+    setThreadPlacementPreference(placement);
+    const f = fixture();
+    cleanup();
+    const workspace = createRef<ConversationWorkspaceHandle>();
+    render(
+      <ConversationWorkspace
+        ref={workspace}
+        id="task"
+        session={f.session}
+        scope="origin:viewer"
+        target={{ channelId: "alpha" }}
+        label="Task"
+        host={f.host}
+      />,
+    );
+    const openMessage = (target: {
+      channelId: string;
+      messageId: string;
+      threadRootId?: string;
+    }) => {
+      let opened: boolean | undefined;
+      act(() => {
+        opened = workspace.current?.openMessage(target);
+      });
+      return opened;
+    };
+    expect(openMessage({ channelId: "missing", messageId: "reply" })).toBe(
+      false,
+    );
+    expect(
+      openMessage({
+        channelId: "beta",
+        messageId: "reply",
+        threadRootId: "root",
+      }),
+    ).toBe(true);
+    if (placement === "inline") {
+      expect(
+        screen.getByRole("region", { name: "Inline thread" }),
+      ).toHaveTextContent("root in beta at reply");
+      expect(screen.getAllByRole("tablist")).toHaveLength(1);
+      act(() => workspace.current?.closeMessage());
+      expect(
+        screen.queryByRole("region", { name: "Inline thread" }),
+      ).toBeNull();
+      expect(
+        screen.getByText("conversation in alpha", { exact: false }),
+      ).toBeVisible();
+      // Without its root, a reply reads as the root until the thread finds
+      // the real one, and stays the message the sheet opens at.
+      expect(openMessage({ channelId: "beta", messageId: "reply" })).toBe(true);
+      fireEvent.click(screen.getByRole("button", { name: "Resolve root" }));
+      expect(
+        screen.getByRole("region", { name: "Inline thread" }),
+      ).toHaveTextContent("root in beta at reply");
+      act(() => workspace.current?.closeMessage());
+    } else {
+      act(() => workspace.current?.closeMessage());
+      expect(
+        screen.queryByRole("region", { name: "Inline thread" }),
+      ).toBeNull();
+      const beside = screen
+        .getAllByRole("tablist")
+        .find((list) => list.getAttribute("aria-label") !== "Task tabs");
+      expect(
+        within(beside as HTMLElement)
+          .getAllByRole("tab")
+          .map((tab) => tab.textContent),
+      ).toEqual([expect.stringContaining("Root text")]);
+      // A message whose thread already has a tab opens in it, not in a new
+      // conversation tab.
+      expect(openMessage({ channelId: "beta", messageId: "root" })).toBe(true);
+      expect(
+        within(beside as HTMLElement)
+          .getAllByRole("tab")
+          .map((tab) => tab.textContent),
+      ).toEqual([expect.stringContaining("Root text")]);
+    }
   },
 );

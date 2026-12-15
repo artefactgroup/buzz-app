@@ -230,6 +230,73 @@ describe("channel store", () => {
       owner.dispose();
     }
   });
+  it("keeps roster listeners quiet while messages only move previews", async () => {
+    const wire = scriptedTransport(viewer.pubkey, relay.pubkey);
+    let live!: LiveCallbacks;
+    const owner = createRelaySession(
+      {
+        ...wire.transport,
+        subscribe(callbacks) {
+          live = callbacks;
+          return { update() {}, retry() {}, dispose() {} };
+        },
+      },
+      { now: () => 1_000 },
+    );
+    try {
+      const queries = owner.session.channels;
+      live.receive([
+        roster(relay, "a", [viewer.pubkey]),
+        metadata(relay, "a", "Alpha"),
+        roster(relay, "b", [viewer.pubkey]),
+        metadata(relay, "b", "Beta"),
+      ]);
+      const everything = vi.fn();
+      const structure = vi.fn();
+      queries.subscribeList(everything);
+      queries.subscribeList(structure, { traffic: false });
+      const [alpha, beta] = queries.list().channels;
+
+      queries.ensure("a");
+      const head = wire.pending.find(
+        (read) => read.filters[0]?.["#h"]?.[0] === "a",
+      );
+      assert(head);
+      head.respond([
+        message(alice, "a", "from the head", 10),
+        bounds(relay, "a", "head", { has_more: false, next_cursor: null }),
+      ]);
+      await flush();
+      live.receive([message(alice, "a", "to the open window", 20)]);
+      live.receive([message(alice, "b", "to a closed channel", 30)]);
+
+      expect(queries.list().channels.map((row) => row.preview)).toEqual([
+        "to the open window",
+        "to a closed channel",
+      ]);
+      expect(queries.list().channels[0]).not.toBe(alpha);
+      expect(queries.list().channels[1]).not.toBe(beta);
+      expect(everything).toHaveBeenCalled();
+      expect(structure).not.toHaveBeenCalled();
+
+      live.receive([
+        roster(relay, "b", [viewer.pubkey, alice.pubkey], 1_700_000_001),
+      ]);
+      expect(structure).toHaveBeenCalledOnce();
+
+      const [settledAlpha] = queries.list().channels;
+      live.receive([
+        roster(relay, "0", [viewer.pubkey]),
+        metadata(relay, "0", "0 First"),
+      ]);
+      const rows = queries.list().channels;
+      expect(rows.map((row) => row.id)).toEqual(["0", "a", "b"]);
+      expect(rows[1]).toBe(settledAlpha);
+      expect(structure).toHaveBeenCalledTimes(2);
+    } finally {
+      owner.dispose();
+    }
+  });
   it("reads an older page of the asked size", async () => {
     const scripted = scriptedTransport(viewer.pubkey, relay.pubkey);
     const queries = createRelaySession(scripted.transport).session.channels;
@@ -1662,6 +1729,27 @@ describe("channel store", () => {
       newer.id,
       live.id,
     ]);
+    store.dispose();
+  });
+  it("changes its retained revision whenever a window's events may differ, and only then", async () => {
+    const { queries, store, next } = setup(2);
+    const first = store.retainedRevision();
+    expect(store.retainedRevision()).toBe(first);
+    queries.ensure("b");
+    const read = next();
+    // A window that has not loaded yet still counts as retained.
+    const opened = store.retainedRevision();
+    expect(opened).not.toBe(first);
+    const loaded = message(alice, "b", "hello", 1);
+    read.respond([
+      loaded,
+      bounds(relay, "b", "head", { has_more: false, next_cursor: null }),
+    ]);
+    await flush();
+    const after = store.retainedRevision();
+    expect(after).not.toBe(opened);
+    expect(queries.window("b").rows.map((row) => row.id)).toEqual([loaded.id]);
+    expect(store.retainedRevision()).toBe(after);
     store.dispose();
   });
   it("evicts the least recently ensured window beyond capacity, aborting its request and rejecting late results", async () => {

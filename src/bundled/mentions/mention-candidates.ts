@@ -297,7 +297,11 @@ function buildCandidates(
       const shared = profiles.get(recipient.pubkey)?.verified;
       const searched = verified.get(recipient.pubkey);
       const fullName = shared?.fullName ?? searched?.fullName;
-      const username = shared?.username ?? searched?.username;
+      // Without a verified profile, kind:0's own handle still finds them.
+      const username =
+        shared || searched
+          ? (shared?.username ?? searched?.username)
+          : profiles.get(recipient.pubkey)?.username;
       // A searched person's name already is their verified label.
       const otherName = shared
         ? otherVerifiedName(verifiedLabel(shared), shared)

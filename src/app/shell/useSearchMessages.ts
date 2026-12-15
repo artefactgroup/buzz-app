@@ -128,6 +128,8 @@ type Result = {
   messages: readonly SearchMessage[];
   error?: string;
   ambiguousAuthor?: boolean;
+  /** The one author a typed `from:` name resolved to. */
+  namedAuthor?: string;
   /** The resolved filter and the page that follows, while one may exist. */
   next?: { filter: ReadFilter; page: number };
   loadingMore?: boolean;
@@ -416,8 +418,10 @@ export function useSearchMessages(
         messages: readonly SearchMessage[];
         next?: Result["next"];
         ambiguousAuthor?: boolean;
+        namedAuthor?: string;
       }> => {
         let author: string | undefined;
+        let namedAuthor: string | undefined;
         if (parsed.from && !authorKind) {
           if (isHexPubkey(parsed.from)) {
             author = parsed.from.toLowerCase();
@@ -559,6 +563,7 @@ export function useSearchMessages(
               author = found.author;
             }
             if (!author) return { messages: [] };
+            namedAuthor = author;
           }
         }
         const filter: ReadFilter = {
@@ -606,6 +611,7 @@ export function useSearchMessages(
         // next is page n + 1.
         return {
           messages: page.messages,
+          ...(namedAuthor ? { namedAuthor } : {}),
           ...(page.more
             ? {
                 next: {
@@ -616,13 +622,14 @@ export function useSearchMessages(
             : {}),
         };
       })()
-        .then(({ messages, next, ambiguousAuthor }) => {
+        .then(({ messages, next, ambiguousAuthor, namedAuthor }) => {
           if (controller.signal.aborted) return;
           replace({
             owner,
             messages,
             ...(next ? { next } : {}),
             ...(ambiguousAuthor ? { ambiguousAuthor } : {}),
+            ...(namedAuthor ? { namedAuthor } : {}),
           });
         })
         .catch((error: unknown) => {
@@ -699,6 +706,7 @@ export function useSearchMessages(
     needsText: !!authorKind && !parsed.text,
     error: current?.error,
     ambiguousAuthor: current?.ambiguousAuthor,
+    namedAuthor: current?.namedAuthor,
     newestFirst,
     hasMore: !!current?.next,
     loadingMore: !!current?.loadingMore,

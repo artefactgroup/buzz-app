@@ -22,6 +22,7 @@ import {
   federatedBuilderlabAccount,
 } from "../features/identity/builderlab-account";
 import type { Identity } from "../features/identity/service";
+import { IdentityLifecycle } from "../features/identity/IdentityLifecycle";
 import {
   signInServers,
   type FederatedIdentity,
@@ -529,6 +530,13 @@ export function IdentitySettings({
               </section>
             )}
           </div>
+          {builderlabIdentity && (
+            <IdentityLifecycle
+              key={viewer}
+              federated={builderlabIdentity}
+              viewer={viewer}
+            />
+          )}
           {copyFailed && (
             <p className="text-body-sm">
               Full Buzz ID:{" "}

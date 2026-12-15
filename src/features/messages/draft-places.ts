@@ -1,6 +1,7 @@
 import { useCallback, useLayoutEffect, useSyncExternalStore } from "react";
 import {
   draftCoordinates,
+  listDraftScopes,
   listDraftViews,
   parseDraftView,
   subscribeView,
@@ -29,6 +30,22 @@ export function draftCounts(session: Session, key: string, value: unknown) {
     mentionDraft(value),
     attachmentDraftCount(session as ComposerSession, `${session.scope}:${key}`),
   );
+}
+
+/** The bundled plugin that lists saved drafts. */
+export const DRAFTS_AND_SENT = "buzz.drafts-and-sent";
+
+/** Whether this device keeps an unsent draft in any community or identity,
+ * by the same rule as Drafts & sent. `open` is the connected session, whose
+ * unsaved attachments count as well. */
+export function hasUnsentDraft(open?: Session) {
+  return listDraftScopes().some((scope) => {
+    const session = open?.scope === scope ? open : { scope };
+    return (
+      listDraftViews(scope, (value, key) => draftCounts(session, key, value))
+        .entries.length > 0
+    );
+  });
 }
 
 function readDraftPlaces(session: Session): readonly DraftPlace[] {

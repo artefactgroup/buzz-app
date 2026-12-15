@@ -11,6 +11,7 @@ import {
   describeCalendar,
   nextCalendarOccurrence,
   validTime,
+  ianaTimeZone,
   validTimeZone,
   WEEKDAYS,
 } from "./calendar";
@@ -344,6 +345,20 @@ function calendarSchedule(value: unknown) {
     !days.every((day) => WEEKDAYS.includes(day))
   )
     fail(`schedule.days must be distinct days from ${WEEKDAYS.join(", ")}`);
+}
+
+/** Why `value`, a valid object, can't be stored on the relay or written by
+ * an agent's tools: a calendar timer's `time_zone` must be an IANA name. */
+export function zoneProblem(value: unknown): string | undefined {
+  const schedule = isObject(value)
+    ? (value as { schedule?: unknown }).schedule
+    : undefined;
+  const zone = isObject(schedule)
+    ? (schedule as { time_zone?: unknown }).time_zone
+    : undefined;
+  return typeof zone === "string" && !ianaTimeZone(zone)
+    ? `schedule.time_zone must be an IANA time zone name, such as Australia/Hobart: ${zone}`
+    : undefined;
 }
 
 /** Checks one object on its own, as a reader does. Returns a message, or nothing. */

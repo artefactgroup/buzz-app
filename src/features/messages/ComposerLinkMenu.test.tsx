@@ -130,3 +130,31 @@ it("removes a disabled plugin action and refuses to open a stale selection", asy
   await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
   expect(onOpenLink).not.toHaveBeenCalled();
 });
+
+it("offers Open link for same-community HTTPS /open/ links and Open in browser for other origins", async () => {
+  const origin = "https://community.example";
+  const sameHref = `${origin}/open/channel/alpha`;
+  const otherHref = "https://other.example/open/channel/alpha";
+  const onOpenLink = vi.fn(() => true);
+  render(
+    <Draft communityOrigin={origin} onOpenLink={onOpenLink}>
+      <a href={sameHref}>Same</a>
+      <a href={otherHref}>Other</a>
+    </Draft>,
+  );
+  fireEvent.contextMenu(screen.getByText("Same"));
+  expect(
+    await screen.findByRole("menuitem", { name: "Open link" }),
+  ).toBeVisible();
+  expect(
+    screen.queryByRole("menuitem", { name: "Open in browser" }),
+  ).toBeNull();
+  fireEvent.click(screen.getByRole("menuitem", { name: "Open link" }));
+  await waitFor(() => expect(onOpenLink).toHaveBeenCalledWith(sameHref));
+
+  fireEvent.contextMenu(screen.getByText("Other"));
+  expect(
+    await screen.findByRole("menuitem", { name: "Open in browser" }),
+  ).toBeVisible();
+  expect(screen.queryByRole("menuitem", { name: "Open link" })).toBeNull();
+});

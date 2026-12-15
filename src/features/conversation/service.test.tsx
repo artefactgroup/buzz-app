@@ -60,6 +60,7 @@ it("registers both surfaces under the injecting plugin scope, removes and replac
       expect(conversation.ui.SubtaskIcon).toBe(SubtaskIcon);
       expect(conversation.ui.Composer).toBe(conversation.ui.Composer);
       expect(conversation.ui.Message).toBe(conversation.ui.Message);
+      expect(conversation.ui.Message.supportsActionHeaderRef).toBe(true);
       expect(conversation.ui.Thread).toBe(conversation.ui.Thread);
       expect(conversation.ui.Conversation).toBe(conversation.ui.Conversation);
       // Plugins get the host's own labels; their output is tested at the owner.
@@ -298,6 +299,32 @@ it("accepts a boolean ownsSurface on a message renderer and rejects anything els
   );
 });
 
+it("rejects a message action whose pressed state is not a function", async () => {
+  const h = harness({
+    inject: ["conversation"],
+    apply(ctx) {
+      const base = {
+        id: "save",
+        title: "Save",
+        matches: () => true,
+        component: Component,
+      };
+      for (const pressed of [true, "yes", {}, null])
+        expect(() =>
+          ctx.conversation.registerMessageAction({
+            ...base,
+            pressed,
+          } as never),
+        ).toThrow("matcher");
+      ctx.conversation.registerMessageAction({ ...base, pressed: () => false });
+    },
+  });
+  h.runtime.reconcile([h.plugin]);
+  await vi.waitFor(() =>
+    expect(h.runtime.snapshot()[h.plugin.manifest.id]?.status).toBe("active"),
+  );
+});
+
 it("rejects a link renderer order that is neither a number nor a function", async () => {
   const h = harness({
     inject: ["conversation"],
@@ -486,12 +513,12 @@ it("registers a composer default and withdraws it with its plugin", async () => 
     apply(ctx) {
       expect(() =>
         ctx.conversation.registerComposerDefault({
-          id: "lead",
+          id: "owner",
           recipient: () => undefined,
         } as never),
       ).toThrow("id, recipient and subscribe");
       ctx.conversation.registerComposerDefault({
-        id: "lead",
+        id: "owner",
         recipient: () => "a".repeat(64),
         subscribe: () => () => {},
       });
@@ -690,13 +717,11 @@ it.each(["accessories", "gutterMarks"] as const)(
   async (registry) => {
     const register = (ctx: Context) => {
       if (registry === "gutterMarks") {
-        const Badge = ctx.conversation.ui.SubtaskIcon;
-        if (!Badge) throw new Error("The host must provide its subtask icon");
         ctx.conversation.registerGutterMark?.({
-          id: "task",
-          title: "Task",
+          id: "review",
+          title: "Review",
           matches: () => true,
-          badge: Badge,
+          badge: Component,
           open: () => false,
         });
       } else

@@ -1482,7 +1482,7 @@ it("copies a channel link that opens the same channel", async () => {
   await copy();
   expect(await screen.findByText("Link copied.")).toBeInTheDocument();
   const [link] = writeText.mock.calls[0] ?? [];
-  expect(link).toBe("buzz://channel/beta");
+  expect(link).toBe("https://relay.test/open/channel/beta");
   expect(
     buzzLinkTarget(link, {
       viewer: "a".repeat(64),
@@ -4756,6 +4756,8 @@ it("keeps active Team drags out of the Solo row context", async () => {
   expect(screen.getByText("Solo: idle")).toBeInTheDocument();
   expect(screen.getByRole("button", { name: "Solo probe row" })).toBeVisible();
   fireEvent.pointerUp(document);
+  // dnd-kit swallows clicks for 50 ms after a drag ends; let it clear before
+  // the next test clicks a channel row.
   await act(() => new Promise((resolve) => setTimeout(resolve, 60)));
 });
 

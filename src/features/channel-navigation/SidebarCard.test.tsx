@@ -18,6 +18,8 @@ import type {
   SidebarSections,
 } from "./sidebar-sections-service";
 import { SidebarCard } from "./SidebarCard";
+import { adjacentConversation } from "../../bundled/channels/conversation-rows";
+import { relayPartition } from "../relay/partition";
 import { sidebarRowsCard } from "./SidebarRowsCard";
 import { ChannelSidebarDnd } from "./ChannelSidebarDnd";
 
@@ -309,20 +311,39 @@ it("keeps conversation-level rows selected through in-conversation navigation", 
     ...conversation,
     messageId: "b".repeat(64),
   };
+  const inlineOne: OpenTarget = {
+    ...conversation,
+    inline: "e".repeat(64),
+  };
+  const inlineTwo: OpenTarget = {
+    ...conversation,
+    inline: "f".repeat(64),
+  };
   const rows: readonly SidebarSectionRow[] = [
     { id: "conversation", label: "Conversation" },
+    { id: "other-community", label: "Other community" },
+    { id: "other-viewer", label: "Other viewer" },
+    { id: "inline-one", label: "Inline thread 1" },
+    { id: "inline-two", label: "Inline thread 2" },
     { id: "message", label: "Exact message" },
     { id: "other-channel", label: "Other conversation" },
-    { id: "other-community", label: "Other community" },
   ];
+  const otherCommunity: OpenTarget = {
+    ...conversation,
+    scope: { ...scope, communityOrigin: "https://other.example" },
+  };
+  const otherViewer: OpenTarget = {
+    ...conversation,
+    scope: { ...scope, viewer: "d".repeat(64) },
+  };
   const destinations: Record<string, OpenTarget> = {
     conversation,
+    "other-community": otherCommunity,
+    "other-viewer": otherViewer,
+    "inline-one": inlineOne,
+    "inline-two": inlineTwo,
     message,
     "other-channel": { ...conversation, channelId: "beta" },
-    "other-community": {
-      ...conversation,
-      scope: { ...scope, communityOrigin: "https://other.example" },
-    },
   };
   const entry: RegisteredSidebarCard = {
     ...makeEntry(
@@ -426,6 +447,130 @@ it("keeps conversation-level rows selected through in-conversation navigation", 
   expect(
     screen.getByRole("button", { name: "Other community" }),
   ).toHaveAttribute("aria-current", "page");
+
+  // Conversation rows in a plugin card take part in sidebar stepping in order,
+  // while non-conversation page links in a card stay out of it.
+  const pageRows: readonly SidebarSectionRow[] = [
+    { id: "overview", label: "Overview page" },
+  ];
+  const pageEntry: RegisteredSidebarCard = makeEntry(
+    "pages",
+    {
+      snapshot: () => pageRows,
+      subscribe: () => () => {},
+    },
+    () => ({
+      version: 1,
+      kind: "page",
+      pluginId: "example.overview",
+      pageId: "main",
+    }),
+  );
+  const sidebarScope = relayPartition(scope.communityOrigin, scope.viewer);
+  const allEntries = [entry, pageEntry];
+  const bothRegistry: SidebarSections = {
+    ...registry,
+    snapshot: () => allEntries,
+  };
+  const renderStepping = (target: OpenTarget, hostAlphaCurrent = false) => (
+    <nav aria-label="Subscribed channels">
+      <button
+        type="button"
+        data-channel-id="alpha"
+        aria-current={hostAlphaCurrent ? "page" : undefined}
+      >
+        Host alpha
+      </button>
+      <ChannelSidebarDnd
+        writable={false}
+        onMove={() => {}}
+        onReorder={() => {}}
+        overlay={() => null}
+      >
+        <SidebarCard
+          entry={entry}
+          scope={sidebarScope}
+          registry={bothRegistry}
+          navigator={navigator}
+          target={target}
+          open
+          onToggle={() => {}}
+          groupIndex={0}
+          reorderable={false}
+          move={{}}
+        />
+        <SidebarCard
+          entry={pageEntry}
+          scope={sidebarScope}
+          registry={bothRegistry}
+          navigator={navigator}
+          target={target}
+          open
+          onToggle={() => {}}
+          groupIndex={1}
+          reorderable={false}
+          move={{}}
+        />
+      </ChannelSidebarDnd>
+      <button type="button" data-channel-id="host-after">
+        Host after
+      </button>
+    </nav>
+  );
+  // Same-scope whole-channel rows deduplicate with host rows for that channel,
+  // while same-named channel IDs in another community or viewer scope stay
+  // distinct stepping stops.
+  navigate(conversation);
+  rerender(renderStepping(conversation, true));
+  expect(adjacentConversation("next", false)).toBe(
+    screen.getByRole("button", { name: "Other community" }),
+  );
+
+  navigate(otherCommunity);
+  rerender(renderStepping(otherCommunity));
+  expect(adjacentConversation("previous", false)).toBe(conversationRow());
+  expect(adjacentConversation("next", false)).toBe(
+    screen.getByRole("button", { name: "Other viewer" }),
+  );
+
+  // Two inline thread destinations in one channel stay distinct for both
+  // selection and stepping.
+  navigate(inlineOne);
+  rerender(renderStepping(inlineOne, true));
+  const inlineOneRow = screen.getByRole("button", { name: "Inline thread 1" });
+  const inlineTwoRow = screen.getByRole("button", { name: "Inline thread 2" });
+  expect(conversationRow()).toHaveAttribute("aria-current", "page");
+  expect(inlineOneRow).toHaveAttribute("aria-current", "page");
+  expect(inlineTwoRow).not.toHaveAttribute("aria-current");
+  expect(adjacentConversation("next", false)).toBe(inlineTwoRow);
+  expect(adjacentConversation("previous", false)).toBe(
+    screen.getByRole("button", { name: "Other viewer" }),
+  );
+
+  navigate(inlineTwo);
+  rerender(renderStepping(inlineTwo, true));
+  expect(inlineOneRow).not.toHaveAttribute("aria-current");
+  expect(inlineTwoRow).toHaveAttribute("aria-current", "page");
+  expect(adjacentConversation("previous", false)).toBe(inlineOneRow);
+  expect(adjacentConversation("next", false)).toBe(exactMessageRow());
+
+  // With Exact message open inside Conversation's channel, stepping is anchored
+  // at Exact message rather than spanning from Conversation.
+  navigate(message);
+  rerender(renderStepping(message, true));
+  expect(adjacentConversation("previous", false)).toBe(inlineTwoRow);
+  expect(adjacentConversation("next", false)).toBe(
+    screen.getByRole("button", { name: "Other conversation" }),
+  );
+
+  // From the last conversation row in the card, Next skips the page-only card
+  // and lands on the host channel row below.
+  const beta = { ...conversation, channelId: "beta" };
+  navigate(beta);
+  rerender(renderStepping(beta));
+  expect(adjacentConversation("next", false)).toBe(
+    screen.getByRole("button", { name: "Host after" }),
+  );
 });
 
 it("preserves the receiver for an external row store", () => {
@@ -689,4 +834,170 @@ it("moves a card without a header by its body, but not from its fields", async (
   fireEvent.click(done, { detail: 1 });
   expect(checked).toHaveBeenCalledOnce();
   expect(done).toBeChecked();
+});
+
+it("marks unpadded titled and headerless cards and restores the padded titled frame on failure", async () => {
+  const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
+  let fail = true;
+  const titled: RegisteredSidebarCard = {
+    id: "scene",
+    title: "Scene",
+    padding: false,
+    component: () => <p>Full-bleed canvas</p>,
+    key: "fixture/scene",
+    pluginId: "fixture",
+    revision: "one",
+  };
+  const headerless: RegisteredSidebarCard = {
+    id: "widget",
+    title: "Widget",
+    header: false,
+    padding: false,
+    component: () => {
+      if (fail) throw new Error("widget crashed");
+      return <p>Widget ready</p>;
+    },
+    key: "fixture/widget",
+    pluginId: "fixture",
+    revision: "one",
+  };
+  const registry = { snapshot: () => [titled, headerless] };
+  render(
+    <ChannelSidebarDnd
+      writable={false}
+      onMove={() => {}}
+      onReorder={() => {}}
+      overlay={() => null}
+    >
+      <SidebarCard
+        entry={titled}
+        registry={registry}
+        navigator={navigatorAt(target)}
+        target={target}
+        open
+        onToggle={() => {}}
+        groupIndex={0}
+        reorderable={false}
+        move={{}}
+      />
+      <SidebarCard
+        entry={headerless}
+        registry={registry}
+        navigator={navigatorAt(target)}
+        target={target}
+        open
+        onToggle={() => {}}
+        groupIndex={1}
+        reorderable={false}
+        move={{}}
+      />
+    </ChannelSidebarDnd>,
+  );
+
+  const titledCard = screen
+    .getByText("Full-bleed canvas")
+    .closest("[data-sidebar-card]");
+  expect(titledCard).toHaveAttribute("data-sidebar-unpadded");
+  expect(titledCard).not.toHaveAttribute("data-sidebar-headerless");
+
+  // A crashing unpadded headerless card falls back to a normal padded titled card.
+  const fallbackCard = screen
+    .getByText(/Widget is unavailable/)
+    .closest("[data-sidebar-card]");
+  expect(fallbackCard).not.toHaveAttribute("data-sidebar-unpadded");
+  expect(fallbackCard).not.toHaveAttribute("data-sidebar-headerless");
+
+  fail = false;
+  await userEvent.setup().click(screen.getByRole("button", { name: "Retry" }));
+  const recoveredCard = screen
+    .getByRole("group", { name: "Widget" })
+    .closest("[data-sidebar-card]");
+  expect(recoveredCard).toHaveAttribute("data-sidebar-unpadded");
+  expect(recoveredCard).toHaveAttribute("data-sidebar-headerless");
+  expect(screen.getByText("Widget ready")).toBeVisible();
+  consoleError.mockRestore();
+});
+
+it("marks the drag preview unpadded only for unpadded headerless cards", async () => {
+  const unpaddedHeaderless: RegisteredSidebarCard = {
+    id: "bleed",
+    title: "Bleed",
+    header: false,
+    padding: false,
+    component: () => <p>Full-bleed body</p>,
+    key: "fixture/bleed",
+    pluginId: "fixture",
+    revision: "one",
+  };
+  const unpaddedTitled: RegisteredSidebarCard = {
+    id: "titled",
+    title: "Titled",
+    padding: false,
+    component: () => <p>Titled bleed body</p>,
+    key: "fixture/titled",
+    pluginId: "fixture",
+    revision: "one",
+  };
+  const registry = { snapshot: () => [unpaddedHeaderless, unpaddedTitled] };
+  render(
+    <ChannelSidebarDnd
+      writable={false}
+      onMove={() => {}}
+      onReorder={() => {}}
+      overlay={(id) => id}
+    >
+      <SidebarCard
+        entry={unpaddedHeaderless}
+        registry={registry}
+        navigator={navigatorAt(target)}
+        target={target}
+        open
+        onToggle={() => {}}
+        groupIndex={0}
+        reorderable
+        move={{}}
+      />
+      <SidebarCard
+        entry={unpaddedTitled}
+        registry={registry}
+        navigator={navigatorAt(target)}
+        target={target}
+        open
+        onToggle={() => {}}
+        groupIndex={1}
+        reorderable
+        move={{}}
+      />
+    </ChannelSidebarDnd>,
+  );
+
+  const pull = (from: Element) => {
+    fireEvent.pointerDown(from, {
+      isPrimary: true,
+      button: 0,
+      clientX: 0,
+      clientY: 0,
+    });
+    fireEvent.pointerMove(document, {
+      isPrimary: true,
+      clientX: 0,
+      clientY: 20,
+    });
+  };
+
+  pull(screen.getByText("Full-bleed body"));
+  const headerlessPreview = document.querySelector("[data-card-drag-preview]");
+  expect(headerlessPreview).toHaveAttribute("data-fit");
+  expect(headerlessPreview).toHaveAttribute("data-unpadded");
+  fireEvent.pointerUp(document);
+
+  const titledSummary = screen.getByText("Titled").closest("summary");
+  if (!titledSummary) throw new Error("Titled summary unavailable");
+  pull(titledSummary);
+  const titledPreview = document.querySelector("[data-card-drag-preview]");
+  expect(titledPreview).not.toHaveAttribute("data-fit");
+  expect(titledPreview).not.toHaveAttribute("data-unpadded");
+  fireEvent.pointerUp(document);
+  // dnd-kit itself swallows clicks for 50 ms after a drag ends.
+  await act(() => new Promise((resolve) => setTimeout(resolve, 60)));
 });

@@ -43,7 +43,7 @@ pub(crate) struct Request {
     upload: Option<Upload>,
     /// With the session of the sign-in server for this community
     /// (`server_for`) instead of the build's Builderlab: the bundled
-    /// Builderlab plugin's API calls only, never Apps.
+    /// Builderlab and Webhooks plugins' API calls only, never Apps.
     relay: Option<String>,
 }
 #[derive(Deserialize)]
@@ -61,6 +61,11 @@ pub(crate) struct Upload {
 /// calls may name a community's sign-in server. Its id is reserved, so no
 /// installed plugin can claim it.
 const APPS_PLUGIN: (&str, &str) = ("block.builderlab", "bundled");
+/// The bundled Webhooks plugin, whose granted routes may also name a
+/// community's sign-in server: an integration's source agent belongs to the
+/// server of the community it posts in, and a card's action runs there. Its
+/// id is reserved too.
+const WEBHOOKS_PLUGIN: (&str, &str) = ("buzz.webhooks", "bundled");
 fn method() -> String {
     "GET".into()
 }
@@ -357,7 +362,7 @@ fn community_destination(
     let first = host
         .config()
         .ok_or("Federated identity is not configured")?;
-    if plugin != APPS_PLUGIN || request.apps {
+    if (plugin != APPS_PLUGIN && plugin != WEBHOOKS_PLUGIN) || request.apps {
         return Err("Authenticated operation is not granted".into());
     }
     let server = host.server_for(&super::config::canonical_relay(relay)?)?;
@@ -702,7 +707,7 @@ mod tests {
     }
 
     #[test]
-    fn community_calls_use_that_communitys_server_from_builderlab_only() {
+    fn community_calls_use_that_communitys_server_from_its_two_plugins_only() {
         use super::super::config::Config;
         let first = Config::parse(r#"{"version":1,"id":"test","identityOrigin":"https://identity.example","adapterBase":"https://identity.example","apiBasePath":"/api/","communityHosts":["relay.example"]}"#).unwrap();
         let peer = Config::parse(r#"{"version":1,"id":"peer","identityOrigin":"https://peer.example","adapterBase":"https://peer.example/goose","apiBasePath":"/goose/","communityHosts":["*.peer.example"]}"#).unwrap();
@@ -739,6 +744,16 @@ mod tests {
             call(APPS_PLUGIN, "wss://team.peer.example", "/goose/list", false).unwrap(),
             ("peer".into(), "https://peer.example/goose/list".into())
         );
+        assert_eq!(
+            call(
+                WEBHOOKS_PLUGIN,
+                "wss://team.peer.example",
+                "/goose/list",
+                false
+            )
+            .unwrap(),
+            ("peer".into(), "https://peer.example/goose/list".into())
+        );
         // A community no other server covers stays with the build's.
         assert_eq!(
             call(APPS_PLUGIN, "wss://other.example", "/api/list", false).unwrap(),
@@ -762,6 +777,24 @@ mod tests {
             ),
             (
                 APPS_PLUGIN,
+                "wss://team.peer.example",
+                "/v1/agent/contract",
+                true,
+            ),
+            (
+                WEBHOOKS_PLUGIN,
+                "wss://team.peer.example",
+                "/goose/other",
+                false,
+            ),
+            (
+                ("buzz.webhooks", "installed"),
+                "wss://team.peer.example",
+                "/goose/list",
+                false,
+            ),
+            (
+                WEBHOOKS_PLUGIN,
                 "wss://team.peer.example",
                 "/v1/agent/contract",
                 true,

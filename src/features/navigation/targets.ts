@@ -99,8 +99,12 @@ export type OpenTarget = Readonly<{ join?: JoinPresentation }> &
         messageId?: string;
         /** Hint only. Resolve the actual root from verified message evidence. */
         threadRootId?: string;
-        /** Offer an activated message link to pages after conversation admission. */
-        messageLink?: true;
+        /** Offer the visit to pages after conversation admission: `true` for
+         * an activated message link, `"thread"` for a thread the viewer chose
+         * to open from a row, Activity, a notification or search, offered
+         * only to pages that opt in to thread opens. Routing state, not
+         * address; thread addresses Buzz keeps for its own tabs leave it out. */
+        messageLink?: true | "thread";
         /** The message is shown in the channel timeline, sought even beyond its
          * newest page. With threadRootId the thread opens beside its root
          * there. Without it, messageId is shown with its thread closed,
@@ -515,7 +519,11 @@ export function parseOpenTarget(input: unknown): OpenTarget {
           value.messageId === undefined
         )
           throw invalid();
-        if (value.messageLink !== undefined && value.messageLink !== true)
+        if (
+          value.messageLink !== undefined &&
+          value.messageLink !== true &&
+          value.messageLink !== "thread"
+        )
           throw invalid();
         if (
           value.context !== undefined &&
@@ -600,7 +608,9 @@ export function parseOpenTarget(input: unknown): OpenTarget {
           ...(value.threadRootId !== undefined
             ? { threadRootId: text(value.threadRootId, hex).toLowerCase() }
             : {}),
-          ...(value.messageLink === true ? { messageLink: true } : {}),
+          ...(value.messageLink === true || value.messageLink === "thread"
+            ? { messageLink: value.messageLink }
+            : {}),
           ...(value.context === "channel" ? { context: value.context } : {}),
           ...(value.panel === "members" ? { panel: value.panel } : {}),
           ...(value.forward !== undefined

@@ -43,7 +43,11 @@ export const apply: PluginModule["apply"] = (ctx) => {
   const releases =
     ctx.host.platform &&
     ctx.host.managed &&
-    managedReleases(ctx.host.platform.bind(ctx.host), ctx.host.managed);
+    managedReleases(
+      ctx.host.platform.bind(ctx.host),
+      ctx.host.managed,
+      () => launcher?.runningReleases() ?? [],
+    );
   const setup = new CodexSetup(
     spawn,
     (input) => ctx.host.request(input),

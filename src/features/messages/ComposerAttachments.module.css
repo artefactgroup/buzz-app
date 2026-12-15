@@ -11,6 +11,10 @@
 .attachments[hidden] {
   display: none;
 }
+/* Large link cards get a rail of their own above the small items. */
+.largeRail:not(:has(> [data-drawn])) {
+  display: none;
+}
 .list {
   /* The rail's small slot, so chips, tiles and link cards share one line. */
   --attachment-chip-height: var(--rail-small-height);
@@ -187,6 +191,13 @@ html[data-keyboard-navigation] .preview:focus-visible {
   right: var(--space-1);
   gap: var(--space-1);
 }
+/* An audio draft's remove control ends its row inside the card, so it never
+   crosses the composer's edge or the time. */
+.item[data-audio] .actions {
+  top: 50%;
+  right: var(--space-2);
+  translate: 0 -50%;
+}
 
 .item[data-upload-error] {
   /* Fit the strip when possible, but never squeeze the recovery controls. */
@@ -322,4 +333,16 @@ html[data-keyboard-navigation] .preview:focus-visible {
 }
 .item > .encoderCard {
   flex-basis: 100%;
+}
+
+/* An audio draft is its player, in the small slot every chip takes. */
+.item[data-audio] {
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+.item[data-audio] > fieldset {
+  flex: 1;
+  margin: 0;
+  padding-inline-end: calc(var(--space-5) + 2 * var(--space-2));
 }

@@ -16,7 +16,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use crate::federated_identity::{
-    agent::{Admission, AgentTokens, Stamp},
+    agent::{Admission, AgentTokens, RelinkFailure, Stamp},
     assertion,
 };
 
@@ -109,6 +109,54 @@ impl AppAgentHost {
     pub(crate) fn agents(&self) -> Result<AppAgents, String> {
         self.agents.clone()
     }
+    /// Local custody only. Hosted/foreign/deleted rows never enter approval UI.
+    pub(crate) async fn identity_relink_candidates(
+        &self,
+        owner: &str,
+        server: &str,
+        session: &str,
+    ) -> Result<Vec<(AppAgent, bool)>, String> {
+        let agents = self.agents.clone()?;
+        let rows = blocking(move || agents.list()).await?;
+        let mut candidates = Vec::new();
+        for row in rows {
+            if row.owner != owner
+                || row.deleted
+                || row.deleting
+                || row.joining
+                || candidates
+                    .iter()
+                    .any(|(agent, _): &(AppAgent, bool)| agent.pubkey == row.pubkey)
+            {
+                continue;
+            }
+            if let Some(stopped) = self.tokens.relink_candidate(&row, server, session).await? {
+                candidates.push((row, stopped));
+            }
+        }
+        Ok(candidates)
+    }
+
+    pub(crate) async fn relink_identity_agent(
+        &self,
+        row: AppAgent,
+        server: &str,
+        session: &str,
+    ) -> Result<(), RelinkFailure> {
+        let current = self
+            .agent(row.pubkey.clone(), row.relay.clone())
+            .await
+            .map_err(|_| RelinkFailure::Changed)?;
+        if current.owner != row.owner || current.auth != row.auth || current.deleting {
+            return Err(RelinkFailure::Changed);
+        }
+        let (agent, key) = self
+            .key(current)
+            .await
+            .map_err(|_| RelinkFailure::Storage)?;
+        self.tokens.relink(&agent, &key, server, session).await
+    }
+
     fn removals(&self) -> std::sync::MutexGuard<'_, Removals> {
         self.removals
             .lock()

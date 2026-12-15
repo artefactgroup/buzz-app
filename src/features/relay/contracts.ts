@@ -119,6 +119,9 @@ export type Attachment = Readonly<{
 /** Signed URL binding a timecoded reply to one attachment in a media gallery. */
 export const MEDIA_TARGET_TAG = "buzz:media";
 export const INVOCATION_INTENT_TAG = "buzz:invocation-intent";
+/** Signed on a failed turn's reply: the model ID its provider said it does
+ * not have, so the agent's owner can pick another one from the reply. */
+export const MODEL_UNAVAILABLE_TAG = "buzz:model-unavailable";
 export const INVOCATION_INTENT_VERSION = 1;
 /** Relay-authored membership activity, not a membership grant or user message. */
 export type MembershipChange = Readonly<{
@@ -164,11 +167,19 @@ export type ChannelMessage = Readonly<{
   /** Signed `thread-title` tag on a top-level message: the signer's claim
    * that it is only its thread's title. Display metadata, not authority. */
   threadTitle?: true;
+  /** The claim comes from a later edit signed by the original's key, so it
+   * covers whatever content the author keeps: a body of several lines still
+   * shows as one flattened title line. See NIP-TT "Claims in edits". */
+  threadTitleFromEdit?: true;
   /** Signed `buzz:request` tag: the agent's claim of the triggering message
    * this update belongs to, separate from its flattened reply link. */
   request?: string;
   /** Signed display metadata for an automatic execution-failure reply. */
   notice?: "execution-failure";
+  /** Signed `buzz:model-unavailable` tag: the author's claim that its turn
+   * failed because its provider does not have this model ID. Display only;
+   * the viewer's own agent record decides whether anything is offered. */
+  modelUnavailable?: string;
   /** Original kind 40008. Untrusted display metadata; content stays a raw patch. */
   diff?: Readonly<{
     filePath?: string | undefined;
@@ -208,6 +219,9 @@ export type ChannelMessage = Readonly<{
     names: readonly string[];
     /** Their verified username, which outranks a namesake's other names. */
     handle?: string | undefined;
+    /** Their names the relay verified, which may outrank a handle. Absent
+     * on a forwarded copy, whose names are the ones that bound. */
+    verified?: readonly string[] | undefined;
   }[];
   /** Authorized edit supplying current imeta; absent when sourced from the original. */
   attachmentSourceId?: string;
@@ -219,6 +233,8 @@ export type ChannelMessage = Readonly<{
   threadRootId?: string | undefined;
   /** Immediate signed reply target; separate from the canonical thread root. */
   replyParentId?: string | undefined;
+  /** A signed reply marked to appear in the channel timeline. */
+  channelBroadcast?: true;
   /** Exact signed media target for a timecoded reply. */
   mediaTargetUrl?: string | undefined;
   sentFromThread?:
@@ -444,7 +460,12 @@ export interface ChannelQueries {
    * each channel's `activityKnown` report progress. Absent when the session
    * reads no activity. */
   demandActivity?(): () => void;
-  subscribeList(listener: () => void): () => void;
+  /** `traffic: false` skips the refreshes that move only what messages move,
+   * previews and activity times, for listeners that read neither. */
+  subscribeList(
+    listener: () => void,
+    options?: Readonly<{ traffic?: boolean }>,
+  ): () => void;
   window(channelId: string): ChannelWindow;
   subscribeWindow(channelId: string, listener: () => void): () => void;
   ensureList(): void;

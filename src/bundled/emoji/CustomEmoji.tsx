@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import { useReadyImage } from "../../shared/design-system/useReadyImage";
 import type { CustomEmoji as Emoji } from "../../features/relay/emoji";
+import type { MediaSize } from "../../features/relay/transport";
 import styles from "./Emoji.module.css";
 
 /** Event URLs never bypass the captured community's media policy. Without
@@ -11,10 +12,10 @@ export function CustomEmoji({
   fallback = `:${emoji.shortcode}:`,
 }: {
   emoji: Emoji;
-  media(url: string): string | undefined;
+  media(url: string, size?: MediaSize): string | undefined;
   fallback?: ReactNode;
 }) {
-  const src = media(emoji.url);
+  const src = media(emoji.url, "emoji");
   const literal = `:${emoji.shortcode}:`;
   return src ? (
     <EmojiImage key={src} src={src} literal={literal} fallback={fallback} />

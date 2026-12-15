@@ -59,13 +59,13 @@ import {
   setMessageSortPreference,
   useMessageSortPreference,
 } from "../features/search/message-sort-preference";
-import {
-  setWorkingPreviewPreference,
-  useWorkingPreviewPreference,
-} from "../features/agents/working-preview-preference";
 import { macWebKit } from "../features/messages/mac-webkit";
 import { smoothWheelPreference } from "../features/messages/smooth-wheel-preference";
 import { SwitchPreferenceRow } from "../shared/design-system/ui/SwitchPreferenceRow";
+import {
+  setOpenLinksInBrowser,
+  useOpenLinksInBrowser,
+} from "../features/browser/link-preference";
 import {
   setClockPreference,
   useClockPreference,
@@ -133,7 +133,7 @@ export function AppearanceSettings({
   const markdownAsTyped = useMarkdownAsTypedPreference();
   const emoticons = useEmoticonPreference();
   const unreadFirst = useUnreadFirstPreference();
-  const workingPreview = useWorkingPreviewPreference();
+  const linksInBrowser = useOpenLinksInBrowser();
   const messageSort = useMessageSortPreference();
   const clock = useClockPreference();
   const names = useNamePreference();
@@ -367,12 +367,6 @@ export function AppearanceSettings({
               setClockPreference({ localTimeDetails })
             }
           />
-          <SwitchPreferenceRow
-            label="Show working agents in channel previews"
-            description="Hovering a channel in the sidebar also lists the agents working in it. When off, the channel’s badge still shows when agents are working."
-            checked={workingPreview.enabled}
-            onCheckedChange={setWorkingPreviewPreference}
-          />
           {smoothWheelAvailable && (
             <SwitchPreferenceRow
               label="Smooth mouse-wheel scrolling"
@@ -603,6 +597,12 @@ export function AppearanceSettings({
                 />
               }
             />
+            <SwitchPreferenceRow
+              label="Open links in your browser"
+              description="Web links that would open in a Buzz panel, such as GitHub pages and apps, open in your default browser instead. Buzz message links still open here."
+              checked={linksInBrowser.enabled}
+              onCheckedChange={setOpenLinksInBrowser}
+            />
             {autocorrectAvailable && (
               <SwitchPreferenceRow
                 label="Allow automatic spelling correction"
@@ -768,19 +768,17 @@ export function AppearanceSettings({
             </Button>
           </ToastNotice>
         )}
-        {active && workingPreview.unsaved && (
+        {active && linksInBrowser.unsaved && (
           <ToastNotice
-            title="Channel preview preference wasn’t saved"
+            title="Link preference wasn’t saved"
             description="This choice is active, but could not be saved on this device. Try again."
           >
             <Button
               type="button"
               size="sm"
-              onClick={() =>
-                setWorkingPreviewPreference(workingPreview.enabled)
-              }
+              onClick={() => setOpenLinksInBrowser(linksInBrowser.enabled)}
             >
-              Retry saving channel preview preference
+              Retry saving link preference
             </Button>
           </ToastNotice>
         )}

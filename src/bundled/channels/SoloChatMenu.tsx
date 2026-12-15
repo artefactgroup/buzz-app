@@ -22,6 +22,7 @@ import {
   PencilSimpleIcon,
   ShareIcon,
 } from "../../shared/design-system/icons";
+import { splitPartition } from "../../features/relay/partition";
 import { useChannelNavigation } from "../../features/channel-navigation/ChannelNavigationState";
 import { ChannelCopyLinkMenuItem } from "./ChannelCopyLinkMenuItem";
 import { ChannelLifecycleMenu } from "./ChannelLifecycleMenu";
@@ -151,7 +152,10 @@ export function SoloChatMenuItems({
         </MenuItem>
       )}
       {includeChannelControls && (
-        <ChannelCopyLinkMenuItem channelId={channel.id} />
+        <ChannelCopyLinkMenuItem
+          channelId={channel.id}
+          communityOrigin={splitPartition(session.scope)?.communityOrigin}
+        />
       )}
       {active &&
         !regions.managed.has(channel.id) &&

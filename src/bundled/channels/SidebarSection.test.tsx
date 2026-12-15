@@ -586,22 +586,29 @@ it.each([0, 2])(
 it("offers Move up and Move down for reorderable groups, disabled at each end", async () => {
   const user = userEvent.setup();
   const down = vi.fn();
-  render(
+  const card = (move: { up?: () => void; down?: () => void }) => (
     <SidebarSection
       sectionKey="group:work"
       title="Work"
       open
       onToggle={() => {}}
-      move={{ down }}
+      move={move}
     >
       <button type="button">General</button>
-    </SidebarSection>,
+    </SidebarSection>
   );
+  const { rerender } = render(card({ up: vi.fn() }));
   const trigger = screen.getByRole("button", { name: "More actions for Work" });
   await user.click(trigger);
   expect(
-    await screen.findByRole("menuitem", { name: "Move up" }),
+    await screen.findByRole("menuitem", { name: "Move down" }),
   ).toHaveAttribute("aria-disabled", "true");
+  // The group can move while the menu stays open.
+  rerender(card({ down }));
+  expect(screen.getByRole("menuitem", { name: "Move up" })).toHaveAttribute(
+    "aria-disabled",
+    "true",
+  );
   await user.click(screen.getByRole("menuitem", { name: "Move down" }));
   expect(down).toHaveBeenCalledOnce();
   await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());

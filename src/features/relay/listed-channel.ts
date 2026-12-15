@@ -1,8 +1,8 @@
-import { useSyncExternalStore } from "react";
-import type { ChannelList, ChannelQueries, ChannelSummary } from "./contracts";
+import { useCallback, useSyncExternalStore } from "react";
+import type { ChannelQueries, ChannelSummary } from "./contracts";
+import { channelAt } from "./list-index";
 
 const unlisted = () => () => {};
-const listed = new WeakMap<ChannelList, Map<string, ChannelSummary>>();
 /** One roster fact about one channel. Previews and activity replace the list and
  * its summaries on every message, so `select` must return a primitive or a
  * reference the store retains (such as `members`); the caller then renders only
@@ -15,20 +15,14 @@ export function useListedChannel<T>(
   const snapshot = () => {
     const list = queries?.list?.();
     if (!list || channelId === undefined) return select(undefined);
-    let index = listed.get(list);
-    if (!index) {
-      index = new Map();
-      for (const channel of list.channels)
-        if (!index.has(channel.id)) index.set(channel.id, channel);
-      listed.set(list, index);
-    }
-    return select(index.get(channelId));
+    return select(channelAt(list.channels, channelId));
   };
-  return useSyncExternalStore(
-    queries?.subscribeList ?? unlisted,
-    snapshot,
-    snapshot,
+  const subscribe = useCallback(
+    (listener: () => void) =>
+      queries?.subscribeList?.(listener, { traffic: false }) ?? unlisted(),
+    [queries],
   );
+  return useSyncExternalStore(subscribe, snapshot, snapshot);
 }
 
 /** `useListedChannel` that, like the store, falls back to `get` for a channel

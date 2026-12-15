@@ -103,6 +103,39 @@ type Handlers = Readonly<{
   >;
 }>;
 
+/** A question a provider's sign-in asks, as Pi's login does: `select`
+ * answers with an option's `id`. */
+export type SignInPrompt = Readonly<
+  | {
+      type: "text" | "secret" | "manual_code";
+      message: string;
+      placeholder?: string;
+    }
+  | {
+      type: "select";
+      message: string;
+      options: readonly { id: string; label: string; description?: string }[];
+    }
+>;
+/** A step a provider's sign-in shows, as Pi's login does. */
+export type SignInEvent = Readonly<
+  | {
+      type: "info";
+      message: string;
+      links?: readonly { url: string; label?: string }[];
+    }
+  | { type: "auth_url"; url: string; instructions?: string }
+  | { type: "device_code"; userCode: string; verificationUri: string }
+  | { type: "progress"; message: string }
+>;
+/** Who answers a sign-in: `prompt`'s signal ends a question the sign-in no
+ * longer waits for, and `signal` the whole sign-in. */
+export type SignIn = Readonly<{
+  signal: AbortSignal;
+  prompt(prompt: SignInPrompt, signal: AbortSignal): Promise<string>;
+  notify(event: SignInEvent): void;
+}>;
+
 /** The host stopped after it started; its runs continue in the next one. */
 export class PiStopped extends Error {}
 
@@ -182,6 +215,8 @@ export class Pi {
   /** Counts each agent's retirements, so a start that waited across one
    * starts nothing. */
   private retirements = new Map<string, number>();
+  /** Sign-ins in progress, by the ID the host asks their questions with. */
+  private signIns = new Map<string, SignIn>();
 
   constructor(
     private readonly spawn: () => Spawn,
@@ -240,6 +275,21 @@ export class Pi {
       if (child) return child.request<T>(method, params);
     }
     return this.rawRequest<T>(method, params);
+  }
+  /** Signs in to `provider` with Pi's own sign-in, which `signIn` answers. */
+  async signIn(provider: string, signIn: SignIn) {
+    signIn.signal.throwIfAborted();
+    const id = crypto.randomUUID();
+    this.signIns.set(id, signIn);
+    const cancel = () =>
+      void this.request("cancel-sign-in", { id }).catch(() => undefined);
+    signIn.signal.addEventListener("abort", cancel, { once: true });
+    try {
+      await this.request("sign-in", { provider, id });
+    } finally {
+      signIn.signal.removeEventListener("abort", cancel);
+      this.signIns.delete(id);
+    }
   }
   /** Whether its host started and has not exited or failed to start. */
   private running() {
@@ -361,7 +411,8 @@ export class Pi {
         (message.method === "tool" ||
           message.method === "prompt" ||
           message.method === "hook" ||
-          message.method === "gateway") &&
+          message.method === "gateway" ||
+          message.method === "sign-in") &&
         message.id !== undefined
       )
         void this.answer(
@@ -401,9 +452,11 @@ export class Pi {
       import {join} from 'node:path';
       import {pathToFileURL} from 'node:url';
       import {builtinModels} from '@earendil-works/pi-ai/providers/all';
-      const {AuthFile,serve}=await import(pathToFileURL(${JSON.stringify(runtime.file)}).href);
+      const {AuthFile,databricksProvider,serve}=await import(pathToFileURL(${JSON.stringify(runtime.file)}).href);
       const key=createHash('sha256').update(${JSON.stringify(protectedLaunch.gate.stateKey)}).digest('hex');
-      const {stop}=serve({data:join(${JSON.stringify(runtime.data)},'protected-v1',key),dir:${JSON.stringify(runtime.auth)},protectedAgent:${JSON.stringify(protectedLaunch.agent)},models:builtinModels({credentials:new AuthFile(join(${JSON.stringify(runtime.auth)},'auth.json'))})});
+      const models=builtinModels({credentials:new AuthFile(join(${JSON.stringify(runtime.auth)},'auth.json'))});
+      models.setProvider(databricksProvider());
+      const {stop}=serve({data:join(${JSON.stringify(runtime.data)},'protected-v1',key),dir:${JSON.stringify(runtime.auth)},protectedAgent:${JSON.stringify(protectedLaunch.agent)},models});
       process.on('SIGTERM',stop);
     `
         : undefined;
@@ -502,11 +555,27 @@ export class Pi {
     return connection;
   }
 
+  /** Asks a sign-in's question, or shows it a step, for the host. */
+  private async answerSignIn(
+    {
+      id,
+      prompt,
+      event,
+    }: { id: string; prompt?: SignInPrompt; event?: SignInEvent },
+    signal: AbortSignal,
+  ) {
+    const signIn = this.signIns.get(id);
+    if (!signIn) throw new Error("That sign-in has ended");
+    if (event) signIn.notify(event);
+    if (!prompt) return null;
+    return signIn.prompt(prompt, AbortSignal.any([signal, signIn.signal]));
+  }
+
   /** Runs a Buzz tool the host called, and sends it the result. */
   private async answer(
     connection: Connection,
     id: number | string,
-    method: "tool" | "prompt" | "hook" | "gateway",
+    method: "tool" | "prompt" | "hook" | "gateway" | "sign-in",
     params: unknown,
   ) {
     let message: Message;
@@ -517,7 +586,7 @@ export class Pi {
       controller.signal,
       connection.lifetime.signal,
     ]);
-    if (method === "tool" || method === "gateway")
+    if (method === "tool" || method === "gateway" || method === "sign-in")
       connection.checks.set(id, controller);
     try {
       message = {
@@ -535,13 +604,22 @@ export class Pi {
                 })
               : method === "tool"
                 ? await this.handlers.tool(params as ToolCall, signal)
-                : ((await this.handlers.prompt?.(
-                    params as {
-                      agent: string;
-                      request: string;
-                      steers?: boolean;
-                    },
-                  )) ?? false),
+                : method === "sign-in"
+                  ? await this.answerSignIn(
+                      params as {
+                        id: string;
+                        prompt?: SignInPrompt;
+                        event?: SignInEvent;
+                      },
+                      signal,
+                    )
+                  : ((await this.handlers.prompt?.(
+                      params as {
+                        agent: string;
+                        request: string;
+                        steers?: boolean;
+                      },
+                    )) ?? false),
       };
     } catch (error) {
       message = {

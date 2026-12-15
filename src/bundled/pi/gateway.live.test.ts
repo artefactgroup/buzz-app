@@ -24,7 +24,7 @@ import {googleGenerativeAIApi} from '@earendil-works/pi-ai/api/google-generative
 import {fauxProvider,fauxAssistantMessage} from '@earendil-works/pi-ai/providers/faux';
 import {Harness,defineDoc} from '@earendil-works/pi-durable';
 import {BACKGROUND_CONTEXT as context,withTelemetry} from '@earendil-works/chord/context';
-import {serve,composeGateway,routeModels,gatewayModel,requestTelemetry,requestOf} from './host.mjs';
+import {serve,composeGateway,routeModels,gatewayModel,requestTelemetry,requestOf,databricksProvider} from './host.mjs';
 import {createHash} from 'node:crypto';
 import {bindSession,inferenceBundle,bindingAdmits} from './contract.ts';
 import {readFileSync} from 'node:fs';
@@ -260,6 +260,59 @@ for(const model of [models.getModel('faux','faux-1'),models.getModel('google','g
  assert.match((await ask(routeModels(own,admitted(undefined),()=>{}),carbon)).errorMessage,/does not serve databricks models.*Anthropic or OpenAI/);
  assert.match((await ask(routeModels(own,admitted({databricks:DATABRICKS}),()=>{}),{...carbon,baseUrl:''})).errorMessage,/has no valid base URL/);
  assert.equal(requests.length,from+4);
+ requests.length=from;}
+// The signed-in picker lists accessible models across pages, including a
+// newly supported Pi model. A successful empty workspace stays empty.
+{
+ const credential={type:'oauth',host:'https://workspace.example.org',access:'test',refresh:'fixture',expires:Date.now()+3600000};
+ const own=builtinModels({credentials:{read:async()=>credential,modify:async(_,change)=>change(credential)}});
+ own.setProvider(databricksProvider());
+ const picker=start(undefined,{models:own});
+ const list=async()=> (await picker.rpc('models',{provider:'databricks'})).map(model=>model.id);
+ const previous=globalThis.fetch;
+ const endpoint={name:'databricks-gpt-5-5',endpoint_type:'FOUNDATION_MODEL_API',task:'llm/v1/chat',state:{ready:'READY'},permission_level:'CAN_QUERY'};
+ let endpoints=[endpoint,{...endpoint,name:'databricks-gpt-5',permission_level:'CAN_VIEW'},
+  {...endpoint,name:'databricks-gpt-5-4',config:{served_entities:[{foundation_model:{api_types:['openai/v1/chat/completions']}}]}},
+  {...endpoint,name:'databricks-gpt-5-mini',state:{ready:'NOT_READY'}},
+  {...endpoint,name:'databricks-gpt-5-nano',capabilities:{function_calling:false}}];
+ globalThis.fetch=async(url,init)=>{
+  if (String(url)===credential.host+'/api/2.0/serving-endpoints?page_token=more')
+    return Response.json({endpoints:[{...endpoint,name:'databricks-gpt-5-4-pro',permission_level:'CAN_MANAGE'}]});
+  assert.equal(String(url),credential.host+'/api/2.0/serving-endpoints');
+  assert.equal(new Headers(init.headers).get('authorization'),'Bearer test');
+  return Response.json({endpoints,next_page_token:endpoints.length?"more":undefined});
+ };
+ try {
+  assert.deepEqual((await list()).sort(),['databricks-gpt-5-4-pro',endpoint.name]);
+  endpoints=[];
+  assert.deepEqual(await list(),[]);
+  globalThis.fetch=async()=>new Response(null,{status:503});
+  assert.ok((await list()).includes(endpoint.name));
+ } finally {globalThis.fetch=previous;await picker.stop();}
+}
+ // 5. The bundled Databricks provider's own models take the same pass-through:
+ // each protocol's workspace path once under the root, the gateway's key in
+ // place of its sign-in, no 'store' on Responses and no eager tool streaming
+ // on Messages.
+{const own=builtinModels();own.setProvider(databricksProvider());
+ const routed=routeModels(own,async()=>({bundle:{},profile:P,root:ROOT,passThrough:{databricks:ORIGIN+'/upstream/pi-databricks'},revision:1}),()=>{});
+ const tool={name:'t',description:'t',parameters:{type:'object',properties:{}}};
+ const ask=model=>routed.stream(model,{messages:[{role:'user',content:'hi',timestamp:0}],tools:[tool]},{telemetry:requestTelemetry('r'),sessionId:'s1'}).result();
+ const from=requests.length;
+ for(const [id,path,key] of [['databricks-claude-sonnet-4-6','/ai-gateway/anthropic/v1/messages','x-api-key'],['databricks-gpt-5-5','/ai-gateway/codex/v1/responses','authorization']]){
+  const model=own.getModel('databricks',id);
+  assert.ok(model,id);
+  const answer=await ask(model);
+  assert.equal(answer.stopReason,'stop',id+': '+answer.errorMessage);
+  const sent=requests.at(-1);
+  assert.equal(sent.url.split('?')[0],ORIGIN+'/upstream/pi-databricks'+path,id);
+  assert.match(sent.headers[key],/buzz-gateway/,id);
+  assert.equal('store' in sent.body,false,id);
+  assert.equal(sent.body.tools.some(t=>'eager_input_streaming' in t),false,id);}
+ assert.equal(requests.length,from+2);
+ // Its Claude endpoint takes one effort a request and no inline tool additions (#4415).
+ for(const model of own.getModels('databricks').filter(m=>m.api==='anthropic-messages'))
+  assert.deepEqual([model.compat.supportsMidConvoEffort,model.compat.supportsMidConvoToolChanges,model.compat.allowedFallbackModels?.length??0],[false,false,0],model.id);
  requests.length=from;}
 result.composition=true;// The shared gateway vectors, through this copy of its composer.
 {const bare=h=>{const {'x-session-affinity':a,...rest}=h;assert.equal(a,'s1');return rest;};

@@ -3160,7 +3160,7 @@ export class CodexRuntime {
                 threadId: active.threadId,
                 expectedTurnId: active.turnId,
                 input: input(
-                  `${context}${project ? `${project}\n\n` : ""}${(active.elsewhere === undefined ? request.project : request.projectAt?.(active.elsewhere)) ?? ""}${turnInput(request.agent.key, request.event, request.conversation, true, noteOf(request), wake, this.reads(request.agent.key)?.authorNames?.(request.event.pubkey))}`,
+                  `${context}${project ? `${project}\n\n` : ""}${(active.elsewhere === undefined ? request.project : request.projectAt?.(active.elsewhere)) ?? ""}${turnInput(request.agent.key, request.event, request.conversation, true, noteOf(request), wake, this.people(request))}`,
                 ),
               });
               request.steering = steered.then(
@@ -3904,6 +3904,7 @@ export class CodexRuntime {
               pending,
             }
           : undefined,
+        request.agent.owner,
       );
     } catch (error) {
       // The relay session already retried; a slow relay costs the turn its
@@ -3914,6 +3915,14 @@ export class CodexRuntime {
       await readAuthorNames(reads, [request.event]);
       return "";
     }
+  }
+  /** The owner and author names a turn's event record shows. */
+  private people(request: Pick<Request, "agent">) {
+    const reads = this.reads(request.agent.key);
+    return {
+      owner: request.agent.owner,
+      names: reads?.authorNames?.bind(reads),
+    };
   }
   // Tags the owner even when a sibling asked: tagging the sibling would wake
   // it, and two agents failing alike would wake each other without end.
@@ -5048,7 +5057,7 @@ export class CodexRuntime {
                 ]
                   .filter(Boolean)
                   .join("\n\n")) ??
-              `${context}${request.project ?? ""}${turnInput(request.agent.key, request.event, request.conversation, false, noteOf(request), wake, this.reads(request.agent.key)?.authorNames?.(request.event.pubkey))}`,
+              `${context}${request.project ?? ""}${turnInput(request.agent.key, request.event, request.conversation, false, noteOf(request), wake, this.people(request))}`,
           ),
           model,
           effort,

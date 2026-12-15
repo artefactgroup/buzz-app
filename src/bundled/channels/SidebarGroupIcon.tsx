@@ -52,7 +52,7 @@ function CommunityIcon({
     return catalog.status === "idle" || catalog.status === "loading" ? (
       <Placeholder />
     ) : null;
-  const src = session.media(emoji.url);
+  const src = session.media(emoji.url, "emoji");
   return src ? <IconImage key={src} src={src} /> : null;
 }
 

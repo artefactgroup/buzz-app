@@ -1,5 +1,7 @@
 import {
+  createContext,
   useCallback,
+  useContext,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -9,6 +11,11 @@ import {
   type FocusEvent,
   type ReactNode,
 } from "react";
+import { flushSync } from "react-dom";
+
+const SidebarCardWindowContext = createContext<number | undefined>(undefined);
+/** Row cap for a clipped vertical sidebar card when idle; undefined means render full rows. */
+export const useSidebarCardWindow = () => useContext(SidebarCardWindowContext);
 import { readView, subscribeView, writeView } from "../../shared/view-state";
 import { EducationHint } from "../../shared/design-system/ui/EducationHint";
 import { NavigationItem } from "../../shared/design-system/ui/NavigationItem";
@@ -30,7 +37,7 @@ const never = () => () => {};
 const sizesKey = "sidebar:card-sizes";
 /** Conversations a card shows until its grip is dragged, and after full is
  * toggled off. */
-const DEFAULT_SIZE = 7;
+export const DEFAULT_SIZE = 7;
 /** The saved size of a card opened full. */
 const ALL = Number.MAX_SAFE_INTEGER;
 /** Where a community stood on the tour, kept once known: "earlier" (from the
@@ -179,6 +186,7 @@ export function SidebarCardResize({
   tidy,
   onSeeMore,
   away = false,
+  windowable = false,
   children,
 }: {
   label: string;
@@ -198,14 +206,23 @@ export function SidebarCardResize({
    * card holds its place, and what it shows, until they come back.
    */
   away?: boolean;
+  /** True for vertical row lists where offscreen clipped rows can be stubbed. */
+  windowable?: boolean;
   children: ReactNode;
 }) {
   const list = useRef<HTMLDivElement>(null);
   // While the rows are away the card keeps the height it had, and nothing
   // re-measures the empty rows.
   const [heldHeight, setHeldHeight] = useState(0);
+  const [expandedForResize, setExpandedForResize] = useState(false);
+  const gripHovered = useRef(false);
+  const gripFocused = useRef(false);
   const isAway = useRef(away);
   isAway.current = away;
+  const windowLimit =
+    windowable && !away && !expandedForResize && size !== ALL
+      ? Math.max(size ?? DEFAULT_SIZE, DEFAULT_SIZE)
+      : undefined;
   const handle = useRef<HTMLHRElement>(null);
   const stop = useRef<() => void>(undefined);
   // This card, as the owner of space held at the end of the sidebar's list.
@@ -278,16 +295,27 @@ export function SidebarCardResize({
   }, [action]);
   const apply = useCallback(
     (rows: HTMLElement, size: number | undefined, glide = false) => {
+      // A hidden window (on another Space, or minimized) draws nothing and
+      // holds its transitions until it shows again, so a change made while
+      // it was away would glide in front of the person as it comes back.
+      // It lands at once instead.
+      const unseen = document.visibilityState === "hidden";
+      if (unseen) rows.style.transition = "none";
       // A glide that leaves the open conversation past the edge pins it once
       // the edge lands, then settles again.
-      const next = clip(rows, size, glide, () => {
+      const next = clip(rows, size, glide && !unseen, () => {
         if (rows.isConnected && !stop.current) apply(rows, saved.current);
       });
+      if (unseen) {
+        void rows.offsetHeight;
+        rows.style.removeProperty("transition");
+      }
       // What the default would hide, after tiles round up to fill a line.
+      const totalRows = cardRows(rows).length;
       const ends = stops(rows);
-      setTrims(ends.length - shownAt(ends, DEFAULT_SIZE));
+      setTrims(totalRows - shownAt(ends, DEFAULT_SIZE));
       // Unclipped, as before the card is laid out, every row shows.
-      committed.current = rows.style.maxHeight ? next : cardRows(rows).length;
+      committed.current = rows.style.maxHeight ? next : totalRows;
       setShown(next);
       const past = waitingPastEdge(rows);
       setWaiting((previous) =>
@@ -351,7 +379,7 @@ export function SidebarCardResize({
           watching.delete(row);
         }
       for (const row of now)
-        if (!watching.has(row)) {
+        if (!watching.has(row) && !row.hasAttribute("data-card-stub")) {
           sized.observe(row);
           watching.add(row);
         }
@@ -368,6 +396,10 @@ export function SidebarCardResize({
     let frame: number | undefined;
     let pending = false;
     const schedule = () => {
+      // A hidden window draws no frames until it shows again, so what changed
+      // while it was away (unread read elsewhere, rows sorting) would only
+      // land, and glide, as it comes back. Settle now instead.
+      if (document.visibilityState === "hidden") return settleNow();
       if (pending) return;
       pending = true;
       frame = requestAnimationFrame(() => {
@@ -375,6 +407,17 @@ export function SidebarCardResize({
         update();
       });
     };
+    const settleNow = () => {
+      if (pending && frame !== undefined) cancelAnimationFrame(frame);
+      pending = false;
+      update();
+    };
+    // A frame still waiting as the window hides would only draw once it
+    // shows again.
+    const hiding = () => {
+      if (pending && document.visibilityState === "hidden") settleNow();
+    };
+    document.addEventListener("visibilitychange", hiding);
     // A row, or a row's needs-you marker, arriving or leaving.
     const matters = (node: Node) =>
       node instanceof Element &&
@@ -407,6 +450,7 @@ export function SidebarCardResize({
     update();
     return () => {
       if (pending && frame !== undefined) cancelAnimationFrame(frame);
+      document.removeEventListener("visibilitychange", hiding);
       added.disconnect();
       sized?.disconnect();
     };
@@ -421,7 +465,11 @@ export function SidebarCardResize({
           data-card-rows=""
           style={away ? { height: heldHeight } : undefined}
         >
-          {away ? null : children}
+          {away ? null : (
+            <SidebarCardWindowContext.Provider value={windowLimit}>
+              {children}
+            </SidebarCardWindowContext.Provider>
+          )}
         </div>
         {/* Outside the clipped rows, so it follows the edge as the card
             resizes and always ends the card while some don't show. Unreads
@@ -493,6 +541,24 @@ export function SidebarCardResize({
             data-more={shown < count ? "" : undefined}
             aria-keyshortcuts="Enter"
             tabIndex={0}
+            onPointerEnter={() => {
+              gripHovered.current = true;
+              if (windowLimit !== undefined) setExpandedForResize(true);
+            }}
+            onPointerLeave={() => {
+              gripHovered.current = false;
+              if (!stop.current && !gripFocused.current)
+                setExpandedForResize(false);
+            }}
+            onFocus={() => {
+              gripFocused.current = true;
+              if (windowLimit !== undefined) setExpandedForResize(true);
+            }}
+            onBlur={() => {
+              gripFocused.current = false;
+              if (!stop.current && !gripHovered.current)
+                setExpandedForResize(false);
+            }}
             onDoubleClick={toggle}
             onKeyDown={(event) => {
               const rows = list.current;
@@ -504,6 +570,8 @@ export function SidebarCardResize({
               }
               if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return;
               event.preventDefault();
+              if (windowLimit !== undefined)
+                flushSync(() => setExpandedForResize(true));
               // Step one whole row (or tile line) from the size the card last
               // committed to, so presses during the glide each count and the
               // glide heads on from wherever the edge is. A pinned row doesn't
@@ -530,6 +598,8 @@ export function SidebarCardResize({
               const rows = list.current;
               if (event.button !== 0 || stop.current || !rows) return;
               event.preventDefault();
+              if (windowLimit !== undefined)
+                flushSync(() => setExpandedForResize(true));
               const { pointerId, clientY: startY } = event;
               // The drag moves the edge of the shown rows; a pinned row goes back
               // to its place until the card settles.
@@ -648,6 +718,8 @@ export function SidebarCardResize({
                 document.body.style.removeProperty("user-select");
                 surface.style.removeProperty("pointer-events");
                 grip.style.removeProperty("pointer-events");
+                if (!gripHovered.current && !gripFocused.current)
+                  setExpandedForResize(false);
               };
               window.addEventListener("pointermove", move);
               window.addEventListener("pointerup", finish);
@@ -810,16 +882,22 @@ function clip(
   let room = 0;
   if (outside) {
     const top = listTop ?? list.getBoundingClientRect().top - list.scrollTop;
-    const outsideRect = outside.getBoundingClientRect();
+    // Where it lands, not where a slide has it now (a reorder's slide holds
+    // still while the window is hidden, and the card settles then).
+    const outsideTop =
+      outside.getBoundingClientRect().top - top - slideOffset(outside);
     let openEnd: number;
     if (ends) {
-      openEnd = ends[open] ?? 0;
+      let nonStubIndex = 0;
+      for (let i = 0; i < open; i++) {
+        if (!rows[i]?.hasAttribute("data-card-stub")) nonStubIndex++;
+      }
+      openEnd = ends[nonStubIndex] ?? 0;
     } else {
-      const outsideTop = outsideRect.top - top - slideOffset(outside);
       let nextLine = list.scrollHeight;
       for (let i = open + 1; i < rows.length; i++) {
         const afterRow = rows[i];
-        if (!afterRow) continue;
+        if (!afterRow || afterRow.hasAttribute("data-card-stub")) continue;
         const afterTop =
           afterRow.getBoundingClientRect().top - top - slideOffset(afterRow);
         if (afterTop > outsideTop + 1) {
@@ -829,7 +907,7 @@ function clip(
       }
       openEnd = Math.round(nextLine);
     }
-    room = openEnd - (outsideRect.top - top);
+    room = openEnd - outsideTop;
   }
   if (pinned) {
     // Writes only what changed: style and attribute writes wake the unread cue.
@@ -1006,9 +1084,9 @@ function stops(list: HTMLElement) {
   const top = list.getBoundingClientRect().top - list.scrollTop;
   // A row sliding to a new place counts where it lands, not where the slide
   // has it now, so a live reorder never changes how many rows show.
-  const tops = cardRows(list).map(
-    (row) => row.getBoundingClientRect().top - top - slideOffset(row),
-  );
+  const tops = cardRows(list)
+    .filter((row) => !row.hasAttribute("data-card-stub"))
+    .map((row) => row.getBoundingClientRect().top - top - slideOffset(row));
   const scrollHeight = list.scrollHeight;
   let monotonic = true;
   for (let i = 1; i < tops.length; i++) {

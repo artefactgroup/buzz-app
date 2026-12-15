@@ -1,5 +1,6 @@
 /** Only the URLs `nativeMediaUrl` emits: convertFileSrc(relayMediaUrl,
- * "buzz-media"), optionally with a cache policy for the image. */
+ * "buzz-media"), optionally with a cache policy for the image and the original
+ * a variant was made from. */
 export function isNativeMediaSource(source: string): boolean {
   try {
     const url = new URL(source);
@@ -11,10 +12,7 @@ export function isNativeMediaSource(source: string): boolean {
       url.port ||
       url.username ||
       url.password ||
-      [...url.searchParams].some(
-        ([key, value]) =>
-          key !== "channel" && (key !== "cache" || value !== "no-store"),
-      ) ||
+      ![...url.searchParams].every(nativeMediaParam) ||
       url.hash
     )
       return false;
@@ -29,13 +27,38 @@ export function isNativeMediaSource(source: string): boolean {
       !media.password &&
       !media.search &&
       !media.hash &&
-      /^\/media\/[0-9a-f]{64}(?:\.(?:[a-z0-9]{1,8}|thumb\.(?:jpg|webp)))?$/.test(
+      /^\/media\/[0-9a-f]{64}(?:\.(?:[a-z0-9]{1,8}|thumb\.(?:jpg|webp)|(?:emoji|medium|large)\.webp))?$/.test(
         media.pathname,
+      ) &&
+      [...url.searchParams.getAll("original")].every((original) =>
+        sameBlob(original, media),
       )
     );
   } catch {
     return false;
   }
+}
+
+function nativeMediaParam([key, value]: [string, string]): boolean {
+  return (
+    key === "channel" ||
+    key === "original" ||
+    (key === "cache" && value === "no-store")
+  );
+}
+
+/** `original` is the plain URL of `media`'s blob on the same relay. */
+function sameBlob(original: string, media: URL): boolean {
+  const url = new URL(original);
+  return (
+    url.href === original &&
+    url.origin === media.origin &&
+    !url.username &&
+    !url.search &&
+    !url.hash &&
+    /^\/media\/[0-9a-f]{64}(?:\.[a-z0-9]{1,8})?$/.test(url.pathname) &&
+    url.pathname.slice(0, 71) === media.pathname.slice(0, 71)
+  );
 }
 
 export function isProxySource(source: string): boolean {

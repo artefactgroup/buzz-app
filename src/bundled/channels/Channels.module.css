@@ -61,7 +61,9 @@
   height: 100%;
   min-width: 0;
   min-height: 0;
-  overflow: hidden;
+  /* Clip, not hidden: a sheet over the composer that brings its content into
+     view must not scroll the reader out of place. */
+  overflow: clip;
 }
 .workspaceReader {
   flex: 1;
@@ -314,6 +316,39 @@
   padding: var(--space-1) var(--space-2);
   --affordance-panel-hover: var(--affordance-sidebar-hover);
 }
+/* An unpadded card lets its body sit flush against the card's rounded edges.
+   Outer overflow stays visible for drag drop-edge lines; corner clipping lives
+   on the body wrapper. Titled cards keep the host's header inset. */
+[data-sidebar-cards] .channelSection[data-sidebar-card][data-sidebar-unpadded] {
+  padding: 0;
+  border: 0;
+}
+[data-sidebar-cards]
+  .channelSection[data-sidebar-card][data-sidebar-unpadded]
+  > [class~="navigation-section-heading"] {
+  padding: var(--space-1) var(--space-2);
+}
+[data-sidebar-cards]
+  .channelSection[data-sidebar-card][data-sidebar-unpadded]
+  .contributionCardBody {
+  overflow-x: hidden;
+  isolation: isolate;
+  border-end-start-radius: var(--radius-container);
+  border-end-end-radius: var(--radius-container);
+}
+[data-sidebar-cards]
+  .channelSection[data-sidebar-card][data-sidebar-unpadded][data-sidebar-headerless]
+  .contributionCardBody {
+  border-radius: var(--radius-container);
+}
+[data-sidebar-cards]
+  .channelSection[data-sidebar-card][data-sidebar-unpadded][data-sidebar-headerless]
+  .contributionFeedback
+  + .sectionContent
+  .contributionCardBody {
+  border-start-start-radius: 0;
+  border-start-end-radius: 0;
+}
 /* Drop lines sit in the middle of the list's gap between cards. */
 [data-sidebar-cards] .channelSection {
   --sidebar-section-gap: var(--sidebar-card-gap);
@@ -382,6 +417,11 @@
 /* A card grabbed by its body shows a header as tall as its own content. */
 .cardDragOverlay[data-fit] {
   block-size: auto;
+}
+/* An unpadded headerless card's body already spans the card width, so the
+   overlay needs no negative inline margin to reach the card edges. */
+.cardDragOverlay[data-fit][data-unpadded] {
+  margin-inline: 0;
 }
 .cardDragHeader {
   padding: var(--space-1) var(--space-2);
@@ -460,6 +500,16 @@
   color: var(--text-danger);
   font-size: var(--text-body-sm);
   line-height: var(--text-body-sm--line-height);
+}
+[data-sidebar-cards]
+  .channelSection[data-sidebar-card][data-sidebar-unpadded]
+  > .contributionFeedback {
+  padding: 0 var(--space-4) var(--space-2);
+}
+[data-sidebar-cards]
+  .channelSection[data-sidebar-card][data-sidebar-unpadded][data-sidebar-headerless]
+  > .contributionFeedback {
+  padding-block-start: var(--space-2);
 }
 .sectionLabel [data-sidebar-group-icon] {
   width: var(--space-5);
@@ -928,23 +978,6 @@ html[data-keyboard-navigation] .settingsTitleAction:focus-visible {
   line-height: var(--text-caption--line-height);
   letter-spacing: var(--text-caption--letter-spacing);
 }
-/* Threads only agents replied to fold into one quiet row below the rest. */
-.activityFoldLabel {
-  color: var(--text-metadata);
-  font-size: var(--text-body-sm);
-  line-height: var(--text-body-sm--line-height);
-  letter-spacing: var(--text-body-sm--letter-spacing);
-}
-.activityFoldCaret {
-  display: inline-grid;
-  place-items: center;
-  color: var(--text-subtle);
-  transform: rotate(-90deg);
-  transition: transform 160ms ease-out;
-}
-.activityFoldCaret[data-expanded] {
-  transform: none;
-}
 .activityItemPreview {
   display: -webkit-box;
   overflow: hidden;
@@ -956,8 +989,7 @@ html[data-keyboard-navigation] .settingsTitleAction:focus-visible {
   letter-spacing: var(--text-body-sm--letter-spacing);
 }
 @media (prefers-reduced-motion: reduce) {
-  .sectionChevron,
-  .activityFoldCaret {
+  .sectionChevron {
     transition: none;
   }
   .activityPopover {
@@ -1074,6 +1106,12 @@ html[data-keyboard-navigation] .settingsTitleAction:focus-visible {
   height: 1.375rem;
   flex: 0 0 1.375rem;
   place-items: center;
+}
+
+/* The agents a DM's name leaves out, after the name in its row. */
+.dmAgents {
+  color: var(--text-metadata);
+  font-weight: var(--type-weight-normal);
 }
 
 .dmCount {

@@ -13,6 +13,8 @@ import diffsManifest from "./diffs/manifest.json";
 import * as diffs from "./diffs";
 import mermaidManifest from "./mermaid/manifest.json";
 import * as mermaid from "./mermaid";
+import webhooksManifest from "./webhooks/manifest.json";
+import * as webhooks from "./webhooks";
 import chartsManifest from "./charts/manifest.json";
 import namingManifest from "./identity-naming/manifest.json";
 import * as naming from "./identity-naming";
@@ -145,6 +147,11 @@ export const bundledPlugins: readonly BundledPlugin[] = [
   {
     manifest: { ...mermaidManifest, apiVersion: 1 },
     module: mermaid,
+    enabledByDefault: true,
+  },
+  {
+    manifest: { ...webhooksManifest, apiVersion: 1 },
+    module: webhooks,
     enabledByDefault: true,
   },
   {

@@ -41,15 +41,18 @@ export type Releases = Readonly<{
 }>;
 
 /** `releases` over the host's managed copies of the `codex` process, with
- * the lock `codex.sh` took, so older Buzz builds and this one switch one at a time. */
+ * the lock `codex.sh` took, so older Buzz builds and this one switch one at a
+ * time. Releases `running` names are kept. */
 export const managedReleases = (
   platform: () => Promise<Readonly<{ os: string; arch: string }>>,
   managed: HostManaged,
+  running: () => readonly string[] = () => [],
 ): Releases => ({
   platform,
   install: (version, url, sha256) =>
     managed.install("codex", { version, url, sha256, archive: "tar.gz" }),
-  use: (version) => managed.use("codex", version, { keep: [], lock: ".lock" }),
+  use: (version) =>
+    managed.use("codex", version, { keep: [...running()], lock: ".lock" }),
 });
 
 /** Runs a short process and returns its exit code and output. */

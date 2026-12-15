@@ -695,7 +695,7 @@ function ReviewShell({
           }
           selectedUrl={mixedGallery ? attachment.url : selectedImageUrl}
           select={setSelectedImageUrl}
-          media={(url) => session.media(url, undefined, channelId)}
+          media={(url, size) => session.media(url, size, channelId)}
           onOpenLink={onOpenLink}
         />
       )}

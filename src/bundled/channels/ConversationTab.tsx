@@ -70,6 +70,8 @@ type ConversationTabProps = {
   onDifferentThread?: ((requested: string, kept: string) => void) | undefined;
   /** Where this conversation lives, when it can open there. */
   parent?: ThreadPanelProps["parent"];
+  /** A sheet drawn over this view's composer, such as an inline thread. */
+  sheet?: ReactNode;
 };
 /** Each secondary conversation retains its own editing and media-review scope. */
 export function ConversationTab({
@@ -96,6 +98,7 @@ export function ConversationTab({
   onResolvedRoot,
   onDifferentThread,
   parent,
+  sheet,
 }: ConversationTabProps) {
   // A saved reply intent belongs to the previous visit, not this restoration;
   // a renamed or merged copy of the tab carries the same request.
@@ -221,6 +224,7 @@ export function ConversationTab({
                   parent={parent}
                 />
               </PassMainDraft>
+              {sheet}
               <LayerReader channelId={channel.id} />
             </ComposerScopeProvider>
           ) : (
@@ -290,6 +294,7 @@ export function ConversationTab({
                   </MainComposer>
                 </SoloColumn>
               )}
+              {sheet}
             </ComposerScopeProvider>
           )}
         </section>

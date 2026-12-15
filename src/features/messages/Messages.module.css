@@ -1086,10 +1086,14 @@ html[data-keyboard-navigation] .attachmentImage:focus-visible {
   width: 100%;
   padding-inline: var(--space-1);
 }
-/* A channel draft can grow to half the window; thread composers share their
-   container with the replies, so they keep the editor's default cap. */
+/* A channel draft can grow to half the window. Thread composers share their
+   container with the replies, so in a short window they stop at a quarter of
+   it to keep the replies readable. */
 .composer:not([data-thread]) {
   --composer-input-max-height: max(12rem, 50vh);
+}
+.composer[data-thread] {
+  --composer-input-max-height: min(12rem, 25vh);
 }
 .composer .composerInput [data-placeholder]::before {
   color: var(--text-metadata);
@@ -1124,8 +1128,22 @@ html[data-keyboard-navigation] .attachmentImage:focus-visible {
   gap: var(--space-2);
   padding-top: var(--space-1);
 }
+.composerActions:has(.composerSendGroup[data-thread-broadcast]) {
+  /* Keep the leading tools together when Send needs its own toolbar line. */
+  --composer-tools-basis: auto;
+}
 .composerToolRow {
   display: contents;
+}
+.composerSendGroup {
+  display: contents;
+}
+.composerSendGroup[data-thread-broadcast] {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  max-width: 100%;
+  margin-inline-start: auto;
 }
 .composer[data-chat-presentation] .composerActions {
   flex-direction: column;
@@ -1647,21 +1665,89 @@ html[data-keyboard-navigation] .fileAttachment:focus-visible {
   flex: 1;
   min-width: 0;
 }
-.fileDownloadAction {
+.filePreviewActions {
   display: flex;
-  align-self: stretch;
+  flex: none;
+  align-items: center;
+  gap: var(--space-1);
+  padding-inline-end: var(--space-2);
+}
+/* Shown on hover, keyboard focus or a copy in progress where a pointer can
+   hover; always on touch screens, which can't. */
+@media (hover: hover) and (pointer: fine) {
+  .filePreviewAttachment:not(
+      :hover,
+      :has(:focus-visible),
+      :has([data-copy-holding])
+    )
+    .filePreviewActions {
+    opacity: 0;
+  }
 }
 .audioAttachment {
   flex-wrap: wrap;
   position: relative;
+  /* The rail's small slot width, wherever the card sits outside a rail. */
   width: 24rem;
   max-width: 100%;
   min-inline-size: 0;
   margin: var(--space-2) 0 0;
   border: 1px solid var(--border-standard);
-  padding: var(--space-1) var(--space-2);
-  border-radius: var(--size-control-sm);
+  padding: var(--space-2);
+  gap: var(--space-2);
+  border-radius: var(--radius-icon-button);
   background: var(--surface-inset);
+}
+.audioPlay {
+  display: inline-flex;
+  flex-shrink: 0;
+  width: 2.5rem;
+  height: 2.5rem;
+  border-radius: var(--radius-pill);
+  /* The voice note card's play tile, so both players read as one family. */
+  background: color-mix(
+    in srgb,
+    var(--surface-inset) 85%,
+    var(--text-standard)
+  );
+}
+.audioPlay:has(:focus-visible) {
+  outline: 2px solid var(--border-focus);
+  outline-offset: 2px;
+}
+.audioBody {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+}
+.audioName {
+  min-width: 0;
+  overflow: hidden;
+  font-size: var(--text-body-sm);
+  font-weight: var(--type-weight-semibold);
+  line-height: 1.25;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.audioTrack {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+.audioTrack > [class] {
+  height: 1.5rem;
+}
+.audioTime {
+  display: inline-flex;
+  align-items: center;
+  white-space: pre;
+  color: var(--text-standard);
+}
+.audioTime[data-hover-time] {
+  color: var(--text-subtle);
 }
 .audioAttachment [data-download-feedback] {
   flex-basis: 100%;
@@ -2517,7 +2603,7 @@ html[data-keyboard-navigation] .replyBranchCollapse:focus-visible {
     .audienceRow *,
     .relayedRow *
   )
-  > :is([data-link-previews], [data-message-attachments])
+  > :is([data-link-previews], [data-large-rail], [data-message-attachments])
   > :last-child,
 :where(.replyItem)
   .messageContent
@@ -3737,6 +3823,33 @@ html[data-keyboard-navigation] .rawDiff:focus-visible {
 :where(html[data-message-density="compact"]) .message[data-stack-previous] {
   padding-top: var(--space-1);
 }
+/* A renderer that draws its own frame would touch the rows it stacks with, so
+   on those sides it keeps the 16px (compact: 12px) between ungrouped rows,
+   less what the stacked neighbour already pads. Under another such row, the
+   one above already pads the gap. Activity and relayed bodies keep their own
+   rhythm. */
+.message[data-unboxed-row][data-stack-previous]:not(
+  [data-previous-unboxed]
+):not(:is(.audienceBody, .relayedBody) *) {
+  padding-top: var(--space-4);
+}
+.message[data-unboxed-row][data-stack-next]:not(
+  :is(.audienceBody, .relayedBody) *
+) {
+  padding-bottom: calc(var(--space-4) - var(--space-half));
+}
+:where(html[data-message-density="compact"])
+  .message[data-unboxed-row][data-stack-previous]:not(
+    [data-previous-unboxed]
+  ):not(:is(.audienceBody, .relayedBody) *) {
+  padding-top: var(--space-2);
+}
+:where(html[data-message-density="compact"])
+  .message[data-unboxed-row][data-stack-next]:not(
+    :is(.audienceBody, .relayedBody) *
+  ) {
+  padding-bottom: var(--space-2);
+}
 .message .byline {
   padding-inline-start: var(--space-4);
   font-size: var(--text-caption);
@@ -3953,7 +4066,7 @@ html[data-keyboard-navigation] .rawDiff:focus-visible {
   align-items: center;
   gap: var(--space-3);
   margin: var(--space-2) auto;
-  color: var(--text-subtle);
+  color: var(--text-unread-divider);
   @apply text-caption;
 }
 .newMessages::before,
@@ -3962,7 +4075,7 @@ html[data-keyboard-navigation] .rawDiff:focus-visible {
   height: 1px;
   min-width: 0;
   flex: 1;
-  background: var(--border-standard);
+  background: var(--border-unread-divider);
 }
 .activityExpansionRoot {
   display: contents;
@@ -4881,10 +4994,16 @@ html[data-keyboard-navigation]
 }
 /* A thread title's line: its title gives up room first, so who started it,
    its summary and the time stay readable. */
+/* A plugin badge may draw at any size; the box sizes it like the thread icon. */
 .threadTitleIcon {
+  display: grid;
   flex: none;
   inline-size: var(--space-4);
   block-size: var(--space-4);
+}
+.threadTitleIcon svg {
+  inline-size: 100%;
+  block-size: 100%;
 }
 /* Reactions and the work the title started sit under its text, inside the
    line's fill: the entry takes the fill from its header and grows to hold
@@ -4918,6 +5037,19 @@ html[data-keyboard-navigation]
   overflow: hidden;
   text-overflow: ellipsis;
   color: var(--text-standard);
+}
+.threadTitleAttachments {
+  @apply text-caption;
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-half);
+  color: var(--text-subtle);
+}
+.threadTitleAttachmentIcon {
+  flex: none;
+  inline-size: var(--space-3);
+  block-size: var(--space-3);
 }
 /* Points right while closed and down while open, as other disclosures do. */
 .relayedCaret {
@@ -5194,9 +5326,20 @@ html[data-keyboard-navigation]
 }
 
 /* Virtua's layout containment gives every item its own stacking context.
-   A seam's overflowing mark must paint and hit-test above adjacent messages. */
+   A seam's overflowing mark must paint and hit-test above adjacent messages.
+   Keep the item wrapper transparent to pointers so a divider-led gutter item
+   below cannot intercept events over an earlier seam mark, and restore
+   hit-testing on the mark and its expanded tray unless Virtua suppresses list
+   pointers while scrolling. */
 .feed ol > li:has([data-gutter-run]) {
   z-index: 2;
+  pointer-events: none;
+}
+.feed
+  ol:not([style*="pointer-events: none"])
+  [data-gutter-run]
+  > :is([data-gutter-side], [data-gutter-tray]) {
+  pointer-events: auto;
 }
 
 /* A message's photos and videos in rows of the rail's large height, which

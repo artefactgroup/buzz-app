@@ -23,6 +23,9 @@ export function trailingBrief(size: "none" | "short" | "long") {
 export function trailingCard(
   brief: string,
   approve: () => void,
+  /** A control that shows the message the card is about, as a decision
+   * card's Open source message does. */
+  openSource?: () => void,
 ): NonNullable<ConversationWorkspaceProps["trailing"]> {
   return {
     restHeight: trailingRestHeight,
@@ -81,6 +84,11 @@ export function trailingCard(
           <button type="button" onClick={approve}>
             Approve
           </button>
+          {openSource && (
+            <button type="button" onClick={openSource}>
+              Open source message
+            </button>
+          )}
         </footer>
       </article>
     ),

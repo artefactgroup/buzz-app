@@ -17,6 +17,7 @@ import { MessageTimestamp, useMessageTimeVisible } from "./MessageTimestamp";
 import { useReferenceDirectory } from "./ReferenceText";
 import { useActivityFocusHandoff } from "./use-activity-focus-handoff";
 import styles from "./Messages.module.css";
+import type { MediaSize } from "../relay/transport";
 
 /** One line for a run of relayed messages, in the shape of each relayed line:
  * the latest one, where they came from and how many more. Opening it lists
@@ -39,7 +40,7 @@ export function RelayedRunPreview({
   session?: RelaySession | undefined;
   profiles: ReadonlyMap<string, Profile>;
   agentPubkeys?: ReadonlySet<string> | undefined;
-  media: (url: string, size?: "small") => string | undefined;
+  media: (url: string, size?: MediaSize) => string | undefined;
   expanded: boolean;
   onToggle: () => void;
   renderHistory: (row: RelayedRun["relayed"][number]) => ReactNode;

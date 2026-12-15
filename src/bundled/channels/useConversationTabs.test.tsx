@@ -1074,6 +1074,24 @@ it("a launcher takes over a tab a link already opened for its target", () => {
   expect(h.entries()).toHaveLength(0);
 });
 
+it("leaves a same-community /open/ link to Buzz when a panel claims web pages", () => {
+  const h = launcherHarness();
+  Object.assign(h.panel, {
+    matches: (target: string) => target.startsWith("https://"),
+  });
+  act(() => {
+    h.workspace().openConversationLink(
+      "alpha",
+      "https://relay.example/open/channel/beta",
+    );
+  });
+  expect(h.entries()).toHaveLength(0);
+  act(() => {
+    h.workspace().openConversationLink("alpha", "https://example.org/page");
+  });
+  expect(h.entries()).toHaveLength(1);
+});
+
 it.each([
   [
     "a tab's link",

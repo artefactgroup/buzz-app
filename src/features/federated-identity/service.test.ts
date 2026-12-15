@@ -120,6 +120,9 @@ it("asks native for the sign-up screen and a forced login only when the sign-in 
   await service.signIn();
   await service.signIn({ signup: true });
   await service.signIn({ forceLogin: true });
+  await service.signIn({
+    nostrIdentityActionId: "00000000-0000-4000-8000-000000000001",
+  });
   expect(
     vi
       .mocked(invoke)
@@ -130,6 +133,14 @@ it("asks native for the sign-up screen and a forced login only when the sign-in 
     ["federated_identity_sign_in", { signup: false, forceLogin: false }],
     ["federated_identity_sign_in", { signup: true, forceLogin: false }],
     ["federated_identity_sign_in", { signup: false, forceLogin: true }],
+    [
+      "federated_identity_sign_in",
+      {
+        signup: false,
+        forceLogin: false,
+        nostrIdentityActionId: "00000000-0000-4000-8000-000000000001",
+      },
+    ],
   ]);
 });
 

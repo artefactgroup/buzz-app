@@ -99,3 +99,26 @@ export function AttentionStatus({
     </MenuRoot>
   );
 }
+
+/** The status alone, where it can't be changed here, such as a hosted
+ * agent's, whose provider runs it. */
+export function StaticStatus({ active }: { active: boolean }) {
+  return (
+    <span className="attention-static-status text-body-sm">
+      <CircleIcon
+        data-accent={active ? "citrus" : undefined}
+        data-color-mode={active ? "light" : undefined}
+        size={12}
+        fill="currentColor"
+        strokeWidth={0}
+        aria-hidden="true"
+        style={{
+          color: active
+            ? "var(--affordance-accent-prominent)"
+            : "var(--text-subtle)",
+        }}
+      />
+      {active ? "Active" : "Paused"}
+    </span>
+  );
+}

@@ -290,9 +290,89 @@ test("actual composer selects namesakes by exact key, publishes channel/reply ta
     expect(Math.abs(recipientsBox.y - mentionBox.y)).toBeLessThanOrEqual(2);
     await expect(input).toHaveJSProperty("value", "@Honey @Honey 😀 ");
   }
+  // A pictured chip's X, person (circle) or agent (squircle), takes the
+  // click rather than the faded picture beneath it; one Undo restores it.
+  for (const index of [0, 1]) {
+    await input.locator(".inline-chip").nth(index).hover();
+    await input.locator(".inline-chip-remove").nth(index).click();
+    await expect(input).toHaveJSProperty("value", "@Honey 😀 ");
+    await expect(input.locator(".inline-chip")).toHaveText([labels[1 - index]]);
+    await expect(input).toBeFocused();
+    await input.press(process.platform === "darwin" ? "Meta+z" : "Control+z");
+    await expect(input).toHaveJSProperty("value", "@Honey @Honey 😀 ");
+    await expect(input.locator(".inline-chip")).toHaveText(labels);
+  }
+  // A selection swept across chips keeps their artwork; the X returns once
+  // the button is released and the pointer comes to rest on a chip.
+  const sweepFrom = await input.boundingBox();
+  const firstChip = await chip.boundingBox();
+  await page.mouse.move(
+    sweepFrom.x + sweepFrom.width - 4,
+    firstChip.y + firstChip.height / 2,
+  );
+  await page.mouse.down();
+  await page.mouse.move(
+    firstChip.x + firstChip.width / 2,
+    firstChip.y + firstChip.height / 2,
+    { steps: 8 },
+  );
+  await expect(input).toHaveAttribute("data-pointer-selecting", "");
+  await expect(input.locator(".inline-chip-remove")).toHaveCount(2);
+  for (const remove of await input.locator(".inline-chip-remove").all())
+    await expect(remove).toBeHidden();
+  await page.mouse.up();
+  await expect(input).not.toHaveAttribute("data-pointer-selecting");
+  // WebKit keeps hover on the node the drag began in until the pointer
+  // leaves the element under it (seen in CI: after release, :hover stopped at
+  // the paragraph while the pointer was over the chip). Leave for empty
+  // editor space and come back; the chip then shows its X.
+  await page.mouse.move(
+    sweepFrom.x + sweepFrom.width - 4,
+    sweepFrom.y + sweepFrom.height - 4,
+  );
+  await page.mouse.move(
+    firstChip.x + firstChip.width / 2,
+    firstChip.y + firstChip.height / 2,
+  );
+  await expect(
+    input
+      .locator(".inline-chip-removable")
+      .first()
+      .locator(".inline-chip-remove"),
+  ).toBeVisible();
+  // A sweep that begins on a chip's label counts too, though the chip's
+  // portal sits outside the editor's React tree.
+  const secondChip = await input.locator(".inline-chip").nth(1).boundingBox();
+  await page.mouse.move(
+    secondChip.x + secondChip.width - 4,
+    secondChip.y + secondChip.height / 2,
+  );
+  await page.mouse.down();
+  await expect(input).toHaveAttribute("data-pointer-selecting", "");
+  await page.mouse.move(
+    firstChip.x + firstChip.width / 2,
+    firstChip.y + firstChip.height / 2,
+    { steps: 8 },
+  );
+  for (const remove of await input.locator(".inline-chip-remove").all())
+    await expect(remove).toBeHidden();
+  await page.mouse.up();
+  await expect(input).not.toHaveAttribute("data-pointer-selecting");
+  await page.mouse.move(
+    sweepFrom.x + sweepFrom.width - 4,
+    sweepFrom.y + sweepFrom.height - 4,
+  );
+  await expect(input).toHaveJSProperty("value", "@Honey @Honey 😀 ");
   await chip.hover();
   await chip.click();
-  await expect(input.locator("button, a, [tabindex], [title]")).toHaveCount(0);
+  // The editable document holds no controls. The one exception is a
+  // recipient chip's remove X: out of the tab order (Backspace is the keyboard
+  // path), without a tooltip, and acted on only by the pointer.
+  await expect(
+    input.locator(
+      "button:not(.inline-chip-remove), a, [tabindex]:not(.inline-chip-remove), [title]",
+    ),
+  ).toHaveCount(0);
   await expect(page.locator(".buzz-preview-card")).toHaveCount(0);
   await input.press("Escape");
   await page.getByRole("button", { name: "Send message", exact: true }).click();
@@ -413,10 +493,7 @@ test("actual composer selects namesakes by exact key, publishes channel/reply ta
       exact: true,
     })
     .click();
-  await expect(page.getByRole("textbox")).toHaveJSProperty(
-    "value",
-    "@Honey @Honey ",
-  );
+  await expect(page.getByRole("textbox")).toHaveJSProperty("value", "@Honey ");
   await expect(recipients.getByRole("button")).toHaveCount(1);
   await page.getByRole("button", { name: "Send message", exact: true }).click();
   await expect
@@ -425,7 +502,7 @@ test("actual composer selects namesakes by exact key, publishes channel/reply ta
   const afterRemoval = await page.evaluate(() =>
     window.mentionFixture.publications.at(-1),
   );
-  expect(afterRemoval.content).toBe("@Honey @Honey");
+  expect(afterRemoval.content).toBe("@Honey");
   expect(afterRemoval.tags.filter(([tag]) => tag === "p")).toEqual([
     ["p", keys.second],
   ]);

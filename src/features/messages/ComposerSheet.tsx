@@ -665,6 +665,7 @@ export function ComposerSheet({
   scrollBehind = false,
   tall = false,
   list = false,
+  leavesFocus,
   onClosed,
   onMoveToTab,
   spotlight,
@@ -704,6 +705,9 @@ export function ComposerSheet({
    * covering it, and the rows' text lines up with the title while their
    * hover backgrounds reach past it. */
   list?: boolean;
+  /** True when the close at hand leaves focus where it is, because whoever
+   * closed it moves focus itself. */
+  leavesFocus?: (() => boolean) | undefined;
   /** Once a close has finished its motion. */
   onClosed?: (() => void) | undefined;
   /** Hands what this sheet reads to a side-pane tab. */
@@ -735,7 +739,12 @@ export function ComposerSheet({
   useStackedHeight(surface, dock, open && !containsComposer, readerOnly);
   const popup = useRef<HTMLDivElement | null>(null);
   const grown = useRef<HTMLDivElement | null>(null);
-  const focus = useFinalFocusUnlessMoved(finalFocus, undefined);
+  // Base UI returns focus to the sheet's opener; a close whose owner moves
+  // focus itself opts out, and other closes still leave focus that moved on.
+  const focus = useFinalFocusUnlessMoved(
+    leavesFocus ? () => !leavesFocus() : finalFocus,
+    undefined,
+  );
   const previousReaderKey = useRef(readerKey);
   useLayoutEffect(() => {
     if (previousReaderKey.current === readerKey) return;

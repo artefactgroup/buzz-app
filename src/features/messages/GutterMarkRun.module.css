@@ -15,16 +15,14 @@
   translate: -50% -50%;
   display: flex;
   align-items: center;
-  padding: 0;
+  /* Every shape keeps the same inset, so the selected ring stays concentric. */
+  padding: var(--space-half);
   border: 0;
   border-radius: var(--radius-pill);
   background: var(--surface-panel);
   color: var(--text-subtle);
   cursor: pointer;
   z-index: 2;
-}
-.mark[data-single] {
-  padding: var(--space-half);
 }
 .mark[data-gutter-side="right"] {
   left: auto;
@@ -35,7 +33,8 @@
   display: flex;
 }
 .face {
-  display: block;
+  /* A grid item, not an inline box that vertical-align moves off the pill. */
+  display: grid;
   width: var(--space-5);
   height: var(--space-5);
 }
@@ -71,31 +70,86 @@
   left: auto;
   right: calc(-1 * var(--space-half));
 }
+/* Round for one digit, a capsule for more; the caption's cap height is
+ * centered in the chip rather than its line box. */
 .count {
   @apply text-caption;
   position: absolute;
   bottom: calc(-1 * var(--space-1));
-  height: calc(var(--space-3) + 1px);
+  right: calc(-1 * var(--space-1h));
   display: grid;
   place-items: center;
-  right: calc(-1 * var(--space-2));
+  box-sizing: border-box;
+  min-width: var(--space-4);
+  height: var(--space-4);
   padding-inline: var(--space-half);
   border-radius: var(--radius-pill);
   background: var(--surface-inverse);
   color: var(--text-inverse);
+  font-variant-numeric: tabular-nums;
+  text-box: trim-both cap alphabetic;
+  box-shadow: 0 0 0 1.5px var(--surface-panel);
 }
 .mark[data-gutter-side="right"] .count {
   right: auto;
-  left: calc(-1 * var(--space-2));
+  left: calc(-1 * var(--space-1h));
 }
 :where(html[data-message-density="compact"])
   .mark[data-gutter-side="right"]
   .count {
   left: auto;
-  right: calc(-1 * var(--space-2));
+  right: calc(-1 * var(--space-1h));
 }
 .mark[aria-expanded="true"] {
   box-shadow: 0 0 0 var(--space-half) var(--border-accent);
+}
+/* Resting marks recede into the gutter on hover-capable pointers until hovered,
+ * keyboard-focused, expanded, or holding their preview card open. Text, icons,
+ * and count pills step down through opaque semantic roles so contrast clears AA
+ * at rest, while ready avatar artwork fades against its opaque backing fill via
+ * Avatar's shared custom properties. Touch keeps full prominence since it has
+ * no hover state. */
+@media (hover: hover) and (pointer: fine) {
+  .mark {
+    --avatar-artwork-opacity: 0.55;
+    --avatar-fallback-color: var(--text-metadata);
+  }
+  .mark .badge {
+    color: var(--text-quiet-control);
+  }
+  .mark .count {
+    background: var(--affordance-selected);
+    color: var(--text-metadata);
+  }
+  .mark:is(:hover, [aria-expanded="true"], [data-popup-open]),
+  html[data-keyboard-navigation] .mark:focus-visible {
+    --avatar-artwork-opacity: 1;
+    --avatar-fallback-color: var(--text-subtle);
+  }
+  .mark:is(:hover, [aria-expanded="true"], [data-popup-open]) .badge,
+  html[data-keyboard-navigation] .mark:focus-visible .badge {
+    color: var(--text-subtle);
+  }
+  .mark:is(:hover, [aria-expanded="true"], [data-popup-open]) .count,
+  html[data-keyboard-navigation] .mark:focus-visible .count {
+    background: var(--surface-inverse);
+    color: var(--text-inverse);
+  }
+}
+@media (hover: hover) and (pointer: fine) and (
+    prefers-reduced-motion: no-preference
+  ) {
+  .mark {
+    --avatar-transition-duration: var(--duration-state);
+  }
+  .mark .badge {
+    transition: color var(--duration-state) var(--easing-state);
+  }
+  .mark .count {
+    transition:
+      background-color var(--duration-state) var(--easing-state),
+      color var(--duration-state) var(--easing-state);
+  }
 }
 .tray {
   margin-inline: calc(var(--size-message-avatar) + var(--space-3));

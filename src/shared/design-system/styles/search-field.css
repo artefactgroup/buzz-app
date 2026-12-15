@@ -50,9 +50,10 @@
 
 html[data-keyboard-navigation] .search-field:has(input:focus-visible),
 :host([data-keyboard-navigation]) .search-field:has(input:focus-visible) {
-  /* Unresolved visible-focus gap: this cancels the ring with no perimeter
-     replacement. See DESIGN.md § Focus appearance. */
+  /* A text field shows keyboard focus as its border, not a ring. See
+     DESIGN.md § Focus appearance. */
   outline: none;
+  border-color: var(--border-focus);
 }
 
 .search-field input[type="search"]::placeholder {
@@ -101,7 +102,8 @@ html[data-keyboard-navigation]
 :host([data-keyboard-navigation])
   .search-field:not([data-variant="palette"])
   [data-search-clear]:focus-visible {
-  outline: none;
+  /* Keep Clear's ring inside the field's edge. */
+  outline-offset: 0;
 }
 
 .search-field:has(input:disabled) {

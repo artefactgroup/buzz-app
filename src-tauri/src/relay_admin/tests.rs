@@ -724,6 +724,14 @@ fn routes_build_exact_urls_and_bodies() {
         // The relay caps timeouts at 365 days and report pages at 200.
         json!({ "route": "directAction", "communityHost": "c.example", "action": "timeout", "target": "ab".repeat(32), "requestId": ID, "expirationSecs": 365 * 86400 + 1 }),
         json!({ "route": "listReports", "query": { "limit": 201 } }),
+        // The relay's backfill ID rule: `[a-z0-9][a-z0-9._-]*`, at most 128 bytes.
+        json!({ "route": "controlBackfill", "id": ".", "action": "start", "requestId": ID }),
+        json!({ "route": "controlBackfill", "id": "..", "action": "start", "requestId": ID }),
+        json!({ "route": "controlBackfill", "id": "", "action": "start", "requestId": ID }),
+        json!({ "route": "controlBackfill", "id": "Notes", "action": "start", "requestId": ID }),
+        json!({ "route": "controlBackfill", "id": "notes/v1", "action": "start", "requestId": ID }),
+        json!({ "route": "controlBackfill", "id": "a".repeat(129), "action": "start", "requestId": ID }),
+        json!({ "route": "controlBackfill", "id": "notes", "action": "start", "requestId": "nope" }),
     ] {
         assert!(built(bad.clone()).is_err(), "{bad}");
     }
@@ -731,6 +739,20 @@ fn routes_build_exact_urls_and_bodies() {
         serde_json::from_value::<StaffRequest>(json!({ "route": "probe", "path": "/x" })).is_err()
     );
     assert!(serde_json::from_value::<StaffRequest>(json!({ "route": "rawHttp" })).is_err());
+    let control = built(json!({ "route": "controlBackfill", "id": "notes.v1-2_a", "action": "validate", "requestId": ID })).unwrap();
+    assert_eq!(
+        (control.method, control.url.path(), control.body),
+        (
+            "POST",
+            "/api/admin/v1/backfills/notes.v1-2_a/validate",
+            format!(r#"{{"requestId":"{ID}"}}"#).into_bytes()
+        )
+    );
+    assert!(built(json!({ "route": "controlBackfill", "id": "a".repeat(128), "action": "start", "requestId": ID })).is_ok());
+    assert!(serde_json::from_value::<StaffRequest>(
+        json!({ "route": "controlBackfill", "id": "notes", "action": "reset", "requestId": ID })
+    )
+    .is_err());
 }
 
 /// Known non-public addresses plus each registry block's edges.
@@ -789,6 +811,15 @@ async fn reserved_dns_answers_are_refused_by_the_production_rule() {
 }
 
 const PK: &str = "abababababababababababababababababababababababababababababababab";
+const BACKFILL: &str = r#"{"id":"notes","description":"d","state":"running","upperBound":{"seq":9},"checkpoint":null,"generation":2,"claim":{"owner":"w","until":"t"},"attempts":0,"retryAt":null,"retryEligible":false,"batches":1,"items":5,"lastError":null,"validation":null,"diagnosticValidation":{"outcome":"current_state","detail":"d","at":"t","requestId":"q"},"registeredAt":"t","startedAt":"t","completedAt":null,"updatedAt":"t","inBuild":true,"gatesReadiness":false}"#;
+
+/// A control answer for `notes` and request `ID`.
+fn control(action: &str, outcome: &str) -> String {
+    format!(
+        r#"{{"id":"notes","action":"{action}","requestId":"{ID}","outcome":"{outcome}","replayed":false,"detail":"why","backfill":{BACKFILL}}}"#
+    )
+}
+
 const REPORT: &str = r#"{"id":"r","communityId":"c","communityHost":"h","reportEventId":"e","reporterPubkey":"p","targetKind":"event","target":"t","reportType":"spam","status":"open","activeAction":null,"createdAt":"2026-01-01T00:00:00Z"}"#;
 
 /// Every route: a valid body, and a misrouted or malformed 2xx.
@@ -816,6 +847,8 @@ fn route_bodies() -> Vec<(Value, String, &'static str)> {
         (json!({ "route": "searchMembers", "communityHost": "c.example", "q": "a" }), r#"{"items":[{"pubkey":"p","displayName":null,"nip05":null,"avatarUrl":null}]}"#.into(), r#"{"members":[]}"#),
         (json!({ "route": "getMember", "communityHost": "c.example", "pubkey": PK }), r#"{"pubkey":"p","profile":null,"role":null,"banned":false,"mutedUntil":null,"isStaff":false}"#.into(), r#"{"pubkey":"p"}"#),
         (json!({ "route": "getEvent", "communityHost": "c.example", "id": PK }), r#"{"id":"e","authorPubkey":"p","kind":1,"content":"c","createdAt":"t","deletedAt":null,"channelId":null}"#.into(), r#"{"id":"e","kind":"one"}"#),
+        (json!({ "route": "listBackfills" }), format!(r#"{{"backfills":[{BACKFILL}]}}"#), r#"{"backfills":[{"id":"notes","state":"done"}]}"#),
+        (json!({ "route": "controlBackfill", "id": "notes", "action": "pause", "requestId": ID }), control("pause", "applied"), r#"{"outcome":"applied"}"#),
     ]
 }
 
@@ -1008,8 +1041,20 @@ fn every_route_builds_its_url_method_and_cap_and_rejects_bad_input() {
             format!("{b}/events/{PK}?communityHost=c.example"),
             Some("id"),
         ),
+        (
+            json!({"route":"listBackfills"}),
+            "GET",
+            format!("{b}/backfills"),
+            None,
+        ),
+        (
+            json!({"route":"controlBackfill","id":"notes","action":"retry","requestId":ID}),
+            "POST",
+            format!("{b}/backfills/notes/retry"),
+            Some("id"),
+        ),
     ];
-    assert_eq!(table.len(), 19, "one row per route");
+    assert_eq!(table.len(), 21, "one row per route");
     for (value, method, target, id_field) in table {
         let req = request(value.clone());
         let built = req.build(&origin).unwrap();
@@ -1542,6 +1587,37 @@ fn each_dto_field_and_status_is_checked() {
                 ("/channelId", s()),
                 ("/kind", json!("one")),
             ],
+            "listBackfills" => vec![
+                ("/backfills", json!(null)),
+                ("/backfills/0/state", json!("done")),
+                ("/backfills/0/state", json!(null)),
+                ("/backfills/0/items", json!("5")),
+                ("/backfills/0/retryEligible", json!("no")),
+                ("/backfills/0/claim", json!({"until": "t"})),
+                (
+                    "/backfills/0/validation",
+                    json!({"outcome": "current_state"}),
+                ),
+                (
+                    "/backfills/0/diagnosticValidation",
+                    json!({"outcome": "maybe", "at": "t", "requestId": "q"}),
+                ),
+                ("/backfills/0/lastError", s()),
+                ("/backfills/0/inBuild", json!(null)),
+                ("/backfills/0/registeredAt", json!(null)),
+            ],
+            // A control must echo its request, with an outcome its action has.
+            "controlBackfill" => vec![
+                ("/id", json!("other")),
+                ("/action", json!("resume")),
+                ("/requestId", json!("2f5b8f2e-3c1a-4c7e-9a43-2b6f0d1e9a11")),
+                ("/requestId", json!("q")),
+                ("/outcome", json!("conflict")),
+                ("/outcome", json!("success")),
+                ("/replayed", json!("no")),
+                ("/detail", json!(1)),
+                ("/backfill", json!({"id": "notes"})),
+            ],
             _ => vec![],
         }
     };
@@ -1848,4 +1924,189 @@ async fn every_received_401_or_403_reports_lost_access() {
         assert!(failure.auth_lost, "attachment {i}: {failure:?}");
         assert!(matches!(failure.status, Some(401 | 403)), "attachment {i}");
     }
+}
+
+/// A backfill control refusal: the control answer with the relay's error
+/// envelope beside it.
+fn refused(status: &str, code: &str, answer: &str) -> Reply {
+    let mut body: Value = serde_json::from_str(answer).unwrap();
+    body["error"] = json!({ "code": code, "message": "backfill pause: conflict", "requestId": "1f5b8f2e-3c1a-4c7e-9a43-2b6f0d1e9a11" });
+    reply(status, "application/json", &body.to_string())
+}
+
+#[tokio::test]
+async fn a_backfill_control_settles_only_on_an_answer_that_echoes_it() {
+    use Category as C;
+    let other = control("pause", "conflict").replace(ID, "2f5b8f2e-3c1a-4c7e-9a43-2b6f0d1e9a11");
+    type Want<'a> = Result<&'a str, (C, Option<&'a str>)>;
+    let cases: Vec<(Reply, &str, Want)> = vec![
+        (
+            refused(
+                "409 Conflict",
+                "backfill_conflict",
+                &control("pause", "conflict"),
+            ),
+            "pause",
+            Err((C::Rejected, Some("backfill_conflict"))),
+        ),
+        (
+            refused(
+                "409 Conflict",
+                "request_id_reused",
+                &control("pause", "reused"),
+            ),
+            "pause",
+            Err((C::Rejected, Some("request_id_reused"))),
+        ),
+        (
+            refused(
+                "404 Not Found",
+                "backfill_not_found",
+                &control("pause", "missing")
+                    .replace(&format!(r#""backfill":{BACKFILL}"#), r#""backfill":null"#),
+            ),
+            "pause",
+            Err((C::Rejected, Some("backfill_not_found"))),
+        ),
+        // Look-alikes: a bare envelope with a refusal code, another request,
+        // a code that disagrees with the outcome or status, or a refusal
+        // outcome answered as a success.
+        (
+            beta_error("409 Conflict", "backfill_conflict", false),
+            "pause",
+            Err((C::Ambiguous, None)),
+        ),
+        (
+            beta_error("409 Conflict", "request_id_reused", false),
+            "pause",
+            Err((C::Ambiguous, None)),
+        ),
+        (
+            beta_error("404 Not Found", "backfill_not_found", false),
+            "pause",
+            Err((C::Ambiguous, None)),
+        ),
+        (
+            refused("409 Conflict", "backfill_conflict", &other),
+            "pause",
+            Err((C::Ambiguous, None)),
+        ),
+        (
+            refused(
+                "409 Conflict",
+                "backfill_conflict",
+                &control("pause", "applied"),
+            ),
+            "pause",
+            Err((C::Ambiguous, None)),
+        ),
+        (
+            refused(
+                "404 Not Found",
+                "backfill_conflict",
+                &control("pause", "conflict"),
+            ),
+            "pause",
+            Err((C::Ambiguous, None)),
+        ),
+        (
+            refused(
+                "409 Conflict",
+                "backfill_conflict",
+                &control("resume", "conflict"),
+            ),
+            "pause",
+            Err((C::Ambiguous, None)),
+        ),
+        (
+            reply("200 OK", "application/json", &control("pause", "conflict")),
+            "pause",
+            Err((C::Ambiguous, None)),
+        ),
+        (
+            reply("200 OK", "application/json", &control("pause", "success")),
+            "pause",
+            Err((C::Ambiguous, None)),
+        ),
+        (
+            reply(
+                "200 OK",
+                "application/json",
+                &control("validate", "applied"),
+            ),
+            "validate",
+            Err((C::Ambiguous, None)),
+        ),
+        (
+            reply("200 OK", "application/json", &control("pause", "failed")),
+            "pause",
+            Err((C::Ambiguous, None)),
+        ),
+        // Settled answers, and the relay's plain envelopes.
+        (
+            reply(
+                "200 OK",
+                "application/json",
+                &control("validate", "failure"),
+            ),
+            "validate",
+            Ok("failure"),
+        ),
+        (
+            reply("200 OK", "application/json", &control("start", "failed")),
+            "start",
+            Ok("failed"),
+        ),
+        (
+            beta_error("403 Forbidden", "forbidden", false),
+            "pause",
+            Err((C::Forbidden, Some("forbidden"))),
+        ),
+        (
+            beta_error("400 Bad Request", "invalid_request", false),
+            "pause",
+            Err((C::Rejected, Some("invalid_request"))),
+        ),
+    ];
+    let fixture = fixture(cases.iter().map(|(r, _, _)| r.clone()).collect()).await;
+    let net = net(&fixture, vec![lo(); cases.len()]);
+    let host = IdentityHost::fixture();
+    for (i, (_, action, want)) in cases.iter().enumerate() {
+        let req = request(
+            json!({ "route": "controlBackfill", "id": "notes", "action": action, "requestId": ID }),
+        );
+        let got = run(&net, &host, &fixture, &req).await;
+        match want {
+            Ok(outcome) => assert_eq!(got.unwrap()["outcome"], *outcome, "case {i}"),
+            Err((category, code)) => {
+                let failure = got.unwrap_err();
+                assert_eq!(
+                    (failure.category, failure.code.as_deref()),
+                    (*category, *code),
+                    "case {i}"
+                );
+                assert!(!failure.not_sent, "case {i}");
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_backfill_refusal_names_the_relays_reason() {
+    let fixture = fixture(vec![refused(
+        "409 Conflict",
+        "backfill_conflict",
+        &control("pause", "conflict"),
+    )])
+    .await;
+    let net = net(&fixture, vec![lo()]);
+    let host = IdentityHost::fixture();
+    let req = request(
+        json!({ "route": "controlBackfill", "id": "notes", "action": "pause", "requestId": ID }),
+    );
+    let failure = run(&net, &host, &fixture, &req).await.unwrap_err();
+    assert_eq!(
+        failure.message,
+        "backfill pause: conflict: why. State at refusal: running"
+    );
 }

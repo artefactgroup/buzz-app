@@ -171,7 +171,16 @@ it("passes full arguments to the native handler", async () => {
 });
 
 it("posts as the selected agent with explicit targets only", async () => {
-  const { call, publish } = fixture();
+  const parent = {
+    id: "e".repeat(64),
+    pubkey: "c".repeat(64),
+    created_at: 1,
+    kind: 9,
+    tags: [["h", "chan"]],
+    content: "Parent",
+    sig: "f".repeat(128),
+  };
+  const { call, publish } = fixture([parent]);
   expect(
     await call("send", { text: "No target", audience: "everyone" }),
   ).toHaveProperty("result.isError", true);
@@ -182,13 +191,27 @@ it("posts as the selected agent with explicit targets only", async () => {
       text: "Test message",
       audience: "agents",
     }),
-  ).toHaveProperty("result.content.0.text", `sent ${"d".repeat(64)}`);
+  ).toHaveProperty(
+    "result.content.0.text",
+    `sent ${"d".repeat(64)} · buzz://message?channel=chan&id=${"d".repeat(64)}`,
+  );
   expect(publish).toHaveBeenCalledWith(
     expect.objectContaining({
       kind: 9,
       content: "Test message",
       tags: expect.arrayContaining([["h", "chan"]]),
     }),
+  );
+  // A reply's link names the thread it is in.
+  expect(
+    await call("reply_in_subthread", {
+      parent: parent.id,
+      text: "Reply",
+      audience: "agents",
+    }),
+  ).toHaveProperty(
+    "result.content.0.text",
+    `sent ${"d".repeat(64)} · buzz://message?channel=chan&id=${"d".repeat(64)}&thread=${parent.id}`,
   );
 });
 

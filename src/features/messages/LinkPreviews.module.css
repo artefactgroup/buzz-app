@@ -31,10 +31,44 @@
   margin: calc(-1 * var(--space-1));
   overflow: clip;
 }
+/* A sent message's card with the row to itself grows up to 40rem, or the
+   row's width if less; a hidden sibling doesn't count. Not in the composer,
+   where the draft's attachments share the row from outside the rail. The
+   slot's width is never a percentage of the row, which would make a bubble
+   sized to its content collapse the row to the bubble. */
+[data-sent] > .slot:not([hidden], :not([hidden]) ~ *, :has(~ :not([hidden]))) {
+  flex-shrink: 1;
+  max-width: 40rem;
+  /* Only SmallCard grows to its text. A card that draws itself, such as a
+     voice note sizing its waveform to the slot, would measure its own width.
+     SmallCard is a fixed-width size container, which hides its text from the
+     slot, so it is neither here; below the tile's width cutoff the tile stays. */
+  &[data-rail-slot="small"]:has([data-small-card]) {
+    width: max-content;
+    & [data-small-card],
+    & [data-small-card] > a {
+      width: auto;
+    }
+    & [data-small-card] {
+      container-type: normal;
+    }
+  }
+  /* Wider than any declared aspect, which tops out at 30rem. */
+  &[data-rail-slot="large"] {
+    width: 40rem;
+  }
+}
 /* Under a viewer's own bubble the cards end at its edge. A row too wide to
    fit still starts at its first card. */
 .previews[data-align="end"] {
   justify-content: safe flex-end;
+}
+/* A large card's height never shrinks. The width is definite, not `min(100%,
+   …)`, so a bubble sized to its content still grows to the slot; the row's
+   max-width narrows it to the column. */
+.slot[data-rail-slot="large"] {
+  width: calc(var(--rail-large-height) * var(--rail-ratio));
+  height: var(--rail-large-height);
 }
 .previews:not([data-drawn]) {
   margin: 0;
@@ -45,6 +79,10 @@
 .previews[data-sent][data-drawn] {
   margin-block: calc(var(--space-2) - var(--space-1))
     calc(var(--space-4) - var(--space-1));
+}
+/* A large rail below sits a card gap away, as the cards in a rail do. */
+.previews[data-sent][data-drawn]:has(+ [data-large-rail][data-drawn]) {
+  margin-block-end: calc(-1 * var(--space-1));
 }
 .previews:focus {
   outline: none;

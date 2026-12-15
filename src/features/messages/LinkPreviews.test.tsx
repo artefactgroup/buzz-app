@@ -16,7 +16,7 @@ import type {
   LinkPreviewRenderer,
 } from "../conversation/contracts";
 import { TargetOpenerProvider } from "../conversation/opener";
-import { LinkPreviews } from "./LinkPreviews";
+import { LargeRailTarget, LinkPreviews, RailSlot } from "./LinkPreviews";
 
 afterEach(() => {
   cleanup();
@@ -100,6 +100,122 @@ it("tells only cards whose renderer opts into the rail which slot they get", () 
   );
   expect(screen.getByText("https://rail.example/ small")).toBeTruthy();
   expect(screen.getByText("https://free.example/ own size")).toBeTruthy();
+});
+
+const sizedRenderer = (
+  id: string,
+  component: LinkPreviewRenderer["component"],
+  sizes?: LinkPreviewRenderer["sizes"],
+) =>
+  ({
+    ...entry(id, (url) => url.includes(id), 0, component),
+    rail: true,
+    drafts: true,
+    sizes,
+  }) as Contribution<LinkPreviewRenderer>;
+const largeOnly = () => ({ large: { aspect: 16 / 9 } });
+
+const rails = (within: ParentNode) =>
+  [...within.querySelectorAll("[role=group]")].map((rail) => [
+    rail.getAttribute("aria-label"),
+    [...rail.querySelectorAll("[data-rail-slot]")].map(
+      (slot) => slot.textContent,
+    ),
+  ]);
+// A large-only frame, a chart that can be either and prefers small, an issue
+// that is small only, and a file.
+const mixed = (component: LinkPreviewRenderer["component"]) => ({
+  links: ["frame", "chart", "issue"].map((id) => ({
+    url: `https://${id}.example/`,
+  })),
+  registry: reader([
+    sizedRenderer("frame", component, largeOnly),
+    sizedRenderer("chart", component, () => ({
+      small: true,
+      large: { aspect: 1 },
+    })),
+    sizedRenderer("issue", component),
+  ]),
+  onOpenLink: () => true,
+  attachments: [<RailSlot key="file">notes.md</RailSlot>],
+});
+const sized = ({ url, size }: LinkPreviewProps) => (
+  <span>{`${url} ${size}`}</span>
+);
+const smallRail = [
+  "Link previews and attachments",
+  ["notes.md", "https://chart.example/ small", "https://issue.example/ small"],
+];
+const largeRail = ["Large link previews", ["https://frame.example/ large"]];
+
+it("draws a message's large cards in a rail after the small one", () => {
+  const { container } = render(
+    <LinkPreviews {...mixed(sized)} messageId="m" />,
+  );
+  expect(rails(container)).toEqual([smallRail, largeRail]);
+});
+
+it("draws a draft's large cards in the host's target once it mounts, mounting each card once", () => {
+  const mounted = vi.fn();
+  const Mounting = (props: LinkPreviewProps) => {
+    useLayoutEffect(() => mounted(props.url), [props.url]);
+    return sized(props);
+  };
+  const props = mixed(Mounting);
+  const draw = (target: HTMLElement | null) => (
+    <LargeRailTarget.Provider value={target}>
+      <LinkPreviews {...props} />
+    </LargeRailTarget.Provider>
+  );
+  const view = render(draw(null));
+  expect(rails(document.body)).toEqual([smallRail]);
+  const target = document.createElement("div");
+  document.body.append(target);
+  view.rerender(draw(target));
+  expect(rails(view.container)).toEqual([smallRail]);
+  expect(rails(target)).toEqual([largeRail]);
+  expect(mounted).toHaveBeenCalledTimes(3);
+  target.remove();
+});
+
+it("tracks and quiets a large card's player with the row's attachments", () => {
+  const Player = (props: LinkPreviewProps) =>
+    props.size === "large" ? (
+      <audio aria-label="Player">
+        <track kind="captions" />
+      </audio>
+    ) : (
+      sized(props)
+    );
+  const list = vi.fn(() => () => {});
+  const onMedia = vi.fn();
+  render(
+    <LinkPreviews
+      {...mixed(Player)}
+      messageId="m"
+      list={list}
+      onMedia={onMedia}
+      brief="m"
+    />,
+  );
+  const rail = screen.getByRole("group", { name: "Large link previews" });
+  expect(list).toHaveBeenCalledWith(rail);
+  expect(rail.getAttribute("data-brief-of")).toBe("m");
+  fireEvent.play(screen.getByLabelText("Player"));
+  expect(onMedia).toHaveBeenCalled();
+});
+
+it("leaves the large rail undrawn when its only card is an empty one beside found cards", () => {
+  const Reporting = ({ url, report }: LinkPreviewProps) => {
+    useLayoutEffect(
+      () => report?.(url.includes("frame") ? "empty" : "found"),
+      [report, url],
+    );
+    return <span>{url}</span>;
+  };
+  render(<LinkPreviews {...mixed(Reporting)} messageId="m" />);
+  const rail = screen.getByRole("group", { name: "Large link previews" });
+  expect(rail.hasAttribute("data-drawn")).toBe(false);
 });
 
 it("draws every link's card and opens links through the host", () => {

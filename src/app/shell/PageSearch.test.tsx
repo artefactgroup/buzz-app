@@ -383,11 +383,22 @@ it("opens conversation-scoped search with Command F and returns to overall searc
   try {
     render(<PageSearch pages={[]} onSelect={vi.fn()} services={services} />);
     const apple = isApplePlatform(navigator.platform);
-    fireEvent.keyDown(window, {
-      key: "f",
-      metaKey: apple,
-      ctrlKey: !apple,
-    });
+    const commandF = () =>
+      fireEvent.keyDown(window, {
+        key: "f",
+        metaKey: apple,
+        ctrlKey: !apple,
+      });
+    // Another dialog, even one animating closed, keeps Command F.
+    const other = document.createElement("div");
+    other.setAttribute("role", "alertdialog");
+    other.setAttribute("aria-modal", "true");
+    other.setAttribute("data-ending-style", "");
+    document.body.append(other);
+    commandF();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    other.remove();
+    commandF();
     const scoped = await screen.findByRole("dialog", {
       name: "Search this conversation",
     });
@@ -407,6 +418,16 @@ it("opens conversation-scoped search with Command F and returns to overall searc
       }),
     );
     expect(screen.getByRole("dialog", { name: "Search Buzz" })).toBeVisible();
+    // Search narrows from its own dialog, but not from under a higher one.
+    other.removeAttribute("data-ending-style");
+    document.body.append(other);
+    commandF();
+    expect(screen.getByRole("dialog", { name: "Search Buzz" })).toBeVisible();
+    other.remove();
+    commandF();
+    expect(
+      await screen.findByRole("dialog", { name: "Search this conversation" }),
+    ).toBeVisible();
   } finally {
     cleanup();
     bindings.dispose();
@@ -1151,6 +1172,10 @@ it("finds and opens saved conversations while the community is unreachable or st
       ).toBeVisible();
     }
     expect(query).not.toHaveBeenCalled();
+    // The finished `in:beta` became its chip.
+    fireEvent.click(
+      within(dialog).getByRole("button", { name: "Remove channel Beta" }),
+    );
     fireEvent.change(field, { target: { value: "beta" } });
     await act(async () => vi.advanceTimersByTimeAsync(SEARCH_DEBOUNCE_MS));
     expect(within(dialog).getByRole("option", { name: /^Beta/ })).toBeVisible();

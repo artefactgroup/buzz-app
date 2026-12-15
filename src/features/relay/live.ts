@@ -240,6 +240,9 @@ export type LiveSnapshot = Readonly<{
   status: "unavailable" | "connecting" | "connected" | "retrying" | "error";
   routes: readonly LiveRoute[];
   error?: string;
+  /** This community admitted the socket through its own federated (NIP-FI)
+   * authorization, not merely a relay that let it in. */
+  federated?: true;
 }>;
 /** Transport provenance, not a history-completeness claim or permission to alert. */
 export type LiveProvenance = Readonly<{
@@ -524,6 +527,8 @@ export { CHANNEL_KINDS } from "./channel-kinds.ts";
 export interface LiveSocket {
   readonly readyState: number;
   readonly connectionTimeoutMs?: number;
+  /** Admitted by the community's federated authorization (NIP-FI). */
+  readonly federated?: boolean;
   onopen: ((event: Event) => unknown) | null;
   onmessage: ((event: MessageEvent) => unknown) | null;
   onerror: ((event: Event) => unknown) | null;
@@ -583,6 +588,7 @@ export function subscribeRelayTraffic(
   let generation = 0,
     serial = 0;
   let authenticated = false;
+  let federated = false;
   let pendingSince: number | undefined;
   let clearIncoming = () => {};
   // Whether the relay sent anything since the last recovery tick, the probe
@@ -819,6 +825,7 @@ export function subscribeRelayTraffic(
           renewing && connection === "connecting" ? "connected" : connection,
         routes: freezeArray([...next.values()]),
         ...(connectionError ? { error: connectionError } : {}),
+        ...(federated ? { federated: true as const } : {}),
       }),
     );
     // A history replay that ended without its EOSE (it failed, stopped or no
@@ -1664,6 +1671,7 @@ export function subscribeRelayTraffic(
     generation++;
     clearIncoming();
     authenticated = false;
+    federated = false;
     presenceReceipt?.finish(false);
     admission.setup(routes, false);
     clearTimeout(dispatchTimer);
@@ -1992,6 +2000,7 @@ export function subscribeRelayTraffic(
         }
         clearTimeout(deadline);
         authenticated = true;
+        federated = ws.federated === true;
         heardAt = provenAt = tickedAt = Date.now();
         authFailures = 0;
         policyRecovery = true;
@@ -2671,7 +2680,9 @@ export function subscribeRelayTraffic(
     },
     prioritize(input) {
       liveChannels(input); // Same bounded ID validation, but preserve demand order.
-      priority = [...new Set(input)].slice(0, 64);
+      const next = [...new Set(input)].slice(0, 64);
+      if (sameStrings(next, priority)) return;
+      priority = next;
       priorityRanks = new WeakMap();
       if (!closed) syncInterests();
     },

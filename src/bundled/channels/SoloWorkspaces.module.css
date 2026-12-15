@@ -53,18 +53,18 @@
 }
 /* A composed workspace header's primary target spans its blank space. A header
    too narrow for both of its controls keeps only Actions, whose menu also
-   offers New task. */
+   offers the create action. */
 .workspaceHeader {
   position: relative;
   container: solo-workspace-header / inline-size;
 }
 @media (hover: none) {
-  .workspaceHeader [data-solo-workspace-new-task] {
+  .workspaceHeader [data-solo-workspace-create-action] {
     display: none;
   }
 }
 @container solo-workspace-header (max-width: 12rem) {
-  .workspaceHeader [data-solo-workspace-new-task]:not(:focus) {
+  .workspaceHeader [data-solo-workspace-create-action]:not(:focus) {
     display: none;
   }
 

@@ -24,6 +24,9 @@ export type InboxItem = Readonly<{
   /** Exact verified group members, for pending preview evidence across regrouping. */
   messageIds: readonly string[];
   rootId?: string;
+  /** The row's message is a reply whose thread root isn't known here: it is
+   * deleted, or not fetched yet. */
+  rootUnknown?: true;
   /** A DM row whose every unread message, or with none the representative,
    * is a reply in `rootId`'s thread, so that thread alone shows them. */
   threadOnly?: true;

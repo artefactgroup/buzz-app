@@ -207,3 +207,30 @@ it("keeps the sigil in the chip text and shows the kind's icon when the avatar f
   expect(fallback).toHaveTextContent("");
   expect(chip).toHaveTextContent("@Alice");
 });
+
+it("offers a remove X only on a settled, inert person or agent chip", () => {
+  const onRemove = vi.fn();
+  const settled = { label: "Alice", loading: false, resolved: true };
+  const { rerender } = render(
+    <InlineChip
+      address={address}
+      interactive={false}
+      face={settled}
+      onRemove={onRemove}
+    />,
+  );
+  // The chip keeps its own name; the X beside it names what it removes.
+  expect(screen.getByRole("img", { name: "Person Alice" })).toBeVisible();
+  act(() => {
+    screen.getByRole("button", { name: "Remove mention Alice" }).click();
+  });
+  expect(onRemove).toHaveBeenCalledWith(address);
+  for (const props of [
+    { address, face: { label: "Alice", loading: true, resolved: false } },
+    { address, face: { label: "Alice", loading: false, resolved: false } },
+    { address: { kind: "channel" as const, id: "c" }, face: settled },
+  ]) {
+    rerender(<InlineChip {...props} interactive={false} onRemove={onRemove} />);
+    expect(screen.queryByRole("button")).not.toBeInTheDocument();
+  }
+});

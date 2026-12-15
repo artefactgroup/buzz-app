@@ -1,5 +1,6 @@
-import type { KeyboardEvent } from "react";
+import type { KeyboardEvent as ReactKeyboardEvent } from "react";
 import { focusWithKeyboard } from "../../shared/design-system/useKeyboardFocusVisibility";
+import { markHostKeyEvent } from "../shortcuts/service";
 import type { ChannelMessage } from "../relay/contracts";
 
 /**
@@ -168,7 +169,7 @@ export function replyTrigger(element: HTMLElement) {
  * Up at the oldest rendered row stays native so history can load, as does
  * Down at the last rendered row while newer ones are unmounted.
  */
-export function moveMessageSelection(event: KeyboardEvent<HTMLElement>) {
+export function moveMessageSelection(event: ReactKeyboardEvent<HTMLElement>) {
   if (
     event.defaultPrevented ||
     event.altKey ||
@@ -204,4 +205,145 @@ export function moveMessageSelection(event: KeyboardEvent<HTMLElement>) {
     event.preventDefault();
     focusWithKeyboard(composer);
   }
+}
+
+function activeListAndRows() {
+  const selected = selectedMessage();
+  const owner = selected ? listFor(selected.element) : activeMessageList();
+  if (!owner) return undefined;
+  const rows = rowsIn(owner);
+  return { owner, rows, selected };
+}
+
+/** Whether stepping message selection in `direction` has a target row. */
+export function canMoveMessageStep(direction: "next" | "prev"): boolean {
+  const state = activeListAndRows();
+  if (!state || state.rows.length === 0) return false;
+  if (!state.selected) return true;
+  const index = state.rows.indexOf(state.selected.element);
+  if (index === -1) return false;
+  return !!state.rows[index + (direction === "next" ? 1 : -1)];
+}
+
+/** Step message selection forward (newer) or backward (older) in the active list. */
+export function moveMessageStep(direction: "next" | "prev"): boolean {
+  const state = activeListAndRows();
+  if (!state || state.rows.length === 0) return false;
+  if (!state.selected) {
+    if (selectNewestMessage(state.owner)) return true;
+    const fallback = direction === "prev" ? state.rows.at(-1) : state.rows[0];
+    if (!fallback) return false;
+    selectMessage(fallback);
+    return true;
+  }
+  const index = state.rows.indexOf(state.selected.element);
+  if (index === -1) return false;
+  const target = state.rows[index + (direction === "next" ? 1 : -1)];
+  if (!target) return false;
+  selectMessage(target);
+  return true;
+}
+
+/** Whether selecting the first or last (newest) message can act right now. */
+export function canSelectBoundaryMessage(edge: "first" | "last"): boolean {
+  const state = activeListAndRows();
+  if (!state || state.rows.length === 0) return false;
+  if (edge === "last") return showsNewest(state.owner);
+  return true;
+}
+
+/** Select the first (oldest rendered) or last (newest) message in the active list. */
+export function selectBoundaryMessage(edge: "first" | "last"): boolean {
+  const state = activeListAndRows();
+  if (!state || state.rows.length === 0) return false;
+  if (edge === "last") return selectNewestMessage(state.owner);
+  const target = state.rows[0];
+  if (!target) return false;
+  selectMessage(target);
+  return true;
+}
+
+/** Move message selection by roughly half a viewport in the active list. */
+export function pageMessageSelection(direction: "up" | "down"): boolean {
+  const state = activeListAndRows();
+  if (!state || state.rows.length === 0) return false;
+  const scroller =
+    state.owner.closest<HTMLElement>("[data-message-scroller]") ?? state.owner;
+  const pagePx = Math.max(scroller.clientHeight * 0.5, 240);
+  const currentIndex = state.selected
+    ? state.rows.indexOf(state.selected.element)
+    : state.rows.length - 1;
+  const start = currentIndex === -1 ? state.rows.length - 1 : currentIndex;
+  const startTop = state.rows[start]?.getBoundingClientRect().top ?? 0;
+  let targetIndex = start;
+  if (direction === "up") {
+    for (let i = start - 1; i >= 0; i -= 1) {
+      targetIndex = i;
+      const row = state.rows[i];
+      if (row && startTop - row.getBoundingClientRect().top >= pagePx) break;
+    }
+    if (targetIndex === start && start > 0)
+      targetIndex = Math.max(0, start - 5);
+  } else {
+    for (let i = start + 1; i < state.rows.length; i += 1) {
+      targetIndex = i;
+      const row = state.rows[i];
+      if (row && row.getBoundingClientRect().top - startTop >= pagePx) break;
+    }
+    if (targetIndex === start && start < state.rows.length - 1)
+      targetIndex = Math.min(state.rows.length - 1, start + 5);
+  }
+  const target = state.rows[targetIndex];
+  if (!target) return false;
+  selectMessage(target);
+  return true;
+}
+
+/** Open the selected message's action menu via its keyboard menu shortcut. */
+export function openSelectedMessageActions(): boolean {
+  const selected = selectedMessage();
+  if (!selected) return false;
+  const target = focusTarget(selected.element);
+  const event = new globalThis.KeyboardEvent("keydown", {
+    key: "F10",
+    shiftKey: true,
+    bubbles: true,
+    cancelable: true,
+  });
+  markHostKeyEvent(event);
+  target.dispatchEvent(event);
+  return event.defaultPrevented;
+}
+
+/** What a rendered row does to open its thread, keyed by its focus target.
+ * The row registers it when it mounts, so it is there before the row's action
+ * bar renders, unlike the bar's Reply button. */
+export type RowThread = Readonly<{
+  /** Undefined when the row has no thread to open or start now. */
+  open(): (() => void) | undefined;
+}>;
+const rowThreads = new WeakMap<HTMLElement, RowThread>();
+
+export function registerRowThread(target: HTMLElement, thread: RowThread) {
+  rowThreads.set(target, thread);
+  return () => {
+    if (rowThreads.get(target) === thread) rowThreads.delete(target);
+  };
+}
+
+function selectedThread() {
+  const selected = selectedMessage();
+  return selected && rowThreads.get(focusTarget(selected.element))?.open();
+}
+
+export function canOpenSelectedMessageThread(): boolean {
+  return !!selectedThread();
+}
+
+/** Open the selected message's thread, or start one, as its row would. */
+export function openSelectedMessageThread(): boolean {
+  const open = selectedThread();
+  if (!open) return false;
+  open();
+  return true;
 }

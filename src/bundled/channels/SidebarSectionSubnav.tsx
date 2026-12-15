@@ -16,6 +16,7 @@ import {
 import { CaretLeftIcon } from "../../shared/design-system/icons";
 import { NavigationSectionHeading } from "../../shared/design-system/ui/NavigationSection";
 import { useScrollEdges } from "../../shared/design-system/ui/useScrollEdges";
+import { ChannelActivityPopoverHost } from "./ChannelActivityPopover";
 import styles from "./Channels.module.css";
 
 type SidebarSubnav = {
@@ -93,7 +94,11 @@ export function SidebarSubnavScope({
     },
     forget,
   };
-  return <SidebarSubnavContext value={value}>{children}</SidebarSubnavContext>;
+  return (
+    <SidebarSubnavContext value={value}>
+      <ChannelActivityPopoverHost>{children}</ChannelActivityPopoverHost>
+    </SidebarSubnavContext>
+  );
 }
 
 export function SidebarSubnavHost() {

@@ -30,6 +30,7 @@ import type { ActivityPresentation } from "./activity-presentation";
 import type { ChannelMessage, Profile } from "../relay/contracts";
 import { avatarMedia } from "../../shared/avatar-source";
 import { messagePreviewText } from "../conversation/message-preview-text";
+import type { MediaSize } from "../relay/transport";
 
 /** One stable disclosure for a run of activity, showing its latest speaker. */
 export function ActivityGroupPreview({
@@ -51,7 +52,7 @@ export function ActivityGroupPreview({
   group: ActivityPresentation;
   session?: RelaySession | undefined;
   profiles: ReadonlyMap<string, Profile>;
-  media: (url: string, size?: "small") => string | undefined;
+  media: (url: string, size?: MediaSize) => string | undefined;
   expanded: boolean;
   onToggle: () => void;
   layout?: "timeline" | "thread";

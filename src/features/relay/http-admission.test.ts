@@ -1,8 +1,8 @@
 import { afterEach, expect, it, vi } from "vitest";
 import {
-  API_ACTIVE_LIMIT,
   apiFailure,
   admittedApiRequest,
+  ApiCapacity,
   ApiPaused,
   createApiAdmission,
   readApiFailure,
@@ -10,73 +10,7 @@ import {
 } from "./http-admission";
 
 afterEach(() => vi.useRealTimers());
-it("starts background reads immediately up to the request ceiling and refills by foreground priority", async () => {
-  vi.useFakeTimers();
-  const lane = createApiAdmission();
-  const calls: string[] = [];
-  const release: Array<() => void> = [];
-  const work = (name: string) => () => {
-    calls.push(name);
-    return new Promise<void>((resolve) => release.push(resolve));
-  };
-  const active = Array.from({ length: API_ACTIVE_LIMIT }, (_, i) =>
-    lane.run(work(`${i}`), undefined, "background"),
-  );
-  expect(calls).toEqual(active.map((_, i) => `${i}`));
-  const background = lane.run(work("background"), undefined, "background");
-  const foreground = lane.run(work("foreground"));
-  expect(calls).toHaveLength(API_ACTIVE_LIMIT);
-  release.shift()?.();
-  await active[0];
-  await Promise.resolve();
-  expect(calls.at(-1)).toBe("foreground");
-  release.shift()?.();
-  await active[1];
-  await Promise.resolve();
-  expect(calls.at(-1)).toBe("background");
-  for (const finish of release) finish();
-  await Promise.all([...active, background, foreground]);
-  await lane.run(async () => calls.push("after idle"));
-  expect(calls.at(-1)).toBe("after idle");
-  expect(performance.now()).toBe(0);
-  expect(vi.getTimerCount()).toBe(0);
-});
-it("keeps room for foreground requests during artifact publication saturation", async () => {
-  const lane = createApiAdmission();
-  const calls: number[] = [];
-  let release!: () => void;
-  const held = new Promise<void>((resolve) => {
-    release = resolve;
-  });
-  const artifacts = Array.from({ length: 124 }, (_, i) =>
-    lane.run(
-      async () => {
-        calls.push(i);
-        await held;
-      },
-      undefined,
-      "artifact",
-    ),
-  );
-  try {
-    expect(calls).toEqual([0, 1, 2, 3]);
-    await expect(
-      lane.run(async () => {}, undefined, "artifact"),
-    ).rejects.toThrow(/capacity/i);
-    const read = lane.run(async () => calls.push(-1), undefined, "background");
-    const message = lane.run(async () => calls.push(-2));
-    expect(calls).toEqual([0, 1, 2, 3, -1, -2]);
-    await Promise.all([read, message]);
-  } finally {
-    release();
-    await Promise.all(artifacts);
-  }
-  expect(calls.filter((i) => i >= 0)).toEqual(
-    Array.from({ length: 124 }, (_, i) => i),
-  );
-});
-
-it("pauses queued consumers, cancels before dispatch, and never retries admitted work", async () => {
+it("starts every request at once, refuses starts during a relay cooldown, and never retries admitted work", async () => {
   vi.useFakeTimers();
   const lane = createApiAdmission();
   let release!: () => void;
@@ -84,16 +18,14 @@ it("pauses queued consumers, cancels before dispatch, and never retries admitted
     release = resolve;
   });
   const work = vi.fn(() => held);
-  const active = Array.from({ length: API_ACTIVE_LIMIT }, () => lane.run(work));
+  const active = Array.from({ length: 50 }, () => lane.run(work));
+  expect(work).toHaveBeenCalledTimes(50);
   const controller = new AbortController();
-  const cancelled = expect(
-    lane.run(work, controller.signal),
-  ).rejects.toMatchObject({ name: "AbortError" });
   controller.abort();
-  await cancelled;
-  const refused = expect(lane.run(work)).rejects.toBeInstanceOf(ApiPaused);
+  await expect(lane.run(work, controller.signal)).rejects.toMatchObject({
+    name: "AbortError",
+  });
   lane.pause(3000);
-  await refused;
   await expect(lane.run(work)).rejects.toBeInstanceOf(ApiPaused);
   release();
   await Promise.all(active);
@@ -101,18 +33,33 @@ it("pauses queued consumers, cancels before dispatch, and never retries admitted
   await expect(lane.run(work)).rejects.toBeInstanceOf(ApiPaused);
   await vi.advanceTimersByTimeAsync(1);
   await lane.run(async () => {});
-  expect(work).toHaveBeenCalledTimes(API_ACTIVE_LIMIT);
+  expect(work).toHaveBeenCalledTimes(50);
   expect(vi.getTimerCount()).toBe(0);
+});
+it("keeps signing room for a message while task writes fill the lane", async () => {
+  const lane = createApiAdmission();
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const artifacts = Array.from({ length: 120 }, () =>
+    lane.prepare(() => held, "artifact"),
+  );
+  try {
+    await expect(
+      lane.prepare(async () => {}, "artifact"),
+    ).rejects.toBeInstanceOf(ApiCapacity);
+    await expect(lane.prepare(async () => "sent")).resolves.toBe("sent");
+  } finally {
+    release();
+    await Promise.all(artifacts);
+  }
 });
 it("normalizes only upstream quota hints and bounds streaming error bodies", async () => {
   expect(
     apiFailure(429, { error: "rate-limited: quota exceeded; retry in 2s" }),
   ).toMatchObject({ quota: "api", retryAfterMs: 3000 });
-  for (const value of [
-    "Query concurrency limit",
-    "Live stream capacity reached",
-    "unexpected",
-  ])
+  for (const value of ["Live stream capacity reached", "unexpected"])
     expect(apiFailure(429, { error: value }).quota).toBeUndefined();
   expect(
     apiFailure(503, { error: "rate-limited: quota exceeded; retry in 2s" })
@@ -200,8 +147,6 @@ it("presence starts alongside held ordinary work but retains its own flight, pac
       new Promise<void>((resolve) => {
         finish = resolve;
       }),
-    undefined,
-    "background",
   );
   const release = lane.tryPresence();
   expect(release).toBeTypeOf("function");

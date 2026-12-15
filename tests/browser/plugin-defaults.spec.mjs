@@ -89,7 +89,7 @@ test("an untouched client profile keeps its defaults and can opt in to Docs", as
   for (let launch = 0; launch < 2; launch++) {
     await upgraded.reload();
     await plugins(upgraded);
-    for (const name of ["Reminders", "Workflows"])
+    for (const name of ["Saved", "Workflows"])
       await expect(pluginAction(upgraded, name)).toHaveAccessibleName(
         /^Disable /,
       );
@@ -144,7 +144,7 @@ test("an existing profile can opt in to Bestie and keep its choice across reload
   await expect(bestie).toHaveAccessibleName(/^Enable /);
   for (const name of ["GitHub", "Terminal", "Builderlab", "Attention"])
     await expect(pluginAction(page, name)).toHaveAccessibleName(/^Disable /);
-  for (const name of ["Reminders", "Workflows"])
+  for (const name of ["Saved", "Workflows"])
     await expect(pluginAction(page, name)).toHaveAccessibleName(/^Enable /);
   await bestie.click();
   await expect(bestie).toHaveAccessibleName(/^Disable /);
@@ -187,7 +187,7 @@ test("an existing profile can opt in to Bestie and keep its choice across reload
 
 // Browser startup must migrate a pre-snapshot profile before activating plugins.
 // This also checks that a later deliberate disable survives the refresh loop.
-test("an existing profile keeps Reminders and Workflows until deliberately disabled", async ({
+test("an existing profile keeps Saved and Workflows until deliberately disabled", async ({
   page,
   app,
 }) => {
@@ -203,7 +203,7 @@ test("an existing profile keeps Reminders and Workflows until deliberately disab
   });
   await page.reload();
   await plugins(page);
-  for (const name of ["Reminders", "Workflows"])
+  for (const name of ["Saved", "Workflows"])
     await expect(pluginAction(page, name)).toHaveAccessibleName(/^Disable /);
   await closeSettings(page);
   await openPage(page, "Workflows");
@@ -211,10 +211,10 @@ test("an existing profile keeps Reminders and Workflows until deliberately disab
     page.getByRole("heading", { name: "Workflows", exact: true }),
   ).toBeVisible();
   await plugins(page);
-  for (const name of ["Reminders", "Workflows"])
+  for (const name of ["Saved", "Workflows"])
     await pluginAction(page, name).click();
   await page.reload();
-  for (const name of ["Reminders", "Workflows"])
+  for (const name of ["Saved", "Workflows"])
     await expect(pluginAction(page, name)).toHaveAccessibleName(/^Enable /);
 });
 

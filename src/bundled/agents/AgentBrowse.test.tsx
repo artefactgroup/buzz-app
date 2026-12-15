@@ -889,3 +889,37 @@ it("waits for who shared them before saying nothing matches", async () => {
   ).toBeVisible();
   expect(screen.queryByRole("alert")).not.toBeInTheDocument();
 });
+
+it("stops reading the rest of the catalog once the search is cleared", async () => {
+  const page = (from: number) =>
+    Array.from({ length: 200 }, (_, offset) => ({
+      ...shared,
+      id: (from + offset).toString(16).padStart(64, "0"),
+      created_at: 10_000 - from - offset,
+      tags: [
+        ["d", `helper-${from + offset}`],
+        ["shared", "true"],
+      ],
+      content: JSON.stringify({ display_name: `Helper ${from + offset}` }),
+    }));
+  const waiting: Array<() => void> = [];
+  const read = vi.fn(
+    () =>
+      new Promise<EventData[]>((resolve) => {
+        const from = waiting.length * 200;
+        waiting.push(() => resolve(page(from)));
+      }),
+  );
+  const relay = community(read);
+  const view = render(
+    <Catalog relay={relay} query="zebra" onSelect={vi.fn()} />,
+  );
+  await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(1));
+  await act(async () => waiting[0]?.());
+  await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(2));
+  view.rerender(<Catalog relay={relay} onSelect={vi.fn()} />);
+  await act(async () => waiting[1]?.());
+  await act(async () => {});
+  expect(read).toHaveBeenCalledTimes(2);
+  expect(await screen.findByText("Helper 399")).toBeVisible();
+});

@@ -222,7 +222,14 @@ function BoardBody({
   return (
     <div data-board-revealed={revealed.join(",")}>
       {Workspace ? (
-        <Workspace id="ws-1" onNewTask={() => onNewWorkspaceTask?.("ws-1")}>
+        <Workspace
+          id="ws-1"
+          headerCreateAction={{
+            label: "New doc",
+            onActivate: () => onNewWorkspaceTask?.("ws-1"),
+          }}
+          contentLabel="docs"
+        >
           {rows}
         </Workspace>
       ) : (
@@ -318,10 +325,10 @@ it("hosts a plugin's Solo region in one movable sidebar card with native control
     view.container.querySelector('[data-sidebar-section^="solo-region:"]'),
   ).toBeNull();
 
-  // Native workspace chrome, New task action, and conversation row render inside the card.
+  // Native workspace chrome, create action, and conversation row render inside the card.
   expect(within(card).getByText("Roadmap")).toBeTruthy();
   fireEvent.click(
-    within(card).getByRole("button", { name: "New task in Roadmap" }),
+    within(card).getByRole("button", { name: "New doc in Roadmap" }),
   );
   expect(onNewWorkspaceTask).toHaveBeenCalledWith("ws-1");
 
@@ -435,13 +442,13 @@ it("keeps Solo-region cards visible in Focus mode while hiding ordinary plugin c
 
   // Legacy workspace collapse state also carried over.
   const workspaceToggle = within(boardCard).getByRole("button", {
-    name: "Show tasks in Roadmap",
+    name: "Show docs in Roadmap",
   });
   expect(workspaceToggle.getAttribute("aria-expanded")).toBe("false");
   fireEvent.click(workspaceToggle);
   expect(
     within(boardCard)
-      .getByRole("button", { name: "Hide tasks in Roadmap" })
+      .getByRole("button", { name: "Hide docs in Roadmap" })
       .getAttribute("aria-expanded"),
   ).toBe("true");
 

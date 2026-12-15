@@ -599,6 +599,308 @@ async fn an_unreachable_issuer_during_recovery_does_not_stop_the_agent() {
     assert_eq!(settled(served).await.len(), 7);
 }
 
+#[tokio::test]
+async fn explicit_relink_reenrolls_a_stopped_agent_without_another_session_change() {
+    let owner = "b".repeat(64);
+    let (key, probe) = keyed(&owner);
+    let (base, served) = issuer(vec![
+        (200, enrolled(&owner)),
+        (200, issued(&probe, serde_json::json!({}))),
+    ])
+    .await;
+    let mut f = fixture(base);
+    (f.agent, f.key) = (probe, key);
+    listing(&f);
+    let server = f.tokens.0.identity.0.config.as_ref().unwrap().id.clone();
+    let revision = f.tokens.session_revision().unwrap();
+    // Idle agents are candidates too: they may not have tried the fenced grant yet.
+    assert_eq!(
+        f.tokens
+            .relink_candidate(&f.agent, &server, &revision)
+            .await
+            .unwrap(),
+        Some(false)
+    );
+    let (_, unselected) = keyed(&f.agent.owner);
+    let mut other_stop = Grant::new(
+        unselected.owner.clone(),
+        unselected.pubkey.clone(),
+        "a@example.com".into(),
+        "issuer".into(),
+        String::new(),
+    );
+    other_stop.stopped = Some(revision.clone());
+    f.grants
+        .write(&f.tokens.grant_key(&unselected), &other_stop)
+        .unwrap();
+    let mut stopped = Grant::new(
+        owner,
+        f.agent.pubkey.clone(),
+        "a@example.com".into(),
+        "issuer".into(),
+        String::new(),
+    );
+    stopped.stopped = Some(revision.clone());
+    f.grants
+        .write(&f.tokens.grant_key(&f.agent), &stopped)
+        .unwrap();
+    assert_eq!(
+        f.tokens
+            .relink_candidate(&f.agent, &server, &revision)
+            .await
+            .unwrap(),
+        Some(true)
+    );
+    assert_eq!(
+        f.tokens.evidence(&f.agent, &f.key, 0).await.unwrap_err(),
+        STOPPED
+    );
+    f.tokens
+        .relink(&f.agent, &f.key, &server, &revision)
+        .await
+        .unwrap();
+    assert_eq!(
+        f.tokens
+            .relink_candidate(&f.agent, &server, &revision)
+            .await
+            .unwrap(),
+        Some(false)
+    );
+    assert!(f
+        .tokens
+        .evidence(&f.agent, &f.key, 0)
+        .await
+        .unwrap()
+        .is_some());
+    let wire = settled(served).await;
+    assert!(wire[0].target.contains("agent-grant"));
+    assert!(wire[1].target.contains("agent-assertion"));
+    let form: HashMap<_, _> = url::form_urlencoded::parse(&wire[0].body)
+        .into_owned()
+        .collect();
+    assert_eq!(form.get("agent_pubkey"), Some(&f.agent.pubkey));
+    assert_eq!(
+        f.grants
+            .read(&f.tokens.grant_key(&unselected))
+            .unwrap()
+            .unwrap()
+            .stopped
+            .as_deref(),
+        Some(revision.as_str())
+    );
+}
+
+#[tokio::test]
+async fn a_refused_relink_keeps_a_working_grant_and_dispatched_evidence() {
+    let (key, probe) = keyed(&"b".repeat(64));
+    let (base, served) = issuer(vec![
+        (200, enrolled(&probe.owner)),
+        (200, issued(&probe, serde_json::json!({}))),
+        (400, serde_json::json!({"error":"invalid_grant", "error_description":"private-issuer-detail"})),
+    ]).await;
+    let mut f = fixture(base);
+    (f.agent, f.key) = (probe, key);
+    listing(&f);
+    let admission = f
+        .tokens
+        .authorize(&f.agent, &f.key, Stamp::default())
+        .await
+        .unwrap();
+    let before = f.grants.0.lock().unwrap().clone();
+    let server = f.tokens.0.identity.0.config.as_ref().unwrap().id.clone();
+    let revision = f.tokens.session_revision().unwrap();
+    let failure = f
+        .tokens
+        .relink(&f.agent, &f.key, &server, &revision)
+        .await
+        .unwrap_err();
+    assert_eq!(failure, RelinkFailure::Refused);
+    assert!(!failure.message().contains("private-issuer-detail"));
+    assert_eq!(*f.grants.0.lock().unwrap(), before);
+    assert!(admission.dispatch().is_ok());
+    assert!(f
+        .tokens
+        .evidence(&f.agent, &f.key, 0)
+        .await
+        .unwrap()
+        .is_some());
+    assert_eq!(settled(served).await.len(), 3);
+}
+
+#[tokio::test]
+async fn working_relink_replaces_and_fences_only_at_successful_commit() {
+    let (key, probe) = keyed(&"b".repeat(64));
+    let mut replacement = enrolled(&probe.owner);
+    replacement["access_token"] = serde_json::json!("grant-2");
+    let (held, reached) = tokio::sync::oneshot::channel();
+    let (release, released) = tokio::sync::oneshot::channel();
+    let (base, served) = issuer_gated(
+        vec![
+            (200, enrolled(&probe.owner)),
+            (200, issued(&probe, serde_json::json!({}))),
+            (200, replacement),
+            (200, issued(&probe, serde_json::json!({}))),
+        ],
+        2,
+        Some((held, released)),
+    )
+    .await;
+    let mut f = fixture(base);
+    (f.agent, f.key) = (probe, key);
+    listing(&f);
+    let admission = f
+        .tokens
+        .authorize(&f.agent, &f.key, Stamp::default())
+        .await
+        .unwrap();
+    let server = f.tokens.0.identity.0.config.as_ref().unwrap().id.clone();
+    let revision = f.tokens.session_revision().unwrap();
+    let relink = f.tokens.relink(&f.agent, &f.key, &server, &revision);
+    let control = async {
+        bounded(reached).await.unwrap();
+        assert_eq!(
+            f.grants
+                .read(&f.tokens.grant_key(&f.agent))
+                .unwrap()
+                .unwrap()
+                .token,
+            "grant-1"
+        );
+        assert!(admission.dispatch().is_ok());
+        release.send(()).unwrap();
+    };
+    let (result, ()) = tokio::join!(relink, control);
+    result.unwrap();
+    assert!(admission.dispatch().is_err());
+    assert_eq!(
+        f.grants
+            .read(&f.tokens.grant_key(&f.agent))
+            .unwrap()
+            .unwrap()
+            .token,
+        "grant-2"
+    );
+    assert!(f
+        .tokens
+        .evidence(&f.agent, &f.key, 0)
+        .await
+        .unwrap()
+        .is_some());
+    let wire = settled(served).await;
+    assert!(wire[3]
+        .headers
+        .iter()
+        .any(|(name, value)| name == "authorization" && value == "Bearer grant-2"));
+}
+
+#[tokio::test]
+async fn retirement_wins_over_a_working_relink_even_when_grant_cleanup_fails() {
+    let (key, probe) = keyed(&"b".repeat(64));
+    let mut replacement = enrolled(&probe.owner);
+    replacement["access_token"] = serde_json::json!("grant-2");
+    let (base, served) = issuer(vec![
+        (200, enrolled(&probe.owner)),
+        (200, issued(&probe, serde_json::json!({}))),
+        (200, replacement),
+    ])
+    .await;
+    let mut f = fixture(base);
+    (f.agent, f.key) = (probe, key);
+    listing(&f);
+    let admission = f
+        .tokens
+        .authorize(&f.agent, &f.key, Stamp::default())
+        .await
+        .unwrap();
+    let server = f.tokens.0.identity.0.config.as_ref().unwrap().id.clone();
+    let revision = f.tokens.session_revision().unwrap();
+    let (held, reached) = tokio::sync::oneshot::channel();
+    let (release, released) = tokio::sync::oneshot::channel();
+    *lock(&f.tokens.0.before_commit) = Some((held, released));
+    let mut changes = f.tokens.0.identity.account_changes();
+    let _ = changes.borrow_and_update();
+    let relink = f.tokens.relink(&f.agent, &f.key, &server, &revision);
+    let control = async {
+        bounded(reached).await.unwrap();
+        f.grants.failing(true);
+        let tokens = f.tokens.clone();
+        let ending = tokio::spawn(async move { tokens.sign_out(None).await });
+        bounded(changes.changed()).await.unwrap();
+        release.send(()).unwrap();
+        assert!(bounded(ending).await.unwrap().is_err());
+    };
+    let (result, ()) = tokio::join!(relink, control);
+    assert_eq!(result.unwrap_err(), RelinkFailure::Changed);
+    assert_eq!(
+        f.grants
+            .read(&f.tokens.grant_key(&f.agent))
+            .unwrap()
+            .unwrap()
+            .token,
+        "grant-1"
+    );
+    assert!(f.grants.pending(&f.tokens.retiring_key()).unwrap());
+    assert!(admission.dispatch().is_err());
+    assert_eq!(settled(served).await.len(), 3);
+}
+
+#[tokio::test]
+async fn a_refused_explicit_relink_stays_stopped_without_automatic_retries() {
+    let (base, served) = issuer(vec![(400, serde_json::json!({"error":"invalid_grant"}))]).await;
+    let f = fixture(base);
+    let server = f.tokens.0.identity.0.config.as_ref().unwrap().id.clone();
+    let revision = f.tokens.session_revision().unwrap();
+    assert!(f
+        .tokens
+        .relink(&f.agent, &f.key, &server, &revision)
+        .await
+        .is_err());
+    assert_eq!(
+        f.tokens
+            .relink_candidate(&f.agent, &server, &revision)
+            .await
+            .unwrap(),
+        Some(true)
+    );
+    assert_eq!(
+        f.tokens.evidence(&f.agent, &f.key, 0).await.unwrap_err(),
+        STOPPED
+    );
+    assert_eq!(settled(served).await.len(), 1);
+}
+
+#[tokio::test]
+async fn explicit_relink_cannot_cross_server_session_or_deleted_row_fences() {
+    let f = fixture("http://unused".into());
+    let server = f.tokens.0.identity.0.config.as_ref().unwrap().id.clone();
+    let revision = f.tokens.session_revision().unwrap();
+    assert!(f
+        .tokens
+        .relink(&f.agent, &f.key, "another-server", &revision)
+        .await
+        .is_err());
+    assert!(f
+        .tokens
+        .relink(&f.agent, &f.key, &server, "stale")
+        .await
+        .is_err());
+    f.tokens
+        .forget_row(&f.agent.pubkey, &f.agent.relay)
+        .unwrap();
+    assert_eq!(
+        f.tokens
+            .relink(&f.agent, &f.key, &server, &revision)
+            .await
+            .unwrap_err(),
+        RelinkFailure::Changed
+    );
+    assert!(f
+        .grants
+        .read(&f.tokens.grant_key(&f.agent))
+        .unwrap()
+        .is_none());
+}
+
 fn signed_in_again(f: &Fixture, email: &str) {
     let identity = &f.tokens.0.identity;
     let mut session = record();

@@ -347,7 +347,7 @@ async fn classify_body(
             None => Ok(Value::Null),
         };
     }
-    let envelope = shape::rejection(status, challenge, &body);
+    let envelope = shape::rejection(request, status, challenge, &body);
     let category = match status {
         404 | 405 if body.is_empty() => Category::Unsupported,
         500.. => Category::Ambiguous,

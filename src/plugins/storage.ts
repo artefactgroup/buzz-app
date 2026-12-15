@@ -161,7 +161,11 @@ export function createPluginStorage(bundledCatalog: () => Catalog["plugins"]) {
             path: scope?.path,
             checkOnly: true,
           }),
-        url: (url, sha256) => invoke("plugin_import_url", { url, sha256 }),
+        url: (url, sha256, reviewedUpdate) =>
+          invoke(
+            "plugin_import_url",
+            reviewedUpdate ? { url, sha256, reviewedUpdate } : { url, sha256 },
+          ),
         install: (token, path) =>
           invoke("plugin_import_install", { token, path }),
         discard: (token) => invoke("plugin_import_discard", { token }),

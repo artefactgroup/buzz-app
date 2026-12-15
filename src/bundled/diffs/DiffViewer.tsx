@@ -28,7 +28,7 @@ import { useColorMode } from "../../shared/color-mode";
 import { gitPatch, type FileData } from "./parse";
 import styles from "./Diffs.module.css";
 
-const theme = { light: "pierre-light", dark: "pierre-dark" } as const;
+export const theme = { light: "pierre-light", dark: "pierre-dark" } as const;
 
 /** The grammar that highlights a file: "text" keeps the diff view without
  * tokens. @pierre/diffs stores partial patches compactly, so absolute line
@@ -84,9 +84,9 @@ function useNearView(element: RefObject<HTMLElement | null>, active: boolean) {
   return near;
 }
 
-/** A collision-resistant cache key for a patch's text, so the shared worker's
+/** A collision-resistant cache key for text, so the shared worker's
  * cache never serves one file's highlighting under another file's header. */
-function textKey(text: string) {
+export function textKey(text: string) {
   return bytesToHex(sha256(utf8ToBytes(text)));
 }
 

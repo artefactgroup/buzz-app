@@ -6,6 +6,7 @@ import type { ArtifactSummaryFilter } from "../relay/artifact-summaries";
 import { agentAudience } from "../relay/audience";
 import type { ChannelSummary } from "../relay/contracts";
 import type { RelayEvent } from "../relay/events";
+import type { VerifiedProfileAuthority } from "../relay/verified-profile";
 import { verifiedSubthreadReplyAnchors } from "../relay/subthread";
 import { threadReference } from "../relay/thread-reference";
 import type { AttentionValue } from "./attention";
@@ -59,6 +60,8 @@ export type RunnerHandleHost = {
     signal: AbortSignal,
     gateway?: boolean,
   ): Promise<boolean>;
+  /** The agent's community's verified-profile authority now. */
+  verifiedProfileAuthority?(agent: Agent): VerifiedProfileAuthority | undefined;
   /** A running agent, in any community. */
   agent(key: AgentKey): Agent | undefined;
   /** Whether the agent is in the event's channel, or undefined while its
@@ -120,7 +123,14 @@ export type RunnerHandleHost = {
   handoff(agent: Agent, handoff: AgentHandoff): void;
   /** Whether the agent's threads in the channel have sessions of their own. */
   threadsApart?(agent: Agent, channelId: string): boolean | undefined;
-  isTaskThread?(agent: Agent, channelId: string, root: string): boolean;
+  /** Whether the thread is a saved routed-subthread anchor for the agent. */
+  isRoutedSubthread?(agent: Agent, channelId: string, root: string): boolean;
+  /** As `AgentHandle.quietOwnerMentions`, for this agent's owner. */
+  quietOwnerMentions?(
+    agent: Agent,
+    channelId: string,
+    root?: string,
+  ): Readonly<{ hint?: string }> | undefined;
   /** The instructions plugins give the agent's turns now. */
   instructions?(
     agent: Agent,
@@ -408,13 +418,17 @@ export function createRunnerHandle(
   wakeControls: RunnerWakeControls,
   run = false,
   work?: ReturnType<LocalAgentActivity["begin"]>,
-): AgentHandle {
   // Taken now, as a type change replaces the controller.
-  const lifetime = runner.controller.signal;
+  lifetime = runner.controller.signal,
+): AgentHandle {
   const protection = host.protection?.(agent);
   const settings = run ? host.settings?.() : undefined;
   const workspaces = run ? host.workspaces?.(agent) : undefined;
   const creations = new Map<string, (event: RelayEvent) => void>();
+  const isRoutedSubthread = (channelId: string, root: string) => {
+    lifetime.throwIfAborted();
+    return host.isRoutedSubthread?.(agent, channelId, root) ?? false;
+  };
   const handle = guarded(
     {
       protection: protection && {
@@ -546,6 +560,7 @@ export function createRunnerHandle(
           AbortSignal.any([lifetime, signal]),
           gateway,
         )) ?? false,
+      verifiedProfileAuthority: () => host.verifiedProfileAuthority?.(agent),
       agentTypes: () => host.agentTypes(),
       // Drafts outlive the run's handover deadline, as a turn still working may
       // submit one, but not the agent or its type.
@@ -581,9 +596,12 @@ export function createRunnerHandle(
           lifetime.throwIfAborted();
           return host.threadsApart?.(agent, channelId);
         },
-        isTaskThread: (channelId: string, root: string) => {
+        isRoutedSubthread,
+        // Deprecated name, kept for plugins written against older hosts.
+        isTaskThread: isRoutedSubthread,
+        quietOwnerMentions: (channelId: string, root?: string) => {
           lifetime.throwIfAborted();
-          return host.isTaskThread?.(agent, channelId, root) ?? false;
+          return host.quietOwnerMentions?.(agent, channelId, root);
         },
         // The control outlives this call, so each of its calls checks the
         // run's lifetime, and set again once it has read the agents.

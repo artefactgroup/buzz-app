@@ -138,7 +138,9 @@ test("entity links open real repository content, history and responsive controls
   await page.getByRole("button", { name: "Copy link", exact: true }).click();
   await expect
     .poll(() => page.evaluate(() => window.entityClipboard))
-    .toBe(`buzz://repo?owner=${owner}&d=reader&tab=commits&commit=${head}`);
+    .toBe(
+      `https://primary.example/open/repo?owner=${owner}&d=reader&tab=commits&commit=${head}`,
+    );
   await page.getByRole("button", { name: "Go back", exact: true }).click();
   await expect(
     page.getByRole("button", { name: "Handle selected destinations" }),

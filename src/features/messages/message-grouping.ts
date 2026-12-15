@@ -1,4 +1,6 @@
 import type { ChannelMessage } from "../relay/contracts";
+import { safeMessageUrl } from "../relay/message-content";
+import type { MessageRenderer } from "../conversation/contracts";
 import { calendarDay } from "../../shared/datetime";
 
 export function continuesMessageGroup(
@@ -99,3 +101,17 @@ export function gutterRuns(
   }
   return runs;
 }
+
+export const isAttachmentOnly = (row: ChannelMessage) =>
+  !row.content.trim() &&
+  !row.diff &&
+  !row.agentEnvelope &&
+  row.attachments.length > 0 &&
+  row.attachments.every((attachment) => !!safeMessageUrl(attachment.url));
+
+/** Whether a row draws its whole message itself, like a diff, instead of
+ * sitting in a bubble. Timelines ask it of a row's neighbours to space them. */
+export const ownsSurface = (
+  row: ChannelMessage,
+  renderer: MessageRenderer | undefined,
+) => !!row.diff || (!isAttachmentOnly(row) && !!renderer?.ownsSurface);

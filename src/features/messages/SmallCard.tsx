@@ -1,7 +1,7 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { type ReactNode, useLayoutEffect, useRef, useState } from "react";
 import { XIcon } from "../../shared/design-system/icons";
-import { Badge } from "../../shared/design-system/ui/Badge";
+import { Badge, type BadgeTone } from "../../shared/design-system/ui/Badge";
 import { ContentCard } from "../../shared/design-system/ui/ContentCard";
 import { IconButton } from "../../shared/design-system/ui/IconButton";
 import { useToastNotification } from "../../shared/design-system/ui/Toast";
@@ -21,12 +21,20 @@ export type SmallCardProps = Readonly<{
   /** One line under the title, such as the site or the item's state. */
   caption?: ReactNode;
   /** The tile's picture. Until it loads, or when it fails, the tile shows
-   * `icon`, so the tile never appears or goes. */
+   * `icon`, so the tile never appears or goes. With neither `image` nor
+   * `icon` there is no tile, and the text takes the card's full width, so
+   * decide the tile by the kind of card, not by what has loaded: when an
+   * `image` may come, pass `icon` from the first frame. */
   image?: string | undefined;
   /** The tile without an image, such as the service's mark; 20px. */
   icon?: ReactNode;
   /** A short state after the title, drawn as a pill, such as "Merged". */
   status?: string | undefined;
+  /** The pill's colour, as `Badge` draws it: `danger` for a failure the
+   * viewer should notice, such as "Couldn’t join", `success` for a finished
+   * good state, `warning` for one that needs attention. Defaults to
+   * `neutral`, which also suits a state in progress, such as "Running". */
+  statusTone?: BadgeTone | undefined;
   /** At most one control at the card's end, such as a **Review** button.
    * It sits outside the card's link, so it may be a button. */
   action?: ReactNode;
@@ -61,8 +69,8 @@ function Tile({
   );
 }
 
-/** Fills its slot: a 40px tile, a title line and a caption line, the same
- * height from the first frame whether it is loading or loaded. */
+/** Fills its slot: an optional 40px tile, a title line and a caption line,
+ * the same height from the first frame whether it is loading or loaded. */
 export function SmallCard({
   url,
   open,
@@ -71,6 +79,7 @@ export function SmallCard({
   image,
   icon,
   status,
+  statusTone,
   action,
   loading,
   dismiss,
@@ -133,7 +142,7 @@ export function SmallCard({
           <span className={styles.body}>
             <span className={styles.heading}>
               <span className={styles.title}>{title}</span>
-              {status && <Badge>{status}</Badge>}
+              {status && <Badge tone={statusTone ?? "neutral"}>{status}</Badge>}
             </span>
             {caption !== undefined && (
               <span className={styles.caption}>{caption}</span>

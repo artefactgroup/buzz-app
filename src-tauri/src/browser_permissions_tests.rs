@@ -80,6 +80,8 @@ fn native_command_permissions_isolate_webviews() {
         "federated_identity_cancel_sign_in",
         "federated_identity_sign_in_link",
         "federated_identity_sign_out",
+        "federated_identity_relink_candidates",
+        "federated_identity_relink_agents",
         "credential_pair_answer",
         "credential_pair_prompt",
         "credential_pairings_list",

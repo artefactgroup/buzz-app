@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 import type { ChannelMessage } from "../relay/contracts";
-import { separateChatCards } from "./chat-cards";
+import { chatLinkIds, separateChatCards } from "./chat-cards";
 
 const link = "[Session: PR 45 fixes](buzz://channel/session-id)";
 const row = (content: string): ChannelMessage => ({
@@ -69,4 +69,21 @@ it("retains existing mention seams and adds a boundary where a card was removed"
   const { caption } = separateChatCards(source, []);
   expect(caption.content).toBe("@Al ex suffix");
   expect(caption.attachmentSeams).toEqual(expect.arrayContaining([0, 3, 6]));
+});
+
+it("finds Solo chats linked via same-community HTTPS /open/ URLs and ignores other origins", () => {
+  const origin = "https://community.example";
+  const channels = [
+    { id: "session-id", name: "Work", channelType: "solo" as const },
+  ];
+  expect(
+    chatLinkIds(`${origin}/open/channel/session-id`, channels, origin),
+  ).toEqual(["session-id"]);
+  expect(
+    chatLinkIds(
+      "https://other.example/open/channel/session-id",
+      channels,
+      origin,
+    ),
+  ).toEqual([]);
 });

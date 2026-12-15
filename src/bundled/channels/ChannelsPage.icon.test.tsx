@@ -1,12 +1,12 @@
 // @vitest-environment jsdom
 import { cleanup, render } from "@testing-library/react";
 import { afterEach, expect, it } from "vitest";
-import { mediaUrl } from "../../features/relay/transport";
+import { type MediaSize, mediaUrl } from "../../features/relay/transport";
 import { ConversationIcon } from "./ChannelsPage";
 
 afterEach(cleanup);
 // The real sizing rewrite behind a pass-through proxy, as the session applies it.
-const media = (url: string, size?: "small") =>
+const media = (url: string, size?: MediaSize) =>
   mediaUrl(url, (proxied) => proxied, "https://relay.test", size);
 
 it("asks for the relay thumbnail of a DM participant, as message rows do", () => {

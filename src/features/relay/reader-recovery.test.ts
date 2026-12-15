@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { ACTIVE_READS, createRelayReader } from "./reader";
+import { createRelayReader } from "./reader";
 import { scriptedTransport } from "./testing";
 import { yieldToHost } from "./yield";
 
@@ -108,27 +108,23 @@ it("retains queued deadlines during recovery and ignores late transport rejectio
   expect(turns).toHaveLength(0);
 });
 
-it("coalesces simultaneous failures into one turn and recovers normal capacity", async () => {
+it("coalesces simultaneous failures into one recovery turn", async () => {
   const h = setup();
-  const reads = Array.from({ length: ACTIVE_READS + 1 }, (_, i) =>
+  const reads = Array.from({ length: 3 }, (_, i) =>
     h.read(filter(`r${i}`)).catch((e) => e),
   );
-  const active = Array.from({ length: ACTIVE_READS }, () => h.next());
+  const active = Array.from({ length: 3 }, () => h.next());
   for (const request of active) request.fail(new Error("offline"));
   await flush();
   expect(h.pending).toHaveLength(0);
   await nextTurn();
-  expect(h.pending).toHaveLength(1);
-  h.next().respond([]);
   await Promise.all(reads);
-  // Success still releases queued capacity without imposing a task boundary.
-  const more = Array.from({ length: ACTIVE_READS + 1 }, (_, i) =>
-    h.read(filter(`m${i}`)),
-  );
+  // Success starts later reads without imposing a task boundary.
+  const more = Array.from({ length: 3 }, (_, i) => h.read(filter(`m${i}`)));
   h.next().respond([]);
   await flush();
-  expect(h.pending).toHaveLength(ACTIVE_READS);
-  for (let i = 0; i < ACTIVE_READS; i++) h.next().respond([]);
+  expect(h.pending).toHaveLength(2);
+  for (let i = 0; i < 2; i++) h.next().respond([]);
   await Promise.all(more);
   expect(turns).toHaveLength(0);
 });

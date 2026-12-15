@@ -175,6 +175,9 @@ export const test = base.extend({
   firstSeenHistory: [false, { option: true }],
   // Opt-in perf workload: let modeled HTTP pages arrive during wheel input.
   olderPageDelayMs: [null, { option: true }],
+  // Opt-in perf workload: every production-broker read takes this long, and
+  // older pages are served instead of held.
+  relayLatencyMs: [0, { option: true }],
   holdThreadPages: [false, { option: true }],
   membershipActivity: [false, { option: true }],
   // Joins newer than all alpha history, by distinct new members.
@@ -278,6 +281,7 @@ export const test = base.extend({
       shortMessages,
       firstSeenHistory,
       olderPageDelayMs,
+      relayLatencyMs,
       holdThreadPages,
       membershipActivity,
       membershipBurst,
@@ -2038,6 +2042,13 @@ export const test = base.extend({
           ),
         ];
       }
+      // A thread's catch-up read: its replies since a time.
+      if (filter.since !== undefined && filter["#e"]?.length === 1)
+        return (
+          community === "primary"
+            ? (threadReplies.get(filter["#e"][0]) ?? [])
+            : []
+        ).filter((event) => event.created_at >= filter.since);
       // Unread conversation lookup: the viewer's replies to undecided parents.
       if (
         filter.kinds?.includes(9) &&
@@ -2554,6 +2565,9 @@ export const test = base.extend({
                   // and finite-read reconciliation without echo cancellation.
                 },
               }
+            : {}),
+          ...(relayLatencyMs
+            ? { latencyMs: relayLatencyMs, holdOlder: false }
             : {}),
           discovery: (community) => ({
             self: getPublicKey(relayKey),
@@ -3190,6 +3204,7 @@ export const test = base.extend({
         pending,
         served,
         histories,
+        targetEvents,
         // Signed device-cache input for the startup scale journey; same modeled
         // wire responses as a real roster/head read, without visiting every row.
         startupCache() {

@@ -1,8 +1,9 @@
 // Pi's providers, as Pi itself has them: the ones it offers, their models,
-// saving a provider's key, and testing that a model answers. Keys go to Pi's
-// own `~/.pi/agent/auth.json`, shared with the `pi` command, never into Buzz.
+// saving a provider's key or signing in, and testing that a model answers.
+// Keys and sign-ins go to Pi's own `~/.pi/agent/auth.json`, shared with the
+// `pi` command, never into Buzz.
 import type { ModelChoice } from "../../features/agents/ModelPicker";
-import type { Pi } from "./pi";
+import type { Pi, SignIn } from "./pi";
 import type { ReviewPrompt } from "../../features/agent-protection/models";
 
 export type Provider = Readonly<{
@@ -10,7 +11,7 @@ export type Provider = Readonly<{
   name: string;
   /** Takes an API key, saved here. */
   key: boolean;
-  /** Signs in through the `pi` command rather than with a key. */
+  /** Signs in with Pi's own sign-in, such as in the browser. */
   signsIn: boolean;
   /** Where Pi finds its credentials, when it has them. */
   configured?: string;
@@ -59,7 +60,9 @@ export function runsAt(levels: readonly string[], level: string) {
 export class PiSetup {
   private readonly listed = new Map<string, Promise<readonly PiModel[]>>();
 
-  constructor(private readonly pi: Pick<Pi, "request">) {}
+  private workspaceRevision = 0;
+
+  constructor(private readonly pi: Pick<Pi, "request" | "signIn">) {}
 
   /** Pi's providers and settings as they are now, which the `pi` command
    * changes. */
@@ -70,6 +73,14 @@ export class PiSetup {
   /** What Pi's settings pick now, which the `pi` command changes. */
   defaults(): Promise<Providers["defaults"]> {
     return this.pi.request<Providers["defaults"]>("defaults");
+  }
+
+  /** Focus refreshes provider metadata. Only a change in sign-in should
+   * invalidate a workspace listing already on screen. */
+  modelsKey(id: string, providers?: Providers) {
+    if (id !== "databricks") return id;
+    const provider = providers?.providers.find((item) => item.id === id);
+    return JSON.stringify([id, provider?.configured, this.workspaceRevision]);
   }
 
   /** A provider's models, from Pi's catalog. */
@@ -90,15 +101,27 @@ export class PiSetup {
         ),
       );
     this.listed.set(id, listing);
-    listing.catch(() => {
+    const clear = () => {
       if (this.listed.get(id) === listing) this.listed.delete(id);
-    });
+    };
+    // Share concurrent reads, but check the workspace again on the next open.
+    void listing.then(id === "databricks" ? clear : undefined, clear);
     return listing;
   }
 
   /** Saves a provider's API key with Pi's own login. */
   async login(id: string, key: string) {
     await this.pi.request("login", { provider: id, key });
+  }
+
+  /** Signs in to a provider with Pi's own sign-in, which `signIn` answers.
+   * The sign-in is saved in Pi, as the `pi` command's /login saves it. */
+  async signIn(id: string, signIn: SignIn) {
+    await this.pi.signIn(id, signIn);
+    if (id === "databricks") {
+      this.listed.delete(id);
+      this.workspaceRevision++;
+    }
   }
 
   /** Asks the model for one short reply, without tools. */

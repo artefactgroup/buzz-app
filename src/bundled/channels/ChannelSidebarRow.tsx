@@ -48,6 +48,7 @@ export function ChannelSidebarRow({
   tile,
   nameAccessory,
   title,
+  tooltip,
   badge,
   working = false,
   ordinary = false,
@@ -76,6 +77,8 @@ export function ChannelSidebarRow({
   nameAccessory?: ReactNode;
   /** Rendered in place of the channel name, which stays its text. */
   title?: ReactNode;
+  /** The tile's tooltip when `title` isn't plain text; else the title or name. */
+  tooltip?: string | undefined;
   badge?: ReactNode;
   /** Agents are working here; the badge reserves its own trailing space. */
   working?: boolean;
@@ -273,7 +276,7 @@ export function ChannelSidebarRow({
     />
   );
   if (tile) {
-    const name = typeof title === "string" ? title : channel.name;
+    const name = tooltip ?? (typeof title === "string" ? title : channel.name);
     return (
       <div
         className={styles.tileRow}

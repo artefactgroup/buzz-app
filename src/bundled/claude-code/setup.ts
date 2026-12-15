@@ -229,6 +229,10 @@ export type SetupState = Readonly<{
   modelsError: string;
   checking: boolean;
   running: "install" | "sign-in" | undefined;
+  /** How the last sign-in ended, until another starts. A Claude whose
+   * sign-in expired reads as signed in before a new one and after, so its
+   * status can't say. */
+  signIn: "done" | "failed" | undefined;
   /** The running or last step's output. */
   output: string;
   /** Why the latest release is not the one in use, after it failed its test. */
@@ -248,11 +252,14 @@ export class ClaudeSetup {
     modelsError: "",
     checking: false,
     running: undefined,
+    signIn: undefined,
     output: "",
     notice: undefined,
     protectedReady: undefined,
   };
   private readonly listeners = new Set<() => void>();
+  /** Told when a sign-in succeeds (`onCredentials`). */
+  private readonly renewals = new Set<() => void>();
   private health: AgentProviderSnapshot = { readiness: "checking" };
   private process: HostProcess | undefined;
   /** Gives up on the running host call, such as a download. */
@@ -286,6 +293,19 @@ export class ClaudeSetup {
 
   snapshot = () => this.state;
   providerSnapshot = () => this.health;
+  /** Told when Claude's credentials change, so running sessions start again
+   * with the new ones: when authentication says so, and when a sign-in
+   * succeeds. Authentication tells only a changed answer, and a Claude whose
+   * sign-in expired reads as signed in before the new sign-in and after. A
+   * check never tells on its own. */
+  onCredentials(listener: () => void) {
+    const off = this.auth.subscribe(listener);
+    this.renewals.add(listener);
+    return () => {
+      off();
+      this.renewals.delete(listener);
+    };
+  }
   subscribe = (listener: () => void) => {
     this.listeners.add(listener);
     return () => {
@@ -535,19 +555,33 @@ export class ClaudeSetup {
   ) {
     this.cancelled = false;
     if (asked) this.refused.clear();
-    this.set({ running: step, ...(asked ? { output: "" } : {}) });
+    const signingIn = step === "sign-in" && !!this.auth.signIn;
+    this.set({
+      running: step,
+      ...(signingIn ? { signIn: undefined } : {}),
+      ...(asked ? { output: "" } : {}),
+    });
+    let signedIn = false;
     try {
       if (step === "install") await this.install(spawn);
-      else
+      else if (signingIn) {
         await this.auth.signIn?.((id, args, label) =>
           this.step(spawn, id, args, label),
         );
+        signedIn = true;
+      }
     } catch (error) {
       this.log(`\n${message(error)}`);
     } finally {
       this.process = undefined;
-      this.set({ running: undefined });
+      this.set({
+        running: undefined,
+        ...(signingIn ? { signIn: signedIn ? "done" : "failed" } : {}),
+      });
     }
+    // Told here, not left to the check that follows: its answer may be the
+    // one it gave before the sign-in.
+    if (signedIn) for (const listener of this.renewals) listener();
     await this.check(asked);
   }
 

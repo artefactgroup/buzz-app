@@ -91,4 +91,19 @@ describe("previewCards", () => {
       { url: "https://c.example/", at: undefined },
     ]);
   });
+
+  it("skips same-community HTTPS /open/ Buzz links while keeping other origins and non-/open/ pages", () => {
+    const origin = "https://community.example";
+    const id = "a".repeat(64);
+    const content = [
+      `${origin}/open/message?channel=general&id=${id}`,
+      `${origin}/open/channel/general`,
+      `${origin}/repos/demo`,
+      `https://other.example/open/message?channel=general&id=${id}`,
+    ].join(" ");
+    expect(previewLinks(content, [], origin)).toEqual([
+      `${origin}/repos/demo`,
+      `https://other.example/open/message?channel=general&id=${id}`,
+    ]);
+  });
 });

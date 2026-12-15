@@ -523,6 +523,30 @@ test("rejects a full attachment draft before opening the microphone", async ({
   expect(uploaded.every((item) => !item.voice)).toBe(true);
 });
 
+test("a lone sent voice note keeps its waveform at a smaller interface size", async ({
+  page,
+}) => {
+  const card = page.locator("[data-sent] > [data-rail-slot]").filter({
+    has: page.getByRole("group", { name: "Voice note", exact: true }),
+  });
+  await expect(card).toHaveCount(1);
+  const bars = () =>
+    card.evaluate((slot) => slot.querySelectorAll("[class*=bar]").length);
+  const before = await bars();
+  // The player picks its bar count from its width; a slot sized to its bars
+  // would feed back and drop a bar per frame.
+  const zoomAndSettle = (zoom) =>
+    page.evaluate(async (value) => {
+      document.documentElement.style.zoom = value;
+      for (let frame = 0; frame < 10; frame++)
+        await new Promise(requestAnimationFrame);
+    }, zoom);
+  await zoomAndSettle("0.8");
+  expect(await bars()).toBe(before);
+  await zoomAndSettle("");
+  expect(await bars()).toBe(before);
+});
+
 test("a draft's link card leads its attachments, each in the small slot", async ({
   page,
 }) => {

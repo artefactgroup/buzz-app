@@ -1,6 +1,6 @@
 /* The shared card owns surface, edge, hover and focus; this lays out its
- * content: a 40px tile, then the title and caption lines, centred so a card
- * with only a title still sits balanced. Card padding and edge bring it to
+ * content: an optional 40px tile, then the title and caption lines, centred
+ * so a card with only a title still sits balanced. Card padding and edge bring it to
  * the rail's small slot, and its width is the slot's, so a card drawn
  * where no slot holds it keeps the same size. */
 .frame {

@@ -723,7 +723,9 @@ it("Copy alone neither saves selections nor grants access", async () => {
     .mockResolvedValue();
   await findDestination(user, dialog);
   await user.click(within(dialog).getByRole("button", { name: "Copy link" }));
-  expect(clipboard).toHaveBeenCalledWith(`buzz://channel/${source}`);
+  expect(clipboard).toHaveBeenCalledWith(
+    `https://community.test/open/channel/${source}`,
+  );
   const copied = within(dialog).getByRole("button", { name: "Link copied" });
   expect(copied).toHaveFocus();
   expect(within(dialog).getAllByText("Link copied")).toHaveLength(1);

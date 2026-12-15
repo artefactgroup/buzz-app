@@ -128,6 +128,20 @@ it.each(["call", "route"])(
   },
 );
 
+it("reads the agent's community's current verified-profile authority", () => {
+  let authority: { pubkey: string; multipleIssuers: boolean } | undefined;
+  const client = appClient(
+    {
+      pubkey: "agent",
+      verifiedProfileAuthority: () => authority,
+    } as AgentHandle,
+    { read: vi.fn(), memories: async () => ({ entries: [], partial: false }) },
+  );
+  expect(client.verifiedProfileAuthority?.()).toBeUndefined();
+  authority = { pubkey: "a".repeat(64), multipleIssuers: false };
+  expect(client.verifiedProfileAuthority?.()).toBe(authority);
+});
+
 it("binds shared-tool review to native conversation context and refuses missing context", async () => {
   const check = vi.fn<AgentProtection["check"]>().mockResolvedValue();
   const agent = {
@@ -578,6 +592,25 @@ it("offers the handle's settings, checking the turn before each call", () => {
   expect(settings.set).toHaveBeenCalledOnce();
   expect(settings.list).not.toHaveBeenCalled();
   expect(settings.get).not.toHaveBeenCalled();
+});
+
+it("answers routed-subthread checks under the current and deprecated names", () => {
+  const memories = async () => ({ entries: [], partial: false });
+  for (const agent of [
+    {
+      pubkey: "agent",
+      isRoutedSubthread: (_c: string, r: string) => r === "a",
+    },
+    { pubkey: "agent", isTaskThread: (_c: string, r: string) => r === "a" },
+  ]) {
+    const client = appClient(agent as unknown as AgentHandle, {
+      read: vi.fn(),
+      memories,
+    });
+    expect(client.isRoutedSubthread?.("c", "a")).toBe(true);
+    expect(client.isTaskThread?.("c", "a")).toBe(true);
+    expect(client.isRoutedSubthread?.("c", "b")).toBe(false);
+  }
 });
 
 it("forwards workspace discovery and one-use filing only while the app client is live", async () => {

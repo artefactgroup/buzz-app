@@ -30,7 +30,11 @@
 }
 
 @media (hover: hover) and (pointer: fine) {
-  .action:is(:hover, :focus-within) .label > span {
+  /* Split, not :is(): WebKit keys focus invalidation by the compound that
+     holds :focus-within, and a bare one restyles the whole subtree of every
+     ancestor on each focus change. */
+  .action:hover .label > span,
+  .action:focus-within .label > span {
     padding-inline-end: calc(var(--space-4) + var(--space-1));
   }
 }

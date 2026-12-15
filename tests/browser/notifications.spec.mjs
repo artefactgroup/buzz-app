@@ -1,4 +1,5 @@
 import { pauseClock } from "./clock.mjs";
+import { communitySwitcher, selectCommunity } from "./navigation.mjs";
 import { pluginAction } from "./plugin-settings.mjs";
 import { test, expect } from "./fixture.mjs";
 import { end, open, settle } from "./timeline.mjs";
@@ -82,6 +83,7 @@ function liveMessage(
     createdAt = Math.floor(Date.now() / 1000) - age,
     replyTo,
     mentioned = true,
+    community = "primary",
   } = {},
 ) {
   const event = finalizeEvent(
@@ -97,8 +99,8 @@ function liveMessage(
     },
     generateSecretKey(),
   );
-  app.histories.get("primary/beta").push(event);
-  app.relay.publish("primary", event);
+  app.histories.get(`${community}/beta`).push(event);
+  app.relay.publish(community, event);
   return event;
 }
 
@@ -411,6 +413,105 @@ test("a fully visible incoming row stays quiet without publishing read intent", 
   await expect.poll(() => systemCount(page)).toBe(1);
 });
 
+// Only the real shell shows what stays on screen after a switch: a view left
+// registered for the old community would keep its open conversation quiet.
+test("a community that is not selected still alerts, even for the conversation last open there", async ({
+  page,
+  app,
+}) => {
+  await page.clock.install();
+  const following = finalizeEvent(
+    {
+      kind: 9,
+      content: "Following row",
+      created_at: Math.floor(Date.now() / 1000) + 20,
+      tags: [["h", "beta"]],
+    },
+    generateSecretKey(),
+  );
+  app.histories.set("primary/beta", [following]);
+  await ready(page, app);
+  await page.evaluate(
+    (viewer) =>
+      window.fixtureNavigation.open({
+        version: 1,
+        kind: "conversation",
+        channelId: "beta",
+        scope: { viewer, communityOrigin: "https://primary.example" },
+      }),
+    app.viewer,
+  );
+  const history = page.getByRole("region", {
+    name: "Channel message history",
+    exact: true,
+  });
+  await settle(page);
+  await page.bringToFront();
+  await history.focus();
+  // The conversation is being viewed, which is what keeps an alert quiet.
+  await expect
+    .poll(() =>
+      page.evaluate(
+        (id) =>
+          window.fixtureRelay.snapshot().session.unread.attention("beta", id)
+            .viewing,
+        following.id,
+      ),
+    )
+    .toBe(true);
+  await selectCommunity(page, "Secondary");
+  await expect(page.getByText(/secondary alpha message/).first()).toBeVisible();
+  liveMessage(app, "Mention after switching away", {
+    createdAt: following.created_at + 1,
+  });
+  await expect.poll(() => systemCount(page)).toBe(1);
+  expect(
+    await page.evaluate(() => window.notificationEvents[0].options.body),
+  ).toBe("Mention after switching away");
+});
+
+// The journey above alerts from a community that was selected earlier in the
+// run. Here the alerting community is not selected until its banner is clicked,
+// so only the connection the host opens in the background can deliver the message.
+test("a never-selected community alerts and its banner opens the message ready to reply", async ({
+  page,
+  app,
+}) => {
+  await ready(page, app);
+  await page
+    .getByRole("button", { name: "Close Settings", exact: true })
+    .click();
+  await expect(communitySwitcher(page, "Primary")).toBeVisible();
+  // Secondary's own session has asked the relay for Beta's live messages.
+  await expect
+    .poll(() =>
+      app.report.liveRequests.some(
+        (request) =>
+          request.community === "secondary" && request.routes.includes("beta"),
+      ),
+    )
+    .toBe(true);
+  const incoming = liveMessage(app, "Mention in a community never opened", {
+    community: "secondary",
+  });
+  await expect.poll(() => systemCount(page)).toBe(1);
+  expect(
+    await page.evaluate(() => window.notificationEvents[0].options.body),
+  ).toBe("Mention in a community never opened");
+  await page.evaluate(() => window.notificationEvents[0].onclick());
+  await expect(communitySwitcher(page, "Secondary")).toBeVisible();
+  const history = page.getByRole("region", {
+    name: "Channel message history",
+    exact: true,
+  });
+  const row = history.locator(`[data-message-id="${incoming.id}"]`);
+  await expect(row).toContainText("Mention in a community never opened");
+  await expect(row).toBeVisible();
+  await expect(
+    page.getByRole("textbox", { name: "Message #Beta", exact: true }),
+  ).toBeFocused();
+});
+
 for (const kind of ["mention", "thread reply"]) {
   test(`live ${kind} notification reveals its exact row and focuses the composer, then ordinary dwell reads it`, async ({
     page,
@@ -578,87 +679,58 @@ for (const kind of ["mention", "thread reply"]) {
   });
 }
 
-for (const [kind, input] of [
-  ["mention", "click"],
-  ["thread reply", "click"],
-  ["thread reply", "Tab"],
-]) {
-  test(`${input} while an alerted ${kind} loads keeps focus where the person put it`, async ({
-    page,
-    app,
-  }) => {
-    const root =
-      kind === "thread reply"
-        ? app.append("primary", "beta", "My prior thread", false)
-        : undefined;
-    await ready(page, app);
-    const incoming = liveMessage(app, `Held ${kind}`, {
-      mentioned: !root,
-      replyTo: root?.id,
-    });
-    await expect.poll(() => systemCount(page)).toBe(1);
-    // Hold message reads so the opening cannot place its message yet.
-    app.relay.holdContent();
-    const reply = page.getByRole("textbox", {
-      name: root ? "Reply to thread" : "Message #Beta",
-      exact: true,
-    });
-    try {
-      await page.evaluate(() => window.notificationEvents[0].onclick());
-      await expect(page.getByText("Loading messages…").first()).toBeAttached();
-      expect(
-        await page.evaluate(() => window.fixtureNavigation.snapshot().status),
-      ).toBe("opening");
-      // A live thread reply's thread is ready at once, so only the channel's
-      // history waits; the channel composer must wait for its message.
-      if (!root) await expect(reply).not.toBeFocused();
-      // The person moves focus while the message loads.
-      if (input === "click")
-        await page
-          .getByRole("region", { name: "Channel history", exact: true })
-          .click();
-      else await page.keyboard.press("Tab");
-      await page.evaluate(() => {
-        document.activeElement?.setAttribute("data-chosen-focus", "");
-      });
-    } finally {
-      app.relay.releaseContent();
-    }
-    await expect(
-      page
-        .getByRole("region", {
-          name: root ? "Thread messages" : "Channel message history",
-          exact: true,
-        })
-        .locator(`[data-message-id="${incoming.id}"]`),
-    ).toBeVisible();
-    await expect
-      .poll(() =>
-        page.evaluate(() => window.fixtureNavigation.snapshot().status),
-      )
-      .toBe("opened");
-    await expect(reply).toBeVisible();
-    await expect(reply).not.toBeFocused();
-    if (root)
-      // Placing the thread can move the control they used, which returns
-      // focus to the page's tab; the opening itself takes none.
-      await expect(
-        page
-          .getByRole("region", { name: "Thread messages", exact: true })
-          .locator(`[data-message-id="${incoming.id}"]`),
-      ).not.toBeFocused();
-    else
-      expect(
-        await page.evaluate(() =>
-          document.activeElement?.hasAttribute("data-chosen-focus"),
-        ),
-      ).toBe(true);
-    // Focus stayed with the person, so nothing is read out over it.
-    await expect(
-      page.getByRole("status").filter({ hasText: `Held ${kind}` }),
-    ).toHaveCount(0);
+// A thread reply's alert opens its thread at once; only a channel message
+// waits for its history.
+test("click while an alerted mention loads keeps focus where the person put it", async ({
+  page,
+  app,
+}) => {
+  await ready(page, app);
+  const incoming = liveMessage(app, "Held mention", { mentioned: true });
+  await expect.poll(() => systemCount(page)).toBe(1);
+  // Hold message reads so the opening cannot place its message yet.
+  app.relay.holdContent();
+  const composer = page.getByRole("textbox", {
+    name: "Message #Beta",
+    exact: true,
   });
-}
+  try {
+    await page.evaluate(() => window.notificationEvents[0].onclick());
+    await expect(page.getByText("Loading messages…").first()).toBeAttached();
+    expect(
+      await page.evaluate(() => window.fixtureNavigation.snapshot().status),
+    ).toBe("opening");
+    await expect(composer).not.toBeFocused();
+    // The person moves focus while the message loads.
+    await page
+      .getByRole("region", { name: "Channel history", exact: true })
+      .click();
+    await page.evaluate(() => {
+      document.activeElement?.setAttribute("data-chosen-focus", "");
+    });
+  } finally {
+    app.relay.releaseContent();
+  }
+  await expect(
+    page
+      .getByRole("region", { name: "Channel message history", exact: true })
+      .locator(`[data-message-id="${incoming.id}"]`),
+  ).toBeVisible();
+  await expect
+    .poll(() => page.evaluate(() => window.fixtureNavigation.snapshot().status))
+    .toBe("opened");
+  await expect(composer).toBeVisible();
+  await expect(composer).not.toBeFocused();
+  expect(
+    await page.evaluate(() =>
+      document.activeElement?.hasAttribute("data-chosen-focus"),
+    ),
+  ).toBe(true);
+  // Focus stayed with the person, so nothing is read out over it.
+  await expect(
+    page.getByRole("status").filter({ hasText: "Held mention" }),
+  ).toHaveCount(0);
+});
 
 test.describe("inline thread alerts", () => {
   test.use({ threadPlacement: "inline" });

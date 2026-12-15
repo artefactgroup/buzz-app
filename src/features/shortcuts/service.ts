@@ -2,13 +2,14 @@
 import { TERMINAL_KEY_EVENT } from "./terminal-key-event";
 import { Service, type Context } from "@deepseek-ai/cordis";
 import {
-  activeModal,
-  behindActiveOverlay,
+  modalState,
+  type ModalState,
 } from "../../shared/design-system/overlayLayer";
 import {
   createContributions,
   type Contribution,
 } from "../../plugins/contributions";
+import { pluginCallerActive } from "../../plugins/status";
 import {
   inEditable,
   isBindingList,
@@ -22,14 +23,28 @@ export type { KeyBinding, NormalizedShortcut, Shortcut } from "./bindings";
 type HostShortcutDefinition = Shortcut & {
   /** Keyboard-only eligibility; programmatic host actions still use when(). */
   whenKeyboard?: ((event: KeyboardEvent) => boolean) | undefined;
+  /** A recovery chord, such as Settings or Reload, that plugin keymap scopes
+   * never see, so a broken plugin can't lock people out of it. */
+  protectFromScopes?: boolean | undefined;
 };
 export type RegisteredShortcut = Contribution<NormalizedShortcut>;
 /** Host-only: a field matches it itself, so it is listed in Settings but never reserved or run. */
 export type HostShortcut = NormalizedShortcut &
   Pick<HostShortcutDefinition, "whenKeyboard"> &
-  Readonly<{ local: boolean }>;
+  Readonly<{ local: boolean; protectFromScopes: boolean }>;
+/** Keymap scope handler pushed onto `ctx.shortcuts.pushScope`. Return `true`
+ * (or call `event.preventDefault()`) to consume the key before lower scopes,
+ * target handlers, and normal shortcut dispatch run. Scopes never see keys
+ * while a modal dialog is open, keys typed into a password field, or Buzz's
+ * recovery chords such as Settings and Reload. */
+// biome-ignore lint/suspicious/noConfusingVoidType: allows preventDefault-only handlers with void return type
+export type KeymapScopeHandler = (event: KeyboardEvent) => boolean | void;
 export type Shortcuts = {
   register(shortcut: Shortcut): void;
+  /** Push a keymap scope onto the priority stack (topmost runs first, in
+   * capture phase). Automatically removed when the returned disposer runs or
+   * the plugin stops. */
+  pushScope(handler: KeymapScopeHandler): () => void;
   snapshot(): readonly RegisteredShortcut[];
   subscribe(listener: () => void): () => void;
   /** Observes ordinary Reload Buzz without consuming it; absent on older hosts. */
@@ -46,13 +61,28 @@ declare module "@deepseek-ai/cordis" {
   }
 }
 
+/** Events dispatched programmatically by the host itself (such as
+ * `message.openActions`'s Shift+F10) bypass plugin keymap scopes so a scope
+ * cannot swallow or recurse on them. */
+const hostDispatchedEvents = new WeakSet<Event>();
+export function markHostKeyEvent(event: Event) {
+  hostDispatchedEvents.add(event);
+}
+
 const MODAL = 'dialog[open], [aria-modal="true"]';
-/** No modal, an addressable dialog that is its own navigation visit, or any other modal. */
-type Modal = false | "visit" | true;
+/** Secret fields keep their keys from plugin scopes even when revealed as
+ * plain text: mark them with `data-secret-input`. */
+const SECRET_INPUT = 'input[type="password"], [data-secret-input]';
+type Scope = {
+  handler: KeymapScopeHandler;
+  ctx: Context;
+  /** False once removed, so a dispatch already under way skips it. */
+  active: boolean;
+};
 function eligibleIn(
   shortcut: Shortcut,
   editable: boolean,
-  modal: Modal,
+  modal: ModalState,
   keyboardEligible?: () => boolean,
 ) {
   try {
@@ -84,7 +114,9 @@ export class ShortcutsService extends Service implements Shortcuts {
   private nextReloadObserver = 0;
   private readonly hostBindings = new Map<string, HostShortcut>();
   private readonly hostListeners = new Set<() => void>();
+  private readonly scopes: Scope[] = [];
   private hostReady: readonly HostShortcut[] = Object.freeze([]);
+  private readonly host: Window | undefined;
   constructor(
     ctx: Context,
     host: Window | undefined = typeof window === "undefined"
@@ -93,6 +125,7 @@ export class ShortcutsService extends Service implements Shortcuts {
     overrides?: BindingOverrides,
   ) {
     super(ctx, "shortcuts");
+    this.host = host;
     this.contributions = createContributions<NormalizedShortcut>(ctx);
     this.reloadObservers = createContributions<{
       id: string;
@@ -107,8 +140,54 @@ export class ShortcutsService extends Service implements Shortcuts {
       const override = overrides?.resolve(key);
       return isBindingList(override) ? override : shortcut.binding;
     };
+    // Scopes run in capture phase, before any dialog or field sees the key,
+    // so Buzz keeps modals, secret entry and its recovery chords to itself.
+    const scopesMayHandle = (event: KeyboardEvent) => {
+      const path = event.composedPath();
+      if (
+        modalState(host?.document) ||
+        path.some((target) => (target as Element).matches?.(MODAL)) ||
+        (path[0] as Element | undefined)?.matches?.(SECRET_INPUT)
+      )
+        return false;
+      for (const shortcut of this.hostBindings.values())
+        if (
+          shortcut.protectFromScopes &&
+          matches(bindingsFor(shortcut, shortcut.id), event, apple)
+        )
+          return false;
+      return true;
+    };
+    const dispatchScopes = (event: KeyboardEvent) => {
+      if (
+        this.scopes.length === 0 ||
+        hostDispatchedEvents.has(event) ||
+        event.defaultPrevented ||
+        event.isComposing ||
+        event.keyCode === 229 ||
+        event.getModifierState("AltGraph") ||
+        !scopesMayHandle(event)
+      )
+        return;
+      const consume = () => {
+        event.preventDefault();
+        event.stopPropagation();
+      };
+      for (const entry of [...this.scopes].reverse()) {
+        if (!entry.active || !pluginCallerActive(entry.ctx)) continue;
+        try {
+          if (entry.handler(event) === true || event.defaultPrevented)
+            return consume();
+        } catch (error) {
+          console.error("Keymap scope handler failed", error);
+          // It claimed the key before it threw: lower scopes don't get it.
+          if (event.defaultPrevented) return consume();
+        }
+      }
+    };
     const dispatch = (event: KeyboardEvent) => {
       if (
+        hostDispatchedEvents.has(event) ||
         event.defaultPrevented ||
         event.isComposing ||
         event.keyCode === 229 ||
@@ -145,7 +224,7 @@ export class ShortcutsService extends Service implements Shortcuts {
       }
       const editable = inEditable(event);
       const modal =
-        modalOpen() ||
+        modalState(host?.document) ||
         event
           .composedPath()
           .some((target) => (target as Element).matches?.(MODAL));
@@ -166,49 +245,59 @@ export class ShortcutsService extends Service implements Shortcuts {
       if (event.repeat && !shortcut.repeat) return;
       runShortcut(shortcut);
     };
-    const modalOpen = (): Modal => {
-      if (!host?.document.querySelector(MODAL)) return false;
-      // Only the topmost modal can be the current navigation visit, and
-      // not while a menu or popover over it holds the interaction.
-      const modal = activeModal(host.document);
-      return modal?.matches("[data-navigation-visit]") &&
-        !behindActiveOverlay(modal)
-        ? "visit"
-        : true;
-    };
-    // A non-keyboard request for a host shortcut, such as macOS mouse
-    // back/forward: the chord's own eligibility, outside any editable.
-    this.runHost = (id: string) => {
-      const shortcut = this.hostBindings.get(id);
-      if (
-        !shortcut ||
-        shortcut.local ||
-        !eligibleIn(shortcut, false, modalOpen())
-      )
-        return false;
-      runShortcut(shortcut);
-      return true;
-    };
     // Only xterm needs an early handoff: ordinary editors still handle keys first.
     const terminalKey = (event: Event) =>
       dispatch((event as CustomEvent<KeyboardEvent>).detail);
     ctx.effect(() => {
+      host?.addEventListener("keydown", dispatchScopes, true);
       host?.addEventListener(TERMINAL_KEY_EVENT, terminalKey);
       host?.addEventListener("keydown", dispatch);
       return () => {
+        host?.removeEventListener("keydown", dispatchScopes, true);
         host?.removeEventListener("keydown", dispatch);
         host?.removeEventListener(TERMINAL_KEY_EVENT, terminalKey);
+        for (const scope of this.scopes) scope.active = false;
+        this.scopes.length = 0;
         this.hostBindings.clear();
         this.publishHost();
       };
     });
   }
-  /** Host composition only: runs a host shortcut if it is eligible now. */
-  readonly runHost: (id: string) => boolean;
+  /** Host composition only: runs a host shortcut if it is eligible now, for
+   * a non-keyboard request such as macOS mouse back/forward: the chord's own
+   * eligibility, outside any editable. Plugins use `ctx.commands`. */
+  runHost(id: string): boolean {
+    if (this.ctx.pluginOwner)
+      throw new Error("Only Buzz can run host shortcuts");
+    const shortcut = this.hostBindings.get(id);
+    if (
+      !shortcut ||
+      shortcut.local ||
+      !eligibleIn(shortcut, false, modalState(this.host?.document))
+    )
+      return false;
+    runShortcut(shortcut);
+    return true;
+  }
   snapshot = () => this.contributions.snapshot();
   subscribe = (listener: () => void) => this.contributions.subscribe(listener);
   register(shortcut: Shortcut) {
     this.contributions.register(this.ctx, normalizeShortcut(shortcut));
+  }
+  pushScope(handler: KeymapScopeHandler): () => void {
+    const entry: Scope = { handler, ctx: this.ctx, active: false };
+    // Pushes inside the effect, so a stopped context throws before the stack
+    // changes, as contributions register.
+    const dispose = this.ctx.effect(() => {
+      entry.active = true;
+      this.scopes.push(entry);
+      return () => {
+        entry.active = false;
+        const index = this.scopes.indexOf(entry);
+        if (index !== -1) this.scopes.splice(index, 1);
+      };
+    });
+    return () => void dispose();
   }
   onReload(listener: () => void | Promise<void>): () => void {
     if (typeof listener !== "function")
@@ -220,6 +309,8 @@ export class ShortcutsService extends Service implements Shortcuts {
   }
   /** Host composition only: queue observers without delaying ordinary dispatch. */
   notifyReload() {
+    if (this.ctx.pluginOwner)
+      throw new Error("Only Buzz can notify reload observers");
     for (const entry of this.reloadObservers.snapshot()) {
       void Promise.resolve()
         .then(() => {
@@ -235,10 +326,13 @@ export class ShortcutsService extends Service implements Shortcuts {
   }
   /** Host composition only; not part of the injected plugin contract. */
   registerHost(shortcut: HostShortcutDefinition, { local = false } = {}) {
+    if (this.ctx.pluginOwner)
+      throw new Error("Only Buzz can register host shortcuts");
     const entry: HostShortcut = Object.freeze({
       ...normalizeShortcut(shortcut),
       local,
       whenKeyboard: shortcut.whenKeyboard,
+      protectFromScopes: shortcut.protectFromScopes === true,
     });
     if (this.hostBindings.has(entry.id))
       throw new Error(`Host shortcut already registered: ${entry.id}`);
@@ -251,13 +345,19 @@ export class ShortcutsService extends Service implements Shortcuts {
     };
   }
   /** Host-only read path for Settings; plugins keep seeing only contributions. */
-  hostSnapshot = () => this.hostReady;
-  hostSubscribe = (listener: () => void) => {
+  hostSnapshot() {
+    if (this.ctx.pluginOwner)
+      throw new Error("Only Buzz can read host shortcuts");
+    return this.hostReady;
+  }
+  hostSubscribe(listener: () => void) {
+    if (this.ctx.pluginOwner)
+      throw new Error("Only Buzz can subscribe to host shortcuts");
     this.hostListeners.add(listener);
     return () => {
       this.hostListeners.delete(listener);
     };
-  };
+  }
   private publishHost() {
     this.hostReady = Object.freeze([...this.hostBindings.values()]);
     for (const listener of this.hostListeners) listener();

@@ -78,10 +78,31 @@ it("uses attachment names in audio control labels", () => {
   ).toBeInTheDocument();
 });
 
+it("shows a draft's name, and its length until it plays", async () => {
+  render(
+    <AudioAttachment
+      attachment={{
+        url: "https://fixture.test/audio.mp3",
+        kind: "audio",
+        name: "Interview.wav",
+        duration: 83,
+      }}
+      source={source}
+      draft
+    />,
+  );
+  const group = screen.getByRole("group", { name: "Interview.wav" });
+  expect(group).toHaveTextContent(/^Interview\.wav1:23$/);
+  await userEvent.click(
+    screen.getByRole("button", { name: "Play Interview.wav" }),
+  );
+  expect(group).toHaveTextContent(/^Interview\.wav0:00$/);
+});
+
 it.each([
-  ["normal", 95, "01:35", "95"],
-  ["oversized", 1e15, "01:23", "83"],
-  ["non-finite", Number.POSITIVE_INFINITY, "01:23", "83"],
+  ["normal", 95, "1:35", "95"],
+  ["oversized", 1e15, "1:23", "83"],
+  ["non-finite", Number.POSITIVE_INFINITY, "1:23", "83"],
 ])("handles %s media durations from metadata", (_case, duration, text, max) => {
   const { container } = render(
     <AudioAttachment
@@ -97,7 +118,7 @@ it.each([
   if (!audio) throw new Error("Missing audio element");
   setDuration(audio, duration);
   fireEvent.durationChange(audio);
-  expect(screen.getByRole("group")).toHaveTextContent(`00:00 ${text}`);
+  expect(screen.getByRole("group")).toHaveTextContent(`0:00 / ${text}`);
   expect(screen.getByRole("slider", { name: "Seek audio" })).toHaveAttribute(
     "max",
     max,
@@ -114,7 +135,7 @@ it("keeps playback enabled while disabling seek until metadata supplies a durati
   const audio = container.querySelector("audio");
   if (!audio) throw new Error("Missing audio element");
 
-  expect(screen.getByRole("group")).toHaveTextContent("00:00 —:—");
+  expect(screen.getByRole("group")).toHaveTextContent("0:00 / —:—");
   expect(screen.getByRole("button", { name: "Play audio" })).toBeEnabled();
   expect(screen.getByRole("slider", { name: "Seek audio" })).toBeDisabled();
 
@@ -123,7 +144,7 @@ it("keeps playback enabled while disabling seek until metadata supplies a durati
 
   expect(screen.getByRole("button", { name: "Play audio" })).toBeEnabled();
   expect(screen.getByRole("slider", { name: "Seek audio" })).toBeEnabled();
-  expect(screen.getByRole("group")).toHaveTextContent("00:00 01:23");
+  expect(screen.getByRole("group")).toHaveTextContent("0:00 / 1:23");
 });
 
 it.each([
@@ -203,7 +224,7 @@ it("completes progress, resets the play label, and releases playback when audio 
   ended.currentTime = 5.4;
   fireEvent.ended(ended);
 
-  expect(screen.getAllByRole("group")[0]).toHaveTextContent("00:05 00:05");
+  expect(screen.getAllByRole("group")[0]).toHaveTextContent("0:05 / 0:05");
   expect(
     screen.getAllByRole("button", { name: "Play audio" })[0],
   ).toBeInTheDocument();
@@ -241,7 +262,7 @@ it("keeps ended cleanup idempotent when pause fires before ended", () => {
   expect(
     screen.getAllByRole("button", { name: "Play audio" })[0],
   ).toBeInTheDocument();
-  expect(screen.getAllByRole("group")[0]).toHaveTextContent("00:05 00:05");
+  expect(screen.getAllByRole("group")[0]).toHaveTextContent("0:05 / 0:05");
   expect(pause).not.toHaveBeenCalled();
 });
 
@@ -263,7 +284,7 @@ it("does not correct duration or suppress later duration sync when ended far bef
   audio.currentTime = 2;
   fireEvent.ended(audio);
 
-  expect(screen.getByRole("group")).toHaveTextContent("01:00 01:00");
+  expect(screen.getByRole("group")).toHaveTextContent("1:00 / 1:00");
   expect(screen.getByRole("slider", { name: "Seek audio" })).toHaveAttribute(
     "max",
     "60",
@@ -271,7 +292,7 @@ it("does not correct duration or suppress later duration sync when ended far bef
 
   setDuration(audio, 62);
   fireEvent.durationChange(audio);
-  expect(screen.getByRole("group")).toHaveTextContent("01:00 01:02");
+  expect(screen.getByRole("group")).toHaveTextContent("1:00 / 1:02");
   expect(screen.getByRole("slider", { name: "Seek audio" })).toHaveAttribute(
     "max",
     "62",
@@ -296,7 +317,7 @@ it("corrects duration to the observed end without resetting it on replay", () =>
   audio.currentTime = 4.6;
   fireEvent.ended(audio);
 
-  expect(screen.getByRole("group")).toHaveTextContent("00:04 00:04");
+  expect(screen.getByRole("group")).toHaveTextContent("0:04 / 0:04");
   expect(screen.getByRole("slider", { name: "Seek audio" })).toHaveAttribute(
     "max",
     "4.6",
@@ -314,7 +335,7 @@ it("corrects duration to the observed end without resetting it on replay", () =>
   expect(
     screen.getByRole("button", { name: "Pause audio" }),
   ).toBeInTheDocument();
-  expect(screen.getByRole("group")).toHaveTextContent("00:00 00:04");
+  expect(screen.getByRole("group")).toHaveTextContent("0:00 / 0:04");
 });
 
 it("does not correct duration on a normal mid-clip pause and seek", () => {
@@ -340,7 +361,7 @@ it("does not correct duration on a normal mid-clip pause and seek", () => {
     "max",
     "5.4",
   );
-  expect(screen.getByRole("group")).toHaveTextContent("00:02 00:05");
+  expect(screen.getByRole("group")).toHaveTextContent("0:02 / 0:05");
 });
 
 it("renders an unavailable card for native audio without the media listener", async () => {
@@ -370,7 +391,7 @@ it("resets load failure and playback display when the source changes", async () 
   if (!audio) throw new Error("Missing audio element");
   audio.currentTime = 42;
   fireEvent.timeUpdate(audio);
-  expect(screen.getByRole("group")).toHaveTextContent("00:42 01:23");
+  expect(screen.getByRole("group")).toHaveTextContent("0:42 / 1:23");
   fireEvent.error(audio);
   expect(screen.getByRole("status")).toHaveTextContent("Audio unavailable");
 
@@ -385,7 +406,7 @@ it("resets load failure and playback display when the source changes", async () 
     expect(screen.queryByRole("status")).not.toBeInTheDocument(),
   );
   expect(container.querySelector("audio")).toBeInTheDocument();
-  expect(screen.getByRole("group")).toHaveTextContent("00:00 —:—");
+  expect(screen.getByRole("group")).toHaveTextContent("0:00 / —:—");
   expect(screen.getByRole("button", { name: "Play audio" })).toBeEnabled();
 });
 
@@ -638,17 +659,20 @@ it("previews mouse hover time without seeking and clears on leave, touch, or sou
     fireEvent(timeline, event);
   };
   const preview = () => container.querySelector("[data-seek-preview]");
+  const time = () => container.querySelector("[data-hover-time]");
   move(151);
-  expect(preview()).toHaveTextContent("00:20");
+  expect(time()).toHaveTextContent("0:20 / 1:20");
+  expect(preview()).not.toBeNull();
   expect(audio.currentTime).toBe(0);
   move(251);
-  expect(preview()).toHaveTextContent("01:00");
+  expect(time()).toHaveTextContent("1:00 / 1:20");
   move(500);
-  expect(preview()).toHaveTextContent("01:20");
+  expect(time()).toHaveTextContent("1:20 / 1:20");
   move(0);
-  expect(preview()).toHaveTextContent("00:00");
+  expect(time()).toHaveTextContent("0:00 / 1:20");
   fireEvent.pointerLeave(timeline);
   expect(preview()).toBeNull();
+  expect(time()).toBeNull();
   move(151);
   move(151, "touch");
   expect(preview()).toBeNull();

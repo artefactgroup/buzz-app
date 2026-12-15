@@ -159,7 +159,12 @@ export type Conversation = {
    * composer's checks. Rejects when the session can't send it. */
   publish(session: RelaySession, message: OutgoingMessage): Promise<string>;
   ui: {
-    /** Decorative task badge; absent on hosts from before gutter contributions. */
+    /**
+     * @deprecated Pass your own artwork as a gutter mark's `badge` or a
+     * message action's `icon`. Kept so plugins built against it keep their
+     * badge; it was never a general icon set. Absent on hosts from before
+     * gutter contributions.
+     */
     readonly SubtaskIcon?: ForwardRefExoticComponent<IconProps> | undefined;
     /** Host member picker, with optional plugin-owned actions, settings and link. */
     MembersDialog: ComponentType<ChannelMembersDialogProps>;
@@ -176,12 +181,18 @@ export type Conversation = {
      * own `Message` rows and `Composer`, without visiting the channel. */
     Conversation: (props: EmbeddedConversationProps) => ReactNode;
     Composer: (props: Omit<MessageComposerProps, "extensions">) => ReactNode;
-    Message: (props: Omit<MessageRowProps, "extensions">) => ReactNode;
+    Message: ((props: Omit<MessageRowProps, "extensions">) => ReactNode) & {
+      /** `actionHeaderRef` keeps floating message actions below a caller-owned
+       * pinned heading in the same scroll container. Absent on older hosts,
+       * which ignore the prop and retain their existing placement. */
+      readonly supportsActionHeaderRef?: true;
+    };
     /** A message's body without its row: the plugin renderer that claims it,
      * or host Markdown with inline, link and code block renderers. */
     MessageBody: (props: MessageBodyProps) => ReactNode;
-    /** The host's card for a preview rail's small slot: a tile, a title, a
-     * caption, an optional status and one action. A link preview renderer
+    /** The host's card for a preview rail's small slot: an optional tile, a
+     * title, a caption, an optional status pill with `statusTone` and one
+     * action. A link preview renderer
      * that sets `rail` can draw it to look like the host's own cards.
      * Buzz 1.0.16 and later; set `minBuzzVersion` rather than checking. */
     SmallCard: (props: SmallCardProps) => ReactNode;
@@ -452,6 +463,12 @@ export class ConversationService extends Service implements Conversation {
       const Provided = workspaces.snapshot()[0]?.component;
       return Provided ? <Provided {...props} /> : null;
     };
+    const Message: Conversation["ui"]["Message"] = Object.assign(
+      (props: Omit<MessageRowProps, "extensions">) => (
+        <MessageRow {...props} extensions={this} />
+      ),
+      { supportsActionHeaderRef: true as const },
+    );
     this.ui = {
       SubtaskIcon,
       MembersDialog: ChannelMembersDialog,
@@ -475,9 +492,7 @@ export class ConversationService extends Service implements Conversation {
       Composer: (props: Omit<MessageComposerProps, "extensions">) => (
         <MessageComposer {...props} extensions={this} />
       ),
-      Message: (props: Omit<MessageRowProps, "extensions">) => (
-        <MessageRow {...props} extensions={this} />
-      ),
+      Message,
       MessageBody: (props: MessageBodyProps) => (
         <PluginMessageBody {...props} extensions={this} />
       ),
@@ -538,7 +553,8 @@ export class ConversationService extends Service implements Conversation {
       (value.subscribe !== undefined &&
         typeof value.subscribe !== "function") ||
       (value.icon !== undefined && typeof value.icon !== "function") ||
-      (value.marker !== undefined && typeof value.marker !== "function")
+      (value.marker !== undefined && typeof value.marker !== "function") ||
+      (value.pressed !== undefined && typeof value.pressed !== "function")
     )
       throw new Error("A message action needs a matcher");
     // An unknown group is not an error: an older host files it under `more`.

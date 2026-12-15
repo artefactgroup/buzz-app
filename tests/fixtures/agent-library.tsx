@@ -550,6 +550,7 @@ const agents = {
   addedTabs: () => [],
   registerTab: () => {},
   controlAttention: () => {},
+  memoryEditable: () => false,
   joinable: () => (teamImport ? joining : []),
   join: async (key: string) => {
     joined.push(key);

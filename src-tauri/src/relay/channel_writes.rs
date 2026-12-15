@@ -136,7 +136,11 @@ fn member_administration(event: &EventTemplate) -> bool {
     let target = tag(event, 1, "p").is_some_and(super::hex_key);
     let role = matches!(tag(event, 2, "role"), Some("admin" | "member" | "guest"));
     match (event.kind, event.tags.len()) {
-        (9000, 3) => ownership_transfer(event).is_some() || (target && role),
+        // Only an add or role change grants `writer`; the Solo role command has none.
+        (9000, 3) => {
+            ownership_transfer(event).is_some()
+                || (target && (role || tag(event, 2, "role") == Some("writer")))
+        }
         // Outbox admin additions carry a `client-id` (Solo owned-agent add, Doc admin share).
         (9000, 4) => {
             target

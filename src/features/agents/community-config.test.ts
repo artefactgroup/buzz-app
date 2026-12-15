@@ -9,7 +9,11 @@ import type {
 } from "../relay/artifact-sync";
 import { PublishRejected } from "../relay/outbox";
 import { keypair, signed } from "../relay/testing";
-import { AgentConfigStore, syncedSettings } from "./agent-config";
+import {
+  AgentConfigStore,
+  CONFIG_STORAGE_KEY,
+  syncedSettings,
+} from "./agent-config";
 import {
   artifactD,
   artifactTemplate,
@@ -92,6 +96,29 @@ async function mcpHead(
     signer,
   );
 }
+
+/** Discovery shows `f` selecting config channel `id` for the agent, as the
+ * sync's rediscovery does after a connection; resolves once that attach
+ * settles. */
+async function discover(f: ReturnType<typeof setup>, id: string) {
+  f.room.id = id;
+  f.configs.discovered(
+    signed(relayKey, {
+      kind: 39000,
+      content: "",
+      tags: [
+        ["d", id],
+        ["t", "agent-config"],
+        ["t", agent.pubkey],
+      ],
+    }),
+  );
+  await f.configs.exclusive(agent.pubkey, async () => {});
+}
+
+/** Lets exclusive() clear its slot, a tick after it resolves, and any
+ * attach begin. */
+const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
 
 /** One agent's config channel on a relay that keeps a head per `d` and
  * refuses a create or update over the wrong head. */
@@ -321,6 +348,74 @@ describe("migration races and restarts", () => {
     );
   });
 
+  it.each(["pi-first", "switched", "missing mapping"])(
+    "reopens local-only settings with the right writer (%s)",
+    async (history) => {
+      const local = { ...agent, type: "example/pi" };
+      const destination = {
+        ...agent,
+        type: "example/codex",
+        schema: { effort: ["low", "max"] },
+        config: { ...agent.config, effort: "low" },
+      };
+      const first = setup();
+      await first.configs.attach([
+        history === "pi-first" ? local : destination,
+      ]);
+      const d = await artifactD("buzz.agent.settings", channel);
+      if (history !== "pi-first") {
+        const previous = first.heads.get(d);
+        if (!previous) throw new Error("Missing initial settings head");
+        await first.configs.save(local, local.config, {
+          settings: previous.id,
+        });
+      }
+      const opened = first.heads.get(d);
+      first.configs.dispose();
+
+      if (history === "missing mapping") {
+        const stored = JSON.parse(
+          first.storage.get(CONFIG_STORAGE_KEY) ?? "{}",
+        );
+        stored.channels = Object.fromEntries(
+          Object.entries(stored.channels ?? {}).filter(
+            ([name]) => !name.endsWith(":buzz.agent.settings"),
+          ),
+        );
+        await first.storage.set(CONFIG_STORAGE_KEY, JSON.stringify(stored));
+      }
+      const again = setup({
+        heads: first.heads,
+        storage: first.storage,
+        realSync: true,
+      });
+      await again.configs.attach([local]);
+      expect(again.heads.get(d)?.id).toBe(opened?.id);
+      if (!opened) {
+        expect(again.configs.binding(agent.pubkey)?.settings).toBeUndefined();
+        await again.configs.attach([destination]);
+        expect(JSON.parse(again.heads.get(d)?.content ?? "{}")).toMatchObject({
+          agentType: destination.type,
+        });
+      } else {
+        const bound = again.configs.binding(agent.pubkey)?.settings?.subject;
+        expect(bound?.channel).toBe(channel);
+        const saved = await again.configs.save(
+          destination,
+          destination.config,
+          {
+            settings: opened.id,
+          },
+        );
+        expect(saved.settings?.status).toBe("saved");
+        expect(JSON.parse(again.heads.get(d)?.content ?? "{}")).toMatchObject({
+          agentType: destination.type,
+          settings: { effort: "low" },
+        });
+      }
+    },
+  );
+
   it("a restart before the create was confirmed migrates again from the local row", async () => {
     const first = setup({ refuse: "error: timed out" });
     await first.configs.attach([agent]);
@@ -346,7 +441,7 @@ describe("a newly selected channel", () => {
     // still holds the text synced before.
     f.room.id = other;
     await f.configs.attach([{ ...agent, config: { instructions: "stale" } }]);
-    await f.configs.reconnected();
+    await discover(f, other);
     const head = f.heads.get(await artifactD("buzz.agent.instructions", other));
     expect(JSON.parse(head?.content ?? "null")).toEqual({
       version: 1,
@@ -377,7 +472,7 @@ describe("a newly selected channel", () => {
       const other = "1f0d1c52-3b5e-4c38-9d0b-5c1f8f1f6a7e";
       f.room.id = other;
       await f.configs.attach([typed]);
-      await f.configs.reconnected();
+      await discover(f, other);
       const copy = f.heads.get(await artifactD("buzz.agent.settings", other));
       expect(JSON.parse(copy?.content ?? "{}").settings).toEqual({
         model: "a",
@@ -468,7 +563,7 @@ describe("a newly selected channel", () => {
       ),
     );
     f.room.id = other;
-    await f.configs.reconnected();
+    await discover(f, other);
     const head = f.heads.get(await artifactD("buzz.agent.instructions", other));
     expect(JSON.parse(head?.content ?? "null")).toEqual({
       version: 1,
@@ -494,6 +589,75 @@ describe("a newly selected channel", () => {
     const f = setup();
     await Promise.all([f.configs.attach([agent]), f.configs.reconnected()]);
     expect(f.ensure).toHaveBeenCalledOnce();
+  });
+
+  it("a connection selects nothing again for a synced agent", async () => {
+    const f = setup();
+    await f.configs.attach([agent]);
+    await f.configs.reconnected();
+    expect(f.ensure).toHaveBeenCalledOnce();
+  });
+
+  it("a connection attaches again an agent whose config stayed local", async () => {
+    const f = setup({ refuse: "error: timed out" });
+    await f.configs.attach([agent]);
+    await f.configs.reconnected();
+    expect(f.ensure).toHaveBeenCalledTimes(2);
+  });
+
+  it("a connection moves settings in when the attach for a late schema failed", async () => {
+    const f = setup();
+    await f.configs.attach([agent]);
+    f.ensure.mockRejectedValueOnce(new Error("offline"));
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    await f.configs.attach([
+      {
+        ...agent,
+        schema: { model: "string" },
+        config: { instructions: "local text", model: "m1" },
+      },
+    ]);
+    warn.mockRestore();
+    expect(f.configs.binding(agent.pubkey)?.settings).toBeUndefined();
+    await f.configs.reconnected();
+    expect(f.configs.binding(agent.pubkey)?.settings?.mode).toBe("synced");
+    const head = f.heads.get(await artifactD("buzz.agent.settings", channel));
+    expect(JSON.parse(head?.content ?? "null")).toMatchObject({
+      settings: { model: "m1" },
+    });
+  });
+
+  it("a connection selects again for a retired channel's agent", async () => {
+    const f = setup();
+    await f.configs.attach([agent]);
+    f.configs.retired(channel);
+    expect(f.configs.binding(agent.pubkey)).toBeUndefined();
+    await tick();
+    expect(f.ensure).toHaveBeenCalledOnce();
+    await f.configs.reconnected();
+    expect(f.ensure).toHaveBeenCalledTimes(2);
+    expect(f.configs.binding(agent.pubkey)?.instructions?.mode).toBe("synced");
+  });
+
+  it("a retirement while binding leaves the agent to retry", async () => {
+    const f = setup();
+    let release!: () => void;
+    f.bind.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          release = resolve;
+        }),
+    );
+    const attached = f.configs.attach([agent]);
+    await vi.waitFor(() => expect(f.bind).toHaveBeenCalledOnce());
+    f.configs.retired(channel);
+    release();
+    await attached;
+    expect(f.configs.binding(agent.pubkey)).toBeUndefined();
+    await tick();
+    await f.configs.reconnected();
+    expect(f.ensure).toHaveBeenCalledTimes(2);
+    expect(f.configs.binding(agent.pubkey)?.instructions?.mode).toBe("synced");
   });
 
   it("a connection attaches again once an attach that began before it fails", async () => {
@@ -554,7 +718,7 @@ describe("a newly selected channel", () => {
     const other = "1f0d1c52-3b5e-4c38-9d0b-5c1f8f1f6a7e";
     f.heads.clear();
     f.room.id = other;
-    await f.configs.reconnected();
+    await discover(f, other);
     expect(f.heads.size).toBe(0);
     const side = f.configs.binding(agent.pubkey)?.instructions;
     expect(side?.subject.channel).toBe(other);

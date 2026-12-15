@@ -87,6 +87,22 @@ it("shows a kept listing before the relay answers, then replaces it with streame
   view.dispose();
 });
 
+it("stays ready when a streamed page arrives after the read answered", async () => {
+  const { read, answer, pages } = pending();
+  const owner = createAgentMemories(read, viewer, () => true);
+  const view = owner.capability.open(agent);
+  const done = view.refresh();
+  answer(listing("final"));
+  await done;
+  expect(view.snapshot().status).toBe("ready");
+  // Tauri sends a large channel message in a second round trip, so a page
+  // can land after the command's own answer.
+  pages.at(-1)?.(listing("late"));
+  expect(view.snapshot().status).toBe("ready");
+  expect(slugs(view.snapshot())).toEqual(["final"]);
+  view.dispose();
+});
+
 it("releases a kept listing 30 seconds after its view closes", async () => {
   vi.useFakeTimers();
   const { read, answer } = pending();

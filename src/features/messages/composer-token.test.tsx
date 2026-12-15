@@ -59,9 +59,9 @@ it("copies a bounded, frozen token of a known kind and nothing else", () => {
     { ...folder, label: "x".repeat(257) },
     { ...folder, label: "@\u202enotes" },
     { ...folder, extra: "界".repeat(3000) },
-    { ...folder, kind: "nexus.unknown" },
+    { ...folder, kind: "example.unknown" },
     // Kinds name what a chip is, not the product that made it.
-    { ...folder, kind: "nexus.folder" },
+    { ...folder, kind: "example.folder" },
     { kind: "skill", id: "s", label: "/s", target: "bad" },
     [folder],
   ])
@@ -241,7 +241,7 @@ it("restores a chip only from chip data its snapshot keeps", () => {
   const valid = mentionDraft(token({ source: folder.id, semantic: folder }));
   expect(chips(valid).map((span) => span.token)).toEqual([folder]);
   for (const attrs of [
-    { source: folder.id, semantic: { ...folder, kind: "nexus.unknown" } },
+    { source: folder.id, semantic: { ...folder, kind: "example.unknown" } },
     { source: "@other", semantic: folder },
     // The label is what the chip shows, not the text it stands for.
     { source: folder.label, semantic: folder },

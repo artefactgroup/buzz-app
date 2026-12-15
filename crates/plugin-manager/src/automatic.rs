@@ -530,6 +530,47 @@ mod tests {
     }
 
     #[test]
+    fn reviewed_url_updates_respect_the_current_effective_automatic_pin() {
+        let fixture = Fixture::new();
+        let id = "example.one";
+        let old = fixture.artifact(id, "export const value = 1", "");
+        let target = fixture.artifact(id, "export const value = 2", "");
+        let prepare = |(url, sha): &(String, String)| {
+            imports::prepare_url(url, sha, fixture.artifacts.borrow()[url].clone()).unwrap()
+        };
+        let manager = fixture.manager();
+        let first = prepare(&old);
+        first.install(&manager, &first.preview.token, ".").unwrap();
+        fixture.policy(&[(id, &target, AUTO)]);
+        let reviewed = prepare(&target)
+            .review_url_update(
+                &manager,
+                imports::ReviewedUrlUpdate {
+                    id: id.into(),
+                    installed: crate::UrlSource {
+                        url: old.0.clone(),
+                        sha256: old.1.clone(),
+                    },
+                    sha256: target.1.clone(),
+                },
+            )
+            .unwrap();
+        fixture.policy(&[(id, &old, AUTO)]);
+        assert!(reviewed
+            .install(&manager, &reviewed.preview.token, ".")
+            .err()
+            .unwrap()
+            .contains("policy pins a different version"));
+        assert_eq!(info(&manager, id).unwrap().revision, old.1);
+        fixture.unsigned_policy(&[(id, &old, AUTO)]);
+        reviewed
+            .install(&manager, &reviewed.preview.token, ".")
+            .unwrap();
+        assert_eq!(info(&manager, id).unwrap().revision, target.1);
+        assert!(!info(&manager, id).unwrap().enabled);
+    }
+
+    #[test]
     fn a_plugin_the_person_changes_during_the_fetch_is_left_alone() {
         let fixture = Fixture::new();
         let v1 = fixture.artifact("example.one", "export function apply() {} // 1", "");

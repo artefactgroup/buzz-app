@@ -145,9 +145,10 @@ function localRelay(relayKey, viewer) {
         });
       }
       if (pathname.startsWith("/media/")) {
-        // Blossom serves a thumbnail beside each blob; model it with the original bytes.
+        // Like a relay without built variants: the bare hash and the JPEG
+        // thumbnail serve the upload's bytes, and other variants are missing.
         const bytes = blobs.get(
-          `${origin}${pathname.replace(/\.thumb\.jpg$/, ".png")}`,
+          `${origin}${pathname.replace(/^(\/media\/[0-9a-f]{64})(?:\.thumb\.jpg)?$/, "$1.png")}`,
         );
         return bytes
           ? new Response(bytes, { headers: { "Content-Type": "image/png" } })

@@ -11,11 +11,15 @@ import {
   type Reply,
 } from "../../bundled/builderlab/communities/api";
 import { enteredRelayOrigin, relayAddress } from "../communities/destination";
-import type { FederatedIdentity } from "../federated-identity/service";
+import type {
+  FederatedIdentity,
+  SessionSnapshot,
+} from "../federated-identity/service";
 import type { HostResponse } from "../host/service";
 import { BackupError, backUpWith } from "./backup";
 import type { BackupFailureKind } from "./backup-failure";
 import type { FirstRunAccountSeed } from "./first-run-seed";
+import { identityActions, type RepairEligibility } from "./identity-actions";
 import {
   type Identity,
   RECOVERY_UNAVAILABLE,
@@ -24,6 +28,11 @@ import {
 
 /** A community the signed-in account owns: its hostname and the canonical origin a join uses. */
 export type OwnedCommunity = Readonly<{ host: string; url: string }>;
+export type UnpairMode = "reversible" | "permanent" | "unavailable";
+export type RepairOptions = Readonly<{
+  signal?: AbortSignal;
+  adopted?: (session: SessionSnapshot) => void;
+}>;
 
 /**
  * The account's community list. `canCreate` is the Builderlab communities
@@ -92,6 +101,14 @@ export type FirstRunAccount = Readonly<{
    * verifies a signature by any other key.
    */
   bind(pubkey: string): Promise<void>;
+  /** Read-only capability and key eligibility check before offering first-run repair. */
+  repairEligibility?(pubkey: string): Promise<RepairEligibility>;
+  /** Explicit re-pair after an unpair, retaining the device key and adopting the fresh CLI session. */
+  repair?(
+    pubkey: string,
+    current?: () => boolean,
+    options?: RepairOptions,
+  ): Promise<void>;
   /**
    * Binds installed old Buzz's key, which native signs with straight from old
    * Buzz's storage and never saves, and resolves to it; then it may be saved
@@ -101,13 +118,21 @@ export type FirstRunAccount = Readonly<{
   bindLegacy(): Promise<string | null>;
   /**
    * Unbinds `old`, the key the account held before starting over, so
-   * `replacement`, the new key on this device, can be linked: kgoose's delete.
+   * `replacement`, the new key on this device, can be linked: expected-key unpair
+   * when offered, otherwise the legacy permanent unlink. A supplied confirmation
+   * mode must still match the server's capabilities before any mutation.
    * Sends nothing more once the account holds no key or `replacement` (after a
    * re-run), so running it again never removes that, and fails without a
-   * delete when it holds a third key. Resolves only once the account holds no
+   * unpair when it holds a third key. Resolves only once the account holds no
    * key or `replacement`.
    */
-  unbind(old: string, replacement: string): Promise<void>;
+  unbind(
+    old: string,
+    replacement: string,
+    confirmedMode?: UnpairMode,
+  ): Promise<void>;
+  /** The semantics to disclose before Start over: legacy servers permanently unlink. */
+  unpairing?(): Promise<UnpairMode>;
   /**
    * Backs `pubkey` up and waits for the native uploader's result; rejects with
    * a `BackupError` (`backUpWith`).
@@ -367,15 +392,17 @@ export async function backupOfferedFor(
  */
 export function federatedBuilderlabAccount(
   credential: Pick<Credential, "revision">,
-  federated: Pick<FederatedIdentity, "snapshot" | "request">,
+  federated: Pick<FederatedIdentity, "snapshot" | "request"> &
+    Partial<Pick<FederatedIdentity, "signIn" | "subscribe">>,
   identity: BackupIdentity,
 ): FirstRunAccount {
-  return kgooseAccount(
+  let revision = credential.revision;
+  const account = kgooseAccount(
     (path, headers, body) => {
       const session = federated.snapshot();
       if (
         session.status !== "signed-in" ||
-        session.revision !== credential.revision ||
+        session.revision !== revision ||
         !session.authority
       )
         return Promise.reject(new Error(SIGNED_OUT));
@@ -386,9 +413,66 @@ export function federatedBuilderlabAccount(
         body,
       });
     },
-    credential.revision,
+    () => revision,
     identity,
   );
+  const guarded: FirstRunAccount = {
+    ...account,
+    async repairEligibility(pubkey) {
+      if (federated.snapshot().deviceBound) return { state: "unavailable" };
+      if (federated.snapshot().revision !== revision)
+        throw new Error(SIGNED_OUT);
+      const actions = identityActions(federated, pubkey);
+      const state = await actions.state();
+      if (state.capabilities?.can_repair_identity !== true || state.identity)
+        return { state: "unavailable" };
+      return actions.repairEligibility();
+    },
+    async unpairing() {
+      const mode = (await account.unpairing?.()) ?? "permanent";
+      return mode === "reversible" && federated.snapshot().deviceBound
+        ? "unavailable"
+        : mode;
+    },
+    async unbind(old, replacement, confirmedMode) {
+      if (
+        confirmedMode === "unavailable" ||
+        (confirmedMode === "reversible" && federated.snapshot().deviceBound)
+      )
+        throw new Error(
+          "This sign-in does not support reversible unpairing yet.",
+        );
+      await account.unbind(old, replacement, confirmedMode);
+    },
+  };
+  if (!federated.signIn) return guarded;
+  return {
+    ...guarded,
+    async repair(pubkey, stillCurrent = () => true, options = {}) {
+      if (federated.snapshot().revision !== revision)
+        throw new Error(SIGNED_OUT);
+      const actions = identityActions(federated, pubkey, {
+        ...(options.signal ? { signal: options.signal } : {}),
+        current: () => {
+          const state = identity.snapshot();
+          return (
+            stillCurrent() &&
+            state.status === "ready" &&
+            state.viewer === pubkey
+          );
+        },
+        adopted: (session) => {
+          revision = session.revision;
+          options.adopted?.(session);
+        },
+      });
+      if (!(await actions.state()).capabilities?.can_repair_identity)
+        throw new Error(
+          "Identity re-pairing is not available for this sign-in.",
+        );
+      await actions.repair();
+    },
+  };
 }
 
 /**
@@ -472,7 +556,7 @@ type Post = (
 
 function kgooseAccount(
   send: Post,
-  revision: string,
+  revision: () => string,
   identity: BackupIdentity,
 ): FirstRunAccount {
   const portal = new URL(oauthTarget()).origin;
@@ -502,7 +586,12 @@ function kgooseAccount(
     {
       limit,
       quotaLimit,
-    }: { limit?: number; quotaLimit?: number | undefined } = {},
+      repairPubkey,
+    }: {
+      limit?: number;
+      quotaLimit?: number | undefined;
+      repairPubkey?: string;
+    } = {},
   ) => {
     const response = await post(path, body).catch((error: unknown) => {
       throw transient(asError(error));
@@ -516,6 +605,13 @@ function kgooseAccount(
         response,
       );
     } catch (error) {
+      if (
+        repairPubkey &&
+        error instanceof ApiFailure &&
+        ((response.status === 403 && error.code === "unauthorized") ||
+          (response.status === 409 && error.code === "pubkey_already_bound"))
+      )
+        Object.assign(error, { repairPubkey });
       const id = reply?.correlation_id;
       if (id && error instanceof Error)
         Object.assign(error, { correlationId: id });
@@ -527,7 +623,7 @@ function kgooseAccount(
       throw transient(error, response.status);
     }
   };
-  const linkedKey = () =>
+  const binding = () =>
     call(
       "account check",
       "/v1/buzz/nostr-identities/current",
@@ -537,13 +633,18 @@ function kgooseAccount(
         // bound; it never sends MISSING_MAPPING here. A linked account must
         // never be given a second key, so a bound identity without a usable
         // key is a failure, not "not linked".
-        if (!reply || reply.identity == null) return null;
+        const mode: UnpairMode =
+          reply?.capabilities?.can_repair_identity === true
+            ? "reversible"
+            : "permanent";
+        if (!reply || reply.identity == null) return { key: null, mode };
         const key = boundKey(reply.identity);
         if (!key)
           throw failure("account check", response, "unusable linked key");
-        return key;
+        return { key, mode };
       },
     );
+  const linkedKey = async () => (await binding()).key;
   /**
    * kgoose's challenge, the native kind-24243 signer, then verify: binds
    * `pubkey`, the key on this device, or without it old Buzz's key, and
@@ -606,6 +707,7 @@ function kgooseAccount(
         nonce: challenge.nonce,
         signed_payload: JSON.stringify(event),
       },
+      { repairPubkey: signer },
     );
     return signer;
   }
@@ -626,23 +728,27 @@ function kgooseAccount(
         throw error;
       }
     },
-    async unbind(old, replacement) {
-      // kgoose deletes whatever is bound, so check it is still the old key.
-      // A key bound between this read and the delete is still removed: the
-      // real fix is an `expected_pubkey_hex` on the delete request, checked
-      // under kgoose's user-row lock.
-      const before = await linkedKey();
-      if (before === null || before === replacement) return;
-      if (before !== old) throw new Error(OTHER_KEY);
-      const removed = await call(
+    unpairing: async () => (await binding()).mode,
+    async unbind(old, replacement, confirmedMode) {
+      // The confirmation's semantics must match this fresh read: never silently
+      // downgrade reversible approval to the legacy permanent operation.
+      const before = await binding();
+      if (before.key === null || before.key === replacement) return;
+      if (before.key !== old) throw new Error(OTHER_KEY);
+      if (confirmedMode && before.mode !== confirmedMode)
+        throw new Error(
+          "The account’s identity actions changed. Review the consequences again before starting over.",
+        );
+      await call(
         "account unlink",
-        "/v1/buzz/nostr-identities/delete",
-        "Could not unlink your old key from this Builderlab account.",
-        (reply) => boundKey(reply?.identity),
+        before.mode === "reversible"
+          ? "/v1/buzz/nostr-identities/unpair"
+          : "/v1/buzz/nostr-identities/delete",
+        "Could not unpair your old key from this Builderlab account. Sign in again and retry.",
+        () => undefined,
+        before.mode === "reversible" ? { expected_pubkey_hex: old } : {},
       );
-      if (removed === old) return;
-      // kgoose also answers 200 with no `identity`, removing nothing, when
-      // the session or its authorization has lapsed, so read what is bound.
+      // Read back rather than treating an indeterminate response as success.
       const now = await linkedKey();
       if (now === null || now === replacement) return;
       throw new Error(
@@ -724,7 +830,7 @@ function kgooseAccount(
         { community_url: relayAddress(url) },
       );
     },
-    backUp: (pubkey) => backUpWith(identity, pubkey, revision),
+    backUp: (pubkey) => backUpWith(identity, pubkey, revision()),
     // Backup routes answer plain text, not the card's reply shape, so only
     // the status and a 2xx body are read.
     async backupStatus() {

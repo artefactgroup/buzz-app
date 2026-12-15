@@ -1065,7 +1065,8 @@
     overflow: hidden;
     border-radius: var(--radius-pill);
     background: var(--affordance-subtle);
-    color: var(--text-subtle);
+    color: var(--avatar-fallback-color, var(--text-subtle));
+    transition: color var(--avatar-transition-duration, 0ms) var(--easing-state);
   }
 
   /* A fallback initial (marked data-avatar-fallback by Avatar.tsx) keeps the
@@ -1161,7 +1162,9 @@
   }
 
   .buzz-avatar img[data-loaded="true"] {
-    opacity: 1;
+    opacity: var(--avatar-artwork-opacity, 1);
+    transition: opacity var(--avatar-transition-duration, 0ms)
+      var(--easing-state);
   }
 
   .buzz-avatar-status {
@@ -2181,9 +2184,12 @@
       opacity: 0;
     }
 
+    /* :focus-within shares its compound with the heading class: WebKit keys
+       focus invalidation by that compound, and a bare one restyles the whole
+       subtree of every ancestor on each focus change. */
     .navigation-section-heading:where(
         :not(
-          :focus-within,
+          .navigation-section-heading:focus-within,
           :has([aria-expanded="true"][aria-haspopup]),
           [data-context-menu-present] > *
         )

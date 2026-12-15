@@ -28,6 +28,20 @@ export function canRetryPlugin(
   );
 }
 
+/** Whether plugin `id` is installed and turned on. Unknown while the
+ * configuration loads or needs recovery. */
+export function pluginEnabled(configuration: ConfigurationState, id: string) {
+  return (
+    configuration.status === "ready" &&
+    configuration.catalog.plugins.some(
+      (plugin) =>
+        plugin.manifest.id === id &&
+        plugin.enabled &&
+        !(configuration.externalPluginsPaused && plugin.source === "external"),
+    )
+  );
+}
+
 export type BundledPlugin = {
   manifest: PluginManifest;
   module?: PluginModule;
@@ -330,6 +344,16 @@ export function createPluginManager(
   void refresh();
   const manager = {
     snapshot: () => snapshot,
+    /** Read storage afresh without using or replacing the UI's last usable catalog. */
+    async readCurrentConfiguration(): Promise<StorageResult | undefined> {
+      if (busy || closed || catalogPending) return;
+      const before = changes;
+      const next = await withTimeout(
+        getCatalog(),
+        "Plugin storage did not respond within 10 seconds",
+      ).catch(() => undefined);
+      if (!closed && before === changes) return next;
+    },
     startup: () => configuration.status,
     subscribe(listener: () => void) {
       listeners.add(listener);

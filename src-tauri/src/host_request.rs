@@ -967,11 +967,12 @@ pub(crate) fn client(protected: bool) -> Result<&'static reqwest::Client, String
             .user_agent(crate::relay::user_agent())
             .redirect(reqwest::redirect::Policy::none());
         if protected {
-            // No idle connections, so each one-time request opens its own
-            // (reqwest is built without HTTP/2, so none are shared either).
+            // No idle connections and no HTTP/2 multiplexing, so each
+            // one-time request opens its own connection.
             builder
                 .retry(reqwest::retry::never())
                 .pool_max_idle_per_host(0)
+                .http1_only()
         } else {
             // A connection idle across sleep may be dead; open a new one.
             builder.pool_idle_timeout(Duration::from_secs(30))

@@ -1028,8 +1028,8 @@ it("holds a chosen plugin group by its title while its source answers again", ()
         ...(rows
           ? [
               {
-                label: "example.tasks/search",
-                title: "Tasks",
+                label: "example.docs/search",
+                title: "Docs",
                 destinations: destinations.slice(2, 2 + rows),
               },
             ]
@@ -1041,15 +1041,13 @@ it("holds a chosen plugin group by its title while its source answers again", ()
   const { rerender } = render(peekOf("design", 3));
   const shown = () =>
     screen.getByRole("button", { pressed: true }).textContent ?? "";
-  fireEvent.click(screen.getByRole("button", { name: /^Tasks/ }));
+  fireEvent.click(screen.getByRole("button", { name: /^Docs/ }));
   // Edited: the host's groups settled, the plugin hasn't answered yet.
-  rerender(
-    peekOf("design c", 0, { "example.tasks/search": "Searching Tasks…" }),
-  );
-  expect(shown()).toMatch(/^Tasks/);
-  expect(screen.getByText("Searching Tasks…")).toBeVisible();
+  rerender(peekOf("design c", 0, { "example.docs/search": "Searching Docs…" }));
+  expect(shown()).toMatch(/^Docs/);
+  expect(screen.getByText("Searching Docs…")).toBeVisible();
   expect(screen.queryByRole("option", { name: "channel-0" })).toBeNull();
   rerender(peekOf("design c", 2));
-  expect(shown()).toMatch(/^Tasks/);
+  expect(shown()).toMatch(/^Docs/);
   expect(screen.getAllByRole("option")).toHaveLength(2);
 });

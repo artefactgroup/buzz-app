@@ -61,6 +61,12 @@ const MAX_WRITE_BYTES: usize = 1024 * 1024;
 const READ_BYTES: usize = 64 * 1024;
 /// How long a process asked to stop has before it is killed outright.
 const STOP_GRACE: Duration = Duration::from_secs(3);
+/// How long Quit lets processes end on SIGTERM before it kills them. Claude
+/// Code runs each tool command in a process group of its own and stops those
+/// commands when asked to end, in well under a second; killed at once, it
+/// leaves them running after Buzz is gone.
+#[cfg(unix)]
+const SHUTDOWN_GRACE: Duration = Duration::from_secs(2);
 
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]
 #[serde(tag = "type", rename_all = "camelCase")]
@@ -376,19 +382,41 @@ impl HostProcesses {
             }
         }
     }
-    /// Kills every process group at once: the app is exiting, and its async
-    /// tasks will not run again to stop them. On Windows each process's job
-    /// kills it when the app's handle to the job closes.
+    /// Asks every process group to end, waits briefly for them, and kills
+    /// what is left: the app is exiting, and its async tasks may not run again
+    /// to stop them. On Windows each process's job kills it when the app's
+    /// handle to the job closes.
     pub(crate) fn shutdown(&self) {
-        self.stop_all();
         #[cfg(unix)]
-        for group in self
+        self.shutdown_within(SHUTDOWN_GRACE);
+        #[cfg(not(unix))]
+        self.stop_all();
+    }
+    #[cfg(unix)]
+    fn shutdown_within(&self, grace: Duration) {
+        self.stop_all();
+        let groups: Vec<i32> = self
             .registry()
             .entries
             .values()
             .filter_map(|entry| entry.group)
+            .map(|group| group as i32)
+            .collect();
+        for &group in &groups {
+            unsafe { libc::kill(-group, libc::SIGTERM) };
+        }
+        // A group is gone once kill finds nobody in it. Each leader's task
+        // reaps it meanwhile; macOS already refuses a group of zombies.
+        let until = std::time::Instant::now() + grace;
+        while std::time::Instant::now() < until
+            && groups
+                .iter()
+                .any(|&group| unsafe { libc::kill(-group, 0) } == 0)
         {
-            unsafe { libc::kill(-(group as i32), libc::SIGKILL) };
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        for &group in &groups {
+            unsafe { libc::kill(-group, libc::SIGKILL) };
         }
     }
 }

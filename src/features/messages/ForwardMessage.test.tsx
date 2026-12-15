@@ -1299,7 +1299,7 @@ it("shows a forwarding problem before submission and offers a working Copy link"
   // Reading the clipboard back takes the real clock.
   vi.useRealTimers();
   expect(await navigator.clipboard.readText()).toBe(
-    `buzz://message?channel=alpha&id=${messageId}`,
+    `https://relay.example/open/message?channel=alpha&id=${messageId}`,
   );
 });
 

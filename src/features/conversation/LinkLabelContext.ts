@@ -22,6 +22,13 @@ export const LinkSessionContext = createContext<RelaySession | undefined>(
   undefined,
 );
 
+/** The receiving community's normalized origin, available in both live messages
+ * and non-interactive previews so same-origin HTTPS `/open/` links render as
+ * Buzz links without triggering network reads in drafts. */
+export const LinkCommunityOriginContext = createContext<string | undefined>(
+  undefined,
+);
+
 /** The message that holds the link; absent outside a message, such as a draft. */
 export const LinkMessageIdContext = createContext<string | undefined>(
   undefined,

@@ -1,5 +1,5 @@
 import { test, expect } from "./fixture.mjs";
-import { activate, clickRow, open } from "./timeline.mjs";
+import { activate, clickRow, open, settle, wheel } from "./timeline.mjs";
 
 // Browser-only, as inline-openings.spec: real history events and sheet
 // layout. The fixture plugins add a third-party link panel that matches
@@ -232,5 +232,132 @@ test.describe("A thread a page opens", () => {
     await page.goForward();
     await expect(fixturePage).toBeVisible();
     await expect(sheets(page)).toHaveCount(0);
+  });
+});
+
+test.describe("A message a page's workspace opens", () => {
+  test.use({
+    threadUnread: true,
+    soloChannels: [],
+    historyCounts: { alpha: 40, beta: 2 },
+  });
+  const history = (page) =>
+    page.getByRole("region", { name: "Channel message history" });
+  const visit = (page) =>
+    page.evaluate(() => window.fixtureNavigation.snapshot().entry.id);
+  const card = (page) => page.getByRole("article", { name: "Fixture card" });
+  // A card on a workspace page names a reply in another channel's thread.
+  async function openReader(page, app) {
+    const root = app.append("primary", "beta", "Source root");
+    const reply = app.append(
+      "primary",
+      "beta",
+      "Source reply",
+      true,
+      true,
+      root.id,
+    );
+    expect(
+      await page.evaluate(
+        (params) =>
+          window.fixtureNavigation.open({
+            version: 1,
+            kind: "page",
+            pluginId: "fixture.session",
+            pageId: "reader",
+            route: { version: 1, params },
+          }),
+        {
+          channelId: "alpha",
+          trailing: "short",
+          source: {
+            channelId: "beta",
+            messageId: reply.id,
+            threadRootId: root.id,
+          },
+        },
+      ),
+    ).toEqual({ status: "opened" });
+    await expect(card(page)).toBeVisible();
+  }
+
+  test("reads inline over the page, and closing it leaves the page as it was", async ({
+    page,
+    app,
+  }) => {
+    await page.setViewportSize({ width: 1200, height: 747 });
+    await open(page, app);
+    await openReader(page, app);
+    const region = history(page);
+    const entry = await visit(page);
+    const thread = titled(page, "Thread");
+    // A thread opened from the page's own rows reads inline, as in Channels.
+    const root = app.histories
+      .get("primary/alpha")
+      .find((row) => row.content === "Thread root 0");
+    await clickRow(
+      page,
+      region
+        .locator(`[data-message-id="${root.id}"]`)
+        .getByRole("button", { name: /^View thread:/ }),
+    );
+    await expect(
+      thread.getByRole("textbox", { name: "Reply to thread" }),
+    ).toBeFocused();
+    await expect(page.getByRole("tab", { name: /Thread root/ })).toHaveCount(0);
+    expect(await visit(page)).toBe(entry);
+    await page.keyboard.press("Escape");
+    await expect(sheets(page)).toHaveCount(0);
+    // The viewer reads earlier messages, then opens the card's source.
+    const gap = () =>
+      region.evaluate(
+        (element) =>
+          element.scrollHeight - element.clientHeight - element.scrollTop,
+      );
+    await region.hover();
+    await wheel(page, -450, region);
+    await expect.poll(gap).toBeGreaterThan(200);
+    await settle(page, region);
+    const reading = await region.evaluate((element) => element.scrollTop);
+    const openSource = card(page).getByRole("button", {
+      name: "Open source message",
+      exact: true,
+    });
+    await openSource.click();
+    await expect(thread.getByText("Source reply")).toBeVisible();
+    // The whole sheet shows below the page's tab bar, naming the conversation
+    // the thread lives in.
+    await expect(thread.getByRole("button", { name: "#Beta" })).toBeVisible();
+    const tabBar = await page
+      .getByRole("tab", { name: "Transcript fixture" })
+      .boundingBox();
+    expect((await thread.boundingBox()).y).toBeGreaterThanOrEqual(
+      tabBar.y + tabBar.height,
+    );
+    await expect(page.getByRole("tab", { name: /Source/ })).toHaveCount(0);
+    expect(await visit(page)).toBe(entry);
+    await thread.getByRole("button", { name: "Close", exact: true }).click();
+    await expect(sheets(page)).toHaveCount(0);
+    await expect(openSource).toBeFocused();
+    expect(await visit(page)).toBe(entry);
+    expect(await region.evaluate((element) => element.scrollTop)).toBe(reading);
+  });
+
+  test.describe("with threads in tabs", () => {
+    test.use({ threadPlacement: "side" });
+    test("opens beside the page", async ({ page, app }) => {
+      await open(page, app);
+      await openReader(page, app);
+      const entry = await visit(page);
+      await card(page)
+        .getByRole("button", { name: "Open source message", exact: true })
+        .click();
+      await expect(
+        page.getByRole("tabpanel").getByText("Source reply"),
+      ).toBeVisible();
+      await expect(sheets(page)).toHaveCount(0);
+      await expect(card(page)).toBeVisible();
+      expect(await visit(page)).toBe(entry);
+    });
   });
 });

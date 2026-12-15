@@ -66,15 +66,15 @@ for (const variant of [
     await expect(title).toBeVisible();
     const header = title.locator("xpath=ancestor::*[@data-solo-menu-id][1]");
     await header
-      .getByRole("button", { name: "Hide tasks and chats in Work" })
+      .getByRole("button", { name: "Hide docs and chats in Work" })
       .click();
     await expect(title).not.toHaveAttribute("aria-current", "page");
     await expect(
-      sidebar(page).getByRole("button", { name: "Workspace task" }),
+      sidebar(page).getByRole("button", { name: "Workspace item" }),
     ).toBeHidden();
     await header.scrollIntoViewIfNeeded();
     const toggle = header.getByRole("button", {
-      name: "Show tasks and chats in Work",
+      name: "Show docs and chats in Work",
     });
     const point = await header.evaluate((row) => {
       const bounds = row.getBoundingClientRect();
@@ -125,23 +125,23 @@ for (const variant of [
     await expect(title).toHaveAttribute("aria-current", "page");
     await expect(toggle).toHaveAttribute("aria-expanded", "false");
     const actions = header.getByRole("button", { name: "Actions for Work" });
-    const newTaskItem = page.getByRole("menuitem", { name: "New task" });
+    const createItem = page.getByRole("menuitem", { name: "New doc" });
     await actions.focus();
     await page.keyboard.press("Enter");
-    await expect(newTaskItem).toBeFocused();
+    await expect(createItem).toBeFocused();
     await page.keyboard.press("Enter");
     await expect(title).not.toHaveAttribute("aria-current", "page");
     await toggle.click();
     await expect(
-      sidebar(page).getByRole("button", { name: "Workspace task" }),
+      sidebar(page).getByRole("button", { name: "Workspace item" }),
     ).toBeVisible();
     await expect(title).not.toHaveAttribute("aria-current", "page");
     await actions.click();
     await expect(
       page.getByRole("menuitem", { name: "Workspace settings" }),
     ).toBeVisible();
-    // The menu offers New task at each width.
-    await expect(newTaskItem).toBeVisible();
+    // The menu offers the create action at each width.
+    await expect(createItem).toBeVisible();
     await page.keyboard.press("Escape");
     await expect(title).not.toHaveAttribute("aria-current", "page");
     await title.focus();

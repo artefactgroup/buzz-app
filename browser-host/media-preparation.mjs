@@ -11,7 +11,7 @@ import {
   videoDemuxer,
   isHeic,
   isVoiceNote,
-  audioDemuxer,
+  audioUploadDemuxer,
   VIDEO_PREPARATION_MS,
 } from "../src/features/relay/video-preparation.ts";
 import { UploadError, UPLOAD_MAX_BYTES } from "./attachment-upload.mjs";
@@ -100,15 +100,10 @@ export async function prepareMedia(req, callerSignal, deliver) {
     const name = req.headers["x-attachment-name"]
       ? decodeURIComponent(req.headers["x-attachment-name"])
       : "";
-    const voice = isVoiceNote(name);
+    const audio = audioUploadDemuxer(name, spool.header);
+    const voice = isVoiceNote(name) || !!audio;
     const heic = !voice && isHeic(spool.header, name);
-    if (voice && spool.size > 128 * 1024 * 1024)
-      throw new UploadError("size", 413);
-    const demuxer = voice
-      ? audioDemuxer(spool.header)
-      : heic
-        ? "mov"
-        : videoDemuxer(spool.header);
+    const demuxer = voice ? audio : heic ? "mov" : videoDemuxer(spool.header);
     if (!demuxer) throw new UploadError("video");
     const type = heic ? "image/jpeg" : "video/mp4";
     const limit = mediaByteLimit(type);
@@ -145,7 +140,6 @@ export async function prepareMedia(req, callerSignal, deliver) {
           "-nostdin",
           "-loglevel",
           "error",
-          ...(voice ? ["-f", "lavfi", "-i", "color=c=black:s=16x16:r=1"] : []),
           "-protocol_whitelist",
           "file,pipe",
           "-f",
@@ -168,11 +162,18 @@ export async function prepareMedia(req, callerSignal, deliver) {
                 "2",
               ]
             : [
-                "-map",
-                "0:v:0",
-                "-map",
-                voice ? "1:a:0" : "0:a:0?",
-                ...(voice ? ["-shortest"] : []),
+                // Audio gets a blank 16x16 1 fps track drawn from the audio
+                // itself, so it ends with the audio (see media_preparation.rs).
+                ...(voice
+                  ? [
+                      "-filter_complex",
+                      "[0:a:0]asplit=2[a][w];[w]showwaves=s=16x16:r=1:colors=black,format=yuv420p,setpts=PTS-STARTPTS[v]",
+                      "-map",
+                      "[v]",
+                      "-map",
+                      "[a]",
+                    ]
+                  : ["-map", "0:v:0", "-map", "0:a:0?", "-vf", VIDEO_FILTER]),
                 "-map_metadata",
                 "-1",
                 "-map_chapters",
@@ -193,8 +194,6 @@ export async function prepareMedia(req, callerSignal, deliver) {
                 "23",
                 "-pix_fmt",
                 "yuv420p",
-                "-vf",
-                VIDEO_FILTER,
                 "-c:a",
                 "aac",
                 "-b:a",

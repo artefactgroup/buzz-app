@@ -742,14 +742,14 @@ export const ROLE_GROUPS: RoleGroup[] = [
         token: "icon-status-progress",
         variable: "--icon-status-progress",
         pointsAt: "amber-10 light / amber-10 dark",
-        use: "In-progress task icons, paired with a distinct shape and accessible status label. Not text.",
+        use: "In-progress status icons, paired with a distinct shape and accessible status label. Not text.",
         status: "core",
       },
       {
         token: "icon-status-complete",
         variable: "--icon-status-complete",
         pointsAt: "green-10 light / green-10 dark",
-        use: "Completed task icons, paired with a checkmark and accessible status label. Not text.",
+        use: "Completed status icons, paired with a checkmark and accessible status label. Not text.",
         status: "core",
       },
       {
@@ -916,6 +916,14 @@ export const ROLE_GROUPS: RoleGroup[] = [
         status: "core",
       },
       {
+        token: "text-unread-divider",
+        variable: "--text-unread-divider",
+        pointsAt: "accent link",
+        use: "New messages divider label in conversations and threads.",
+        status: "core",
+      },
+
+      {
         token: "text-accent",
         variable: "--text-accent",
         pointsAt: "text-standard (neutral compatibility role)",
@@ -1049,6 +1057,13 @@ export const ROLE_GROUPS: RoleGroup[] = [
         variable: "--border-standard",
         pointsAt: "neutral-3 light / neutral-5 dark",
         use: "A quiet separator or panel edge.",
+        status: "core",
+      },
+      {
+        token: "border-unread-divider",
+        variable: "--border-unread-divider",
+        pointsAt: "accent 8",
+        use: "Decorative lines beside the New messages divider label.",
         status: "core",
       },
       {
@@ -1389,28 +1404,28 @@ export const ROLE_GROUPS: RoleGroup[] = [
         token: "surface-status-success",
         variable: "--surface-status-success",
         pointsAt: "citrus step 9",
-        use: "Completed task fill, paired with text-on-status-success.",
+        use: "Completed status fill, paired with text-on-status-success.",
         status: "core",
       },
       {
         token: "surface-status-danger",
         variable: "--surface-status-danger",
         pointsAt: "red light step 11",
-        use: "Failed task fill, paired with text-on-status.",
+        use: "Failed status fill, paired with text-on-status.",
         status: "core",
       },
       {
         token: "text-on-status-success",
         variable: "--text-on-status-success",
         pointsAt: "citrus ink",
-        use: "Foreground on solid Citrus completed task status.",
+        use: "Foreground on solid Citrus completed status.",
         status: "core",
       },
       {
         token: "text-on-status",
         variable: "--text-on-status",
         pointsAt: "white",
-        use: "Foreground on solid failed task status.",
+        use: "Foreground on solid failed status.",
         status: "core",
       },
       {
@@ -1520,6 +1535,13 @@ export const ROLE_GROUPS: RoleGroup[] = [
         variable: "--affordance-mention-hover",
         pointsAt: "black 14% light / white 20% dark",
         use: "Mention chip under the pointer.",
+        status: "core",
+      },
+      {
+        token: "bg-affordance-mention-pressed",
+        variable: "--affordance-mention-pressed",
+        pointsAt: "black 18% light / white 24% dark",
+        use: "A control on a mention chip, such as its remove X, while pressed.",
         status: "core",
       },
       {

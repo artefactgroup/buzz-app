@@ -208,6 +208,10 @@
     min-height: var(--size-control-sm);
     gap: var(--space-2);
   }
+  .buzz-choice[data-variant="toolbar"] > .buzz-choice-label {
+    @apply text-caption;
+    color: var(--text-subtle);
+  }
   .buzz-choice:is([data-variant="card"], [data-variant="tile"]) {
     padding: var(--space-4);
     border: 1px solid var(--border-standard);

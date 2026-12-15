@@ -496,6 +496,18 @@ fn hidden_items(items: &[Item], saves: bool) -> Vec<usize> {
     hidden
 }
 
+/// What the page's `encodeURIComponent` escapes in a `buzz-media` path.
+const PAGE_COMPONENT: &percent_encoding::AsciiSet = &percent_encoding::NON_ALPHANUMERIC
+    .remove(b'-')
+    .remove(b'_')
+    .remove(b'.')
+    .remove(b'!')
+    .remove(b'~')
+    .remove(b'*')
+    .remove(b'\'')
+    .remove(b'(')
+    .remove(b')');
+
 /// The loopback URL that serves the relay media `source` names, if it is the
 /// `buzz-media` URL an image shows: the listener's base URL, `stream`, then
 /// the source's path without preview cache directives, as the page builds
@@ -503,8 +515,17 @@ fn hidden_items(items: &[Item], saves: bool) -> Vec<usize> {
 /// segments, `\`, dropped or escaped characters): WebKit would then request
 /// a different path from the one checked here.
 fn loopback_source(source: &str, stream: &str) -> Option<String> {
-    let path = source.strip_prefix("buzz-media://localhost/")?;
-    crate::relay::download_target(source)?;
+    let mut path = source.strip_prefix("buzz-media://localhost/")?.to_owned();
+    let target = crate::relay::download_target(source)?;
+    // A variant downloads as the original it names, as `download_target`
+    // resolves it, in the page's encoding.
+    if Url::parse(source)
+        .ok()?
+        .query_pairs()
+        .any(|(key, _)| key == "original")
+    {
+        path = percent_encoding::utf8_percent_encode(target.as_str(), PAGE_COMPONENT).to_string();
+    }
     let loopback = format!("{stream}{path}");
     let mut url = Url::parse(&loopback).ok()?;
     if url.as_str() != loopback {
@@ -642,19 +663,8 @@ mod tests {
         percent_encoding::utf8_percent_encode(url, percent_encoding::NON_ALPHANUMERIC).to_string()
     }
 
-    /// As the page's `encodeURIComponent` encodes a `buzz-media` path.
     fn page_encode(url: &str) -> String {
-        const COMPONENT: &percent_encoding::AsciiSet = &percent_encoding::NON_ALPHANUMERIC
-            .remove(b'-')
-            .remove(b'_')
-            .remove(b'.')
-            .remove(b'!')
-            .remove(b'~')
-            .remove(b'*')
-            .remove(b'\'')
-            .remove(b'(')
-            .remove(b')');
-        percent_encoding::utf8_percent_encode(url, COMPONENT).to_string()
+        percent_encoding::utf8_percent_encode(url, PAGE_COMPONENT).to_string()
     }
 
     #[test]
@@ -710,6 +720,23 @@ mod tests {
         assert_eq!(
             media_name(&loopback, Some(base), None),
             Some(format!("{hash}.png"))
+        );
+        // A variant downloads the original it names, as Save image does.
+        let emoji = encode(&format!("https://relay.test/media/{hash}.emoji.webp"));
+        let original = format!("https://relay.test/media/{hash}.gif");
+        let variant = format!(
+            "buzz-media://localhost/{emoji}?original={}",
+            encode(&original)
+        );
+        let loopback = loopback_source(&variant, base).unwrap();
+        assert_eq!(loopback, format!("{base}{}", page_encode(&original)));
+        assert_eq!(
+            media_name(&loopback, Some(base), None),
+            Some(format!("{hash}.gif"))
+        );
+        assert_eq!(
+            media_name(&variant, Some(base), None),
+            Some(format!("{hash}.gif"))
         );
         // The page's own encoding, which leaves `.` as it is.
         let page = format!("https%3A%2F%2Frelay.test%2Fmedia%2F{hash}.png");

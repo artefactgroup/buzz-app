@@ -1,4 +1,5 @@
 import { sourceCompleted, sourceSignature } from "./attention";
+import { sameSchedule } from "./calendar";
 // Device-local settings for agents: the attention objects of each agent's
 // membership in a community, in the `agent-attention/v1` shape, with its
 // timers' run state, and one JSON blob the agent's plugin type owns. Which
@@ -764,7 +765,7 @@ function rearmed(
     !schedule &&
     state.armedAt === timer.armed_at &&
     prior &&
-    JSON.stringify(prior.schedule) !== JSON.stringify(timer.schedule)
+    !sameSchedule(prior.schedule, timer.schedule)
   )
     return {
       ...state,

@@ -78,6 +78,12 @@ export class SharedCatalog {
     return this.#read(Number.POSITIVE_INFINITY);
   }
 
+  /** Stops reading on to the end for a search that's gone: the page on its
+   * way still lands, and the catalog reads no further. */
+  release() {
+    this.#remaining = Math.min(this.#remaining, 1);
+  }
+
   #set(next: Partial<SharedCatalogSnapshot>) {
     this.#state = { ...this.#state, ...next };
     for (const listener of this.#listeners) listener();

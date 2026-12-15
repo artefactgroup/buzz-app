@@ -72,3 +72,22 @@ it("reads one page when nothing is searching", async () => {
   });
   expect(catalog.snapshot().events).toHaveLength(200);
 });
+
+it("stops reading on once a search is released, and browses one page after", async () => {
+  const source = relay(650);
+  const catalog = new SharedCatalog(source);
+  void catalog.all();
+  await source.answer();
+  catalog.release();
+  // The page already asked for still lands; no page after it is read.
+  await source.answer();
+  await source.answer();
+  expect(catalog.snapshot()).toMatchObject({ complete: false, loading: false });
+  expect(catalog.snapshot().events).toHaveLength(400);
+
+  void catalog.refresh();
+  await source.answer();
+  await source.answer();
+  expect(catalog.snapshot()).toMatchObject({ complete: false, loading: false });
+  expect(catalog.snapshot().events).toHaveLength(200);
+});

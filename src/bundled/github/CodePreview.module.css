@@ -1,0 +1,143 @@
+/* The panel's bar: path, then the ref, then Open on GitHub. The path cuts
+   folders from the left first. */
+.sticky {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+  padding: var(--space-1) var(--space-1) var(--space-1) var(--space-2);
+  border-bottom: 1px solid var(--border-standard);
+  color: var(--text-secondary);
+  font-size: var(--text-caption);
+  line-height: var(--text-caption--line-height);
+  letter-spacing: var(--text-caption--letter-spacing);
+  font-weight: var(--text-caption--font-weight);
+  user-select: none;
+}
+.path {
+  flex: 1 1 auto;
+  min-width: 7ch;
+  overflow: hidden;
+  /* Right to left puts the ellipsis on the folders, not the file name. */
+  direction: rtl;
+  text-align: left;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--font-mono);
+}
+.path bdi {
+  direction: ltr;
+}
+.path b {
+  color: var(--text-standard);
+  font-weight: var(--font-weight-semibold);
+}
+.ref {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-half);
+  min-width: 8ch;
+  max-width: 28ch;
+  flex: 0 1 auto;
+  padding: 0 var(--space-1);
+  /* Painted like the pull request panel's branches. */
+  border-radius: var(--radius-chip);
+  background: var(--affordance-link-hover);
+  color: var(--text-link);
+  font-family: var(--font-mono);
+  white-space: nowrap;
+}
+.ref svg {
+  flex: none;
+}
+.ref span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.buttons {
+  display: flex;
+  align-items: center;
+  gap: var(--space-half);
+  flex: none;
+  margin-inline-start: auto;
+}
+.panel {
+  min-width: 0;
+}
+.sticky {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--surface-panel);
+}
+.notice {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: var(--text-caption);
+  line-height: var(--text-caption--line-height);
+  letter-spacing: var(--text-caption--letter-spacing);
+  font-weight: var(--text-caption--font-weight);
+  overflow-wrap: anywhere;
+}
+/* The rail's large slot sets the size; the card fills it and never grows. */
+.railCard {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  border: 1px solid var(--border-standard);
+  border-radius: var(--radius-card, var(--radius-row));
+  background: var(--surface-panel);
+}
+.railLink {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  color: var(--text-standard);
+  text-decoration: none;
+}
+.railBar {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+  /* The top-right stays clear for the remove control. */
+  padding: var(--space-2) var(--space-8) var(--space-2) var(--space-3);
+  border-bottom: 1px solid var(--border-standard);
+  font-size: var(--text-caption);
+  line-height: var(--text-caption--line-height);
+  color: var(--text-secondary);
+}
+.railTitle {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--font-mono);
+  color: var(--text-standard);
+}
+.railWhere {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.railCode {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+.railRemove {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+}
+/* Match SmallCard: hide the remove control until hover or keyboard focus. */
+@media (hover: hover) and (pointer: fine) {
+  .railCard:not(:hover, :has(:focus-visible)) .railRemove {
+    opacity: 0;
+  }
+}

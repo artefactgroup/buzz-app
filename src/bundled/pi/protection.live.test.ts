@@ -111,7 +111,7 @@ try {
  pi=start((...args)=>inspect(...args));await pi.rpc('open',{agent,tools:[]});faux.setResponses([fauxAssistantMessage('safe summary')]);
  await pi.rpc('session',{agent,key:'compact/root',action:'compact'});assert.ok(compactChecks>0);assert.ok(faux.state.callCount>beforeCompact);result.compactionRecovery=true;
  assert.ok(pi.actions.every(row=>row.agent===agent&&/^\d+$/.test(row.action.session)));
- await assert.rejects(pi.rpc('test',{provider:'faux',model:'faux-1'}),/outside the protected/);result.closedSetupBypass=true;
+ await assert.rejects(pi.rpc('test',{provider:'faux',model:'faux-1'}),/outside the protected/);await assert.rejects(pi.rpc('login',{provider:'faux',key:'k'}),/outside the protected/);await assert.rejects(pi.rpc('sign-in',{provider:'faux',id:'s1'}),/outside the protected/);result.closedSetupBypass=true;
 } finally {await pi.stop();}
 // Protected workers accept their exact secondary membership, with the same
 // identity's home and other community memberships still rejected.

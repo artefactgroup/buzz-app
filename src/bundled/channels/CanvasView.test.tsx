@@ -396,6 +396,32 @@ it("keeps View rendered across tab switches while the head is unchanged", async 
   expect(markdownRenders.count).toBe(renders);
 });
 
+it("treats same-community HTTPS /open/ links in Canvas as internal and leaves other origins external", () => {
+  const origin = "https://community.example";
+  const viewer = "a".repeat(64);
+  const sameLink = `${origin}/open/channel/alpha`;
+  const otherLink = "https://other.example/open/channel/alpha";
+  const openLink = vi.fn(() => true);
+  render(
+    <CanvasMarkdown
+      content={`[Same](${sameLink}) and [Other](${otherLink})`}
+      openLink={openLink}
+      scope={`${origin}:${viewer}`}
+    />,
+  );
+  const sameAnchor = screen.getByRole("link", { name: "Same" });
+  const otherAnchor = screen.getByRole("link", { name: "Other" });
+  fireEvent(
+    sameAnchor,
+    new MouseEvent("auxclick", { bubbles: true, cancelable: true, button: 1 }),
+  );
+  expect(openLink).toHaveBeenCalledWith(sameLink);
+  fireEvent.contextMenu(sameAnchor);
+  expect(screen.queryByText("Open in browser")).toBeNull();
+  fireEvent.contextMenu(otherAnchor);
+  expect(screen.getByText("Open in browser")).toBeInTheDocument();
+});
+
 async function openCanvasSource(click: (target: HTMLElement) => unknown) {
   chooseCanvasMode("Editing");
   const source = screen.queryByRole("button", {

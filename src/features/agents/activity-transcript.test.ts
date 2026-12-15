@@ -753,7 +753,10 @@ it("shows a Buzz message a remote tool posted as the agent's reply", () => {
             content: [
               {
                 type: "content",
-                content: { type: "text", text: `sent ${"d".repeat(64)}` },
+                content: {
+                  type: "text",
+                  text: `sent ${"d".repeat(64)} · buzz://message?channel=c&id=${"d".repeat(64)}`,
+                },
               },
             ],
           }),

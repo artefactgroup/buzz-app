@@ -239,7 +239,7 @@ export function promptMessage(
 }
 
 /** The ids of the Buzz events a tool result reports sending, as Buzz's
- * message tools answer, `sent <event-id>`. */
+ * message tools answer, `sent <event-id> · <link>`. */
 export const sentEventIds = (output: string) =>
   [...output.matchAll(/\bsent ([0-9a-f]{64})\b/g)].flatMap(
     (match) => match[1] ?? [],

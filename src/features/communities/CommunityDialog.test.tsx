@@ -45,6 +45,11 @@ it("publishes a description-only edit to an existing community profile", async (
     })
     .mockResolvedValueOnce({
       exists: true,
+      existing: { name: "Fixture", about: "Before" },
+      profile: { name: "Fixture", picture: "", about: "Before" },
+    })
+    .mockResolvedValueOnce({
+      exists: true,
       existing: { name: "Fixture", about: "After" },
       profile: { name: "Fixture", picture: "", about: "After" },
     });
@@ -116,6 +121,10 @@ it("publishes a description-only edit to an existing community profile", async (
       about: "Before",
       tz: new Intl.DateTimeFormat().resolvedOptions().timeZone,
     },
+    // An unrenamed head keeps its handle.
+    "Fixture",
+    undefined,
+    false,
   );
   await waitFor(() => expect(communities.joined).toHaveBeenCalledOnce());
 });
@@ -124,11 +133,17 @@ it.each([false, true])(
   "opens with an unchanged over-limit profile and allows correction (onboarding=%s)",
   async (onboarding) => {
     const about = "a".repeat(800);
-    api.inspectProfile.mockResolvedValueOnce({
-      exists: true,
-      existing: { name: "Fixture", about },
-      profile: { name: "Fixture", picture: "", about },
-    });
+    api.inspectProfile
+      .mockResolvedValueOnce({
+        exists: true,
+        existing: { name: "Fixture", about },
+        profile: { name: "Fixture", picture: "", about },
+      })
+      .mockResolvedValueOnce({
+        exists: true,
+        existing: { name: "Fixture", about },
+        profile: { name: "Fixture", picture: "", about },
+      });
     const user = userEvent.setup();
     vi.stubGlobal(
       "fetch",
@@ -246,15 +261,25 @@ it.each([
 ])(
   "keeps %s out of first-join local defaults without changing the published profile",
   async (picture) => {
-    api.inspectProfile.mockResolvedValueOnce({
-      exists: true,
-      existing: { name: "Fixture", membershipRequired: true },
-      profile: {
-        name: "Fixture",
-        picture,
-        about: "",
-      },
-    });
+    api.inspectProfile
+      .mockResolvedValueOnce({
+        exists: true,
+        existing: { name: "Fixture", membershipRequired: true },
+        profile: {
+          name: "Fixture",
+          picture,
+          about: "",
+        },
+      })
+      .mockResolvedValueOnce({
+        exists: true,
+        existing: { name: "Fixture", membershipRequired: true },
+        profile: {
+          name: "Fixture",
+          picture,
+          about: "",
+        },
+      });
     vi.stubGlobal(
       "fetch",
       vi.fn(async (url: string) => {
@@ -299,6 +324,11 @@ it.each([
 it("explains an inherited invalid avatar when editing at join and recovers on replacement", async () => {
   const picture = "http://images.example/avatar.png";
   api.inspectProfile
+    .mockResolvedValueOnce({
+      exists: true,
+      existing: { name: "Fixture", picture },
+      profile: { name: "Fixture", picture, about: "" },
+    })
     .mockResolvedValueOnce({
       exists: true,
       existing: { name: "Fixture", picture },
@@ -366,6 +396,9 @@ it("explains an inherited invalid avatar when editing at join and recovers on re
       picture,
       tz: new Intl.DateTimeFormat().resolvedOptions().timeZone,
     },
+    undefined,
+    undefined,
+    false,
   );
   await waitFor(() => expect(communities.joined).toHaveBeenCalledOnce());
 });
@@ -861,11 +894,17 @@ it("opens a checked connection address separately without replacing or removing 
   const original = "https://old.example";
   const ctx = new Context();
   const profile = { name: "You", picture: "", about: "" };
-  api.inspectProfile.mockResolvedValueOnce({
-    exists: true,
-    existing: profile,
-    profile,
-  });
+  api.inspectProfile
+    .mockResolvedValueOnce({
+      exists: true,
+      existing: profile,
+      profile,
+    })
+    .mockResolvedValueOnce({
+      exists: true,
+      existing: profile,
+      profile,
+    });
   vi.stubGlobal(
     "fetch",
     vi.fn(async (url: string) => {

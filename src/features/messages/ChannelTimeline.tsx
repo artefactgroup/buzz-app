@@ -57,9 +57,11 @@ import {
   newestRow,
   latestConversationMessage,
   publicMessageNeighbor,
+  ownsSurface,
 } from "./message-grouping";
 import { calendarDay } from "../../shared/datetime";
 import { renderedOncePerRender } from "./rendered-once-per-render";
+import { threadExcerpt } from "../markdown/plain-text";
 import type {
   Attachment,
   ChannelMessage,
@@ -609,7 +611,10 @@ function Timeline({
     !row.membership &&
     !row.huddle &&
     row.audience !== "agents" &&
-    row.authorId !== queries.viewer;
+    (row.authorId !== queries.viewer ||
+      // The viewer's relay of their agent can count as that agent's mention.
+      (!!row.relayedFrom?.verified &&
+        queries.unread.attention(channelId, row.id).status === "eligible"));
   const entryAttention =
     boundaryPending &&
     ownsMessageVisit &&
@@ -884,7 +889,7 @@ function Timeline({
       });
   }, []);
   const titlePresentation = useThreadTitlePresentation(scope, channelId);
-  const titleRenderers = useSyncExternalStore(
+  const messageRenderers = useSyncExternalStore(
     extensions?.messages?.subscribe ?? noSubscribe,
     extensions?.messages?.snapshot ?? noContributions,
     noContributions,
@@ -901,7 +906,7 @@ function Timeline({
       (row) =>
         !relayedIds.has(row.id) &&
         isThreadTitleLine(row, startsThreads) &&
-        !findMessageRenderer(titleRenderers, row),
+        !findMessageRenderer(messageRenderers, row),
       newMessageBoundaryId,
     );
   }, [
@@ -909,7 +914,7 @@ function Timeline({
     onOpenThread,
     chronologicalRows,
     startsThreads,
-    titleRenderers,
+    messageRenderers,
     newMessageBoundaryId,
     relayed,
   ]);
@@ -1234,36 +1239,80 @@ function Timeline({
   }, []);
   // Rows the list unmounts come back expanded or folded as they were left.
   const [detailsState] = useState(() => new Map<string, DetailsState>());
-  /** The row of the latest message when it is details that opened on their
-   * own taller than the view, which a follower reads from its start instead
-   * of its end; -1 otherwise. Once found, the reader stops following. */
-  const tallOpenedIndex = () => {
-    const id = autoOpened.current;
+  // A gutter tray a follower opened on the latest message, by its run's first
+  // and last ids, until measured or the reader's next input.
+  const openedTray = useRef<{ first: string; last: string } | undefined>(
+    undefined,
+  );
+  /** Where a follower reads the latest message from its start instead of its
+   * end: details that opened on their own, or a tray a follower opened, taller
+   * than the view. Once found, the reader stops following. */
+  const tallOpened = (): { index: number; offset?: number } | undefined => {
     const element = scroller.current;
-    if (!id || !element) return -1;
+    if (!element) return;
+    const view = element.clientHeight - size.edgeHeight;
+    const stopFollowing = (held?: string) => {
+      readFromStart.current = true;
+      heldTray.current = held;
+      follow.current = false;
+      userScrolled.current = true;
+      restoredAnchor.current = undefined;
+    };
+    const tray = openedTray.current;
+    openedTray.current = undefined;
+    // Only a tray that still ends the history; newer rows take the end.
+    const run =
+      tray && tray.last === rowsRef.current.at(-1)?.id
+        ? element.querySelector<HTMLElement>(
+            `[data-gutter-run="${CSS.escape(tray.first)}"][data-expanded]`,
+          )
+        : null;
+    const item = run?.closest("li");
+    if (tray && run && item) {
+      const index = rowsRef.current.findIndex((each) => each.id === tray.first);
+      const bounds = run.getBoundingClientRect();
+      // End alignment leaves the run the view above the history's tail.
+      const room =
+        element.clientHeight -
+        (activityTail.current?.getBoundingClientRect().height ?? 0) -
+        restSpaceHeight() -
+        roomFollowOffset(element, roomGap.current);
+      // Its marks straddle the seam above the tray.
+      const top = Math.min(
+        bounds.top,
+        ...[...run.querySelectorAll("[data-gutter-side]")].map(
+          (mark) => mark.getBoundingClientRect().top,
+        ),
+      );
+      if (index >= 0 && bounds.bottom - top > room) {
+        stopFollowing(tray.first);
+        return { index, offset: top - item.getBoundingClientRect().top };
+      }
+    }
+    const id = autoOpened.current;
+    if (!id) return;
     if (id !== latestPublicId.current) {
       autoOpened.current = undefined;
-      return -1;
+      return;
     }
     const row = element.querySelector<HTMLElement>(
       `[data-message-id="${CSS.escape(id)}"]`,
     );
-    if (
-      !row ||
-      row.getBoundingClientRect().height <=
-        element.clientHeight - size.edgeHeight
-    )
-      return -1;
+    if (!row || row.getBoundingClientRect().height <= view) return;
     const index = rowsRef.current.findIndex((each) => each.id === id);
-    if (index < 0) return -1;
+    if (index < 0) return;
     autoOpened.current = undefined;
-    follow.current = false;
-    userScrolled.current = true;
-    restoredAnchor.current = undefined;
-    return index;
+    stopFollowing();
+    return { index };
   };
-  const tallOpenedRef = useRef(tallOpenedIndex);
-  tallOpenedRef.current = tallOpenedIndex;
+  // Set while the timeline reads a tall latest message from its start: its end
+  // can sit within the near-bottom reach or a sheet's extra room, so only the
+  // reader's own scrolling follows again.
+  const readFromStart = useRef(false);
+  // The first id of the tall tray that holds the start in view, if one does.
+  const heldTray = useRef<string | undefined>(undefined);
+  const tallOpenedRef = useRef(tallOpened);
+  tallOpenedRef.current = tallOpened;
   // A following reader's distance from the end of a Show more sheet's extra
   // room, while they keep the latest messages above the sheet.
   const roomGap = useRef<number | undefined>(undefined);
@@ -1303,6 +1352,8 @@ function Timeline({
   const inputEnded = useRef<number | undefined>(undefined);
   const [showJumpToLatest, setShowJumpToLatest] = useState(false);
   const [newMessageCount, setNewMessageCount] = useState(0);
+  // Counts toggles of a tray on the latest message, which change no row.
+  const [endToggles, setEndToggles] = useState(0);
   // A detached window ends before the latest message: its end is not the
   // bottom a reader follows, until the head read that replaces it.
   const detached = useRef(false);
@@ -1395,6 +1446,19 @@ function Timeline({
       }
       if (!room || !position.bottom || (!inRoom && !layoutOwned))
         roomGap.current = undefined;
+      // The timeline's own positioning, even into a sheet's extra room, keeps
+      // the start in view; the reader scrolling down, or at the very end,
+      // follows again.
+      if (readFromStart.current) {
+        const resumed =
+          follow.current ||
+          (!layoutOwned &&
+            ((!!previous && element.scrollTop > previous.offset + 1) ||
+              element.scrollHeight - element.clientHeight - element.scrollTop <=
+                1));
+        if (resumed) readFromStart.current = false;
+        else position.bottom = false;
+      }
       if (pendingRestore.current !== intent.current)
         savedPosition.current = position;
       follow.current = position.bottom;
@@ -1809,8 +1873,11 @@ function Timeline({
       if (!follow.current || !settled.current || !handle.current) return;
       layoutCorrection.current = true;
       const tall = tallOpenedRef.current();
-      if (tall >= 0) {
-        handle.current.scrollToIndex(tall, { align: "start" });
+      if (tall) {
+        handle.current.scrollToIndex(tall.index, {
+          align: "start",
+          offset: tall.offset ?? 0,
+        });
         return;
       }
       const tailHeight =
@@ -2183,6 +2250,7 @@ function Timeline({
     loadingOlder.current = window.loadingOlder;
     if (window.loadingOlder) edges.current.paging = true;
   }, [window.loadingOlder]);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: a tray toggled on the latest message moves its end.
   useLayoutEffect(() => {
     if (
       pendingReveal.current &&
@@ -2351,9 +2419,12 @@ function Timeline({
         follow.current = false;
       } else if (follow.current) {
         layoutCorrection.current = true;
-        const tall = revealIndex >= 0 ? -1 : tallOpenedRef.current();
-        if (tall >= 0) {
-          handle.current.scrollToIndex(tall, { align: "start" });
+        const tall = revealIndex >= 0 ? undefined : tallOpenedRef.current();
+        if (tall) {
+          handle.current.scrollToIndex(tall.index, {
+            align: "start",
+            offset: tall.offset ?? 0,
+          });
           return;
         }
         const tailHeight =
@@ -2486,6 +2557,7 @@ function Timeline({
     newMessageBoundaryId,
     restSheet,
     restSpaceHeight,
+    endToggles,
   ]);
   // After positioning reads it: a load that ends without rows lands no page.
   useLayoutEffect(() => {
@@ -2681,6 +2753,7 @@ function Timeline({
   const gesture = (upward = false) => {
     const restoring = pendingRestore.current === intent.current;
     restoredAnchor.current = undefined;
+    openedTray.current = undefined;
     layoutCorrection.current = false;
     intent.current++;
     userScrolled.current = true;
@@ -2919,9 +2992,33 @@ function Timeline({
             const toggleDisclosure = () => {
               if (!disclosure) return;
               intent.current++;
-              follow.current = false;
-              userScrolled.current = true;
-              restoredAnchor.current = undefined;
+              // A tray on the latest message opens or closes at the end a
+              // following reader keeps: positioning aligns it again.
+              if (
+                "gutter" in disclosure &&
+                follow.current &&
+                disclosure.ids.at(-1) === rows.at(-1)?.id
+              ) {
+                const last = disclosure.ids.at(-1);
+                openedTray.current =
+                  disclosure.expanded || !last
+                    ? undefined
+                    : { first: row.id, last };
+                setEndToggles((count) => count + 1);
+              } else if (
+                disclosure.expanded &&
+                readFromStart.current &&
+                heldTray.current === row.id
+              ) {
+                // Closing the tall tray ends its hold: back at the bottom, the
+                // reader follows again.
+                readFromStart.current = false;
+                heldTray.current = undefined;
+              } else {
+                follow.current = false;
+                userScrolled.current = true;
+                restoredAnchor.current = undefined;
+              }
               const next = new Set(expandedActivity);
               for (const id of disclosure.ids) {
                 if (disclosure.expanded) next.delete(id);
@@ -2929,7 +3026,19 @@ function Timeline({
               }
               setExpandedActivity(next);
             };
-            const renderMessage = (row: ChannelMessage, inside = false) => {
+            const stacksUnderPrevious =
+              !!previousRow &&
+              !foldedActivity.has(previousRow.id) &&
+              continuesMessageGroup(previousRow, row);
+            const renderMessage = (
+              row: ChannelMessage,
+              inside = false,
+              onOpenTitle?: () => void,
+            ) => {
+              const broadcastRoot = row.channelBroadcast
+                ? row.threadRootId
+                : undefined;
+              const root = broadcastRoot ? rowById(broadcastRoot) : undefined;
               return (
                 <MessageRow
                   representedAgents={stableActivity.agents(
@@ -2950,11 +3059,17 @@ function Timeline({
                     presentation.byRow.get(row.id),
                     "history",
                   )}
-                  stackPrevious={
-                    inside ||
-                    (!!previousRow &&
-                      !foldedActivity.has(previousRow.id) &&
-                      continuesMessageGroup(previousRow, row))
+                  stackPrevious={inside || stacksUnderPrevious}
+                  previousOwnsSurface={
+                    // Only a directly adjacent row: activity or a title line
+                    // drawn in between keeps its own gap.
+                    !inside &&
+                    stacksUnderPrevious &&
+                    previousRow === rows[index - 1] &&
+                    ownsSurface(
+                      previousRow,
+                      findMessageRenderer(messageRenderers, previousRow),
+                    )
                   }
                   stackNext={
                     inside ||
@@ -2970,6 +3085,12 @@ function Timeline({
                   session={queries}
                   scope={scope}
                   row={row}
+                  broadcastRoot={broadcastRoot}
+                  broadcastExcerpt={
+                    root && !root.audience && !root.threadRootId
+                      ? threadExcerpt(root.content)
+                      : undefined
+                  }
                   threadOpen={row.id === openThreadRootId}
                   unread={queries.unread}
                   extensions={extensions}
@@ -2980,6 +3101,7 @@ function Timeline({
                   onOpenLink={onOpenLink}
                   canOpenLink={canOpenLink}
                   onOpenThread={onOpenThread}
+                  onOpenTitle={onOpenTitle}
                   startsThreads={startsThreads}
                   {...(onOpenMediaReview ? { onOpenMediaReview } : {})}
                   retry={queries.outbox?.retry}
@@ -3094,7 +3216,9 @@ function Timeline({
                           readingPositioned(element);
                           return measured;
                         }}
-                        renderHistory={(entry) => renderMessage(entry, true)}
+                        renderHistory={(entry, openTitle) =>
+                          renderMessage(entry, true, openTitle)
+                        }
                         onOpenThread={onOpenThread}
                         previousId={previousRow?.id}
                         nextId={nextRow?.id}

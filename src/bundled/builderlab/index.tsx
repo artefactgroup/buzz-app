@@ -369,6 +369,7 @@ export const apply: PluginModule["apply"] = (ctx) => {
         onOverview={onOverview}
         join={ctx.communityJoin?.open}
         sharedSignIn
+        deviceBound={state.deviceBound === true}
         onSwitchAccount={() => signInAgain(agentSession)}
         server={server}
         // A server without a wildcard host: no suffix beats a wrong one.

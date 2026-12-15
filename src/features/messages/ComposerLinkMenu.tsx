@@ -14,6 +14,7 @@ import {
 } from "../../shared/design-system/ui/Menu";
 import { useToastNotification } from "../../shared/design-system/ui/Toast";
 import { LinkPanelMenuItem } from "../conversation/LinkPanelMenuItem";
+import { isBuzzLink } from "../navigation/buzz-links";
 import type { Panels, RegisteredPanel } from "../panels/service";
 import { safeLinkUrl } from "../relay/message-content";
 import { isApplePlatform } from "../shortcuts/format";
@@ -72,6 +73,7 @@ export function ComposerLinkMenu({
   editor,
   className,
   panels,
+  communityOrigin,
   canOpenLink,
   onOpenLink,
   children,
@@ -80,6 +82,7 @@ export function ComposerLinkMenu({
   editor: RefObject<HTMLElement | null>;
   className?: string | undefined;
   panels?: Pick<Panels, "resolve" | "subscribe"> | undefined;
+  communityOrigin?: string | undefined;
   canOpenLink?: ((url: string) => boolean) | undefined;
   onOpenLink?: ((url: string) => boolean) | undefined;
   children: ReactNode;
@@ -101,7 +104,10 @@ export function ComposerLinkMenu({
     setTarget(undefined);
     setOpen(false);
   }
-  const web = target && safeLinkUrl(target.url);
+  const web =
+    target &&
+    !isBuzzLink(target.url, communityOrigin) &&
+    safeLinkUrl(target.url);
   const openAt = (destination: LinkTarget, rect: DOMRect) => {
     opening.current = undefined;
     setTarget({

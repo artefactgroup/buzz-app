@@ -29,6 +29,8 @@ import {
 } from "../../shared/design-system/ui/Menu";
 import { ChannelMembersDialog } from "../channels/ChannelMembersDialog";
 import styles from "./Huddles.module.css";
+import { buzzOpenUrl } from "../../features/navigation/buzz-links";
+import { splitPartition } from "../../features/relay/partition";
 import { writeClipboardText } from "../../shared/clipboard";
 
 type Props = Pick<
@@ -241,7 +243,12 @@ function ActiveHuddle({
     huddles.snapshot().phase === "connected";
   // Existing Buzz channel links preserve membership checks. Joining remains an
   // explicit headphone click in the destination, never automatic mic capture.
-  const link = `buzz://channel/${encodeURIComponent(context.channelId)}`;
+  const buzzLink = `buzz://channel/${encodeURIComponent(context.channelId)}`;
+  const link =
+    buzzOpenUrl(
+      buzzLink,
+      splitPartition(connection.session.scope)?.communityOrigin,
+    ) ?? buzzLink;
   return (
     <>
       <fieldset

@@ -49,6 +49,7 @@ export function ComposerLinkPreviews({
   current,
   registry,
   settings,
+  communityOrigin,
   onOpenLink,
   onDrawn,
   replace,
@@ -61,6 +62,7 @@ export function ComposerLinkPreviews({
   current(): string;
   registry: ContributionReader<LinkPreviewRenderer>;
   settings?: LinkPreviewSettings | undefined;
+  communityOrigin?: string | undefined;
   onOpenLink(url: string): boolean;
   onDrawn(drawn: boolean): void;
   /** Applies one edit to the draft in place; false when it could not. */
@@ -82,7 +84,7 @@ export function ComposerLinkPreviews({
   return (
     <LinkDismissContext.Provider value={dismiss}>
       <LinkPreviews
-        links={previewCards(settled)}
+        links={previewCards(settled, [], communityOrigin)}
         registry={registry}
         settings={settings}
         onOpenLink={onOpenLink}

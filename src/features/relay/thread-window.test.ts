@@ -114,9 +114,15 @@ async function setup(
   });
   vi.stubGlobal("fetch", fetcher);
   const transport = await connectBrokerTransport();
+  const windowPriorities: (string | undefined)[] = [];
   let traffic!: LiveCallbacks;
   const owner = createRelaySession({
     ...transport,
+    query(filters, signal, id, priority) {
+      if (filters.some((filter) => filter.thread_window))
+        windowPriorities.push(priority);
+      return transport.query(filters, signal, id, priority);
+    },
     subscribe(callbacks) {
       traffic = callbacks;
       return { update() {}, retry() {}, dispose() {} };
@@ -129,6 +135,7 @@ async function setup(
     traffic,
     requests,
     fetcher,
+    windowPriorities,
     view: owner.session.thread(channel, root.id),
     transport,
   };
@@ -1029,9 +1036,14 @@ it("stops an exact view's overlapped window when the root is missing", async () 
   release();
 });
 
-it.each([true, false])(
-  "publishes live root proof without revealing a new root before the strict window (root already visible: %s)",
-  async (rootVisible) => {
+it.each([
+  [true, false],
+  [false, false],
+  [true, true],
+  [false, true],
+])(
+  "publishes live root proof without revealing a new root before the strict window (root already visible: %s, root named: %s)",
+  async (rootVisible, named) => {
     const row = reply(0);
     let admitRoot!: () => void;
     const rootAdmitted = new Promise<void>((resolve) => {
@@ -1058,9 +1070,12 @@ it.each([true, false])(
           return [row, bounds(filter)];
         },
       },
-      seed: undefined,
+      // A named root is read before the target answers, so only a cached
+      // target lets the view keep a root shown from that read.
+      seed: named ? row : undefined,
       local: undefined,
       exact: true,
+      openedRoot: named ? root.id : undefined,
       canAccess: () => true,
       visible: (events) => events,
       notify: () => {},
@@ -1407,12 +1422,7 @@ it("shows a read view's window, then reads older pages for the parent of a loade
       .filter((status) => !status.startsWith("ready")),
   ).toEqual([]);
   expect(windows(h.requests.slice(before))).toEqual([10, 50]);
-  expect(
-    h.fetcher.mock.calls
-      .filter(([, sent]) => String(sent?.body).includes("thread_window"))
-      .map(([, sent]) => new Headers(sent?.headers).get("X-Buzz-Read-Priority"))
-      .slice(-2),
-  ).toEqual(["foreground", "background"]);
+  expect(h.windowPriorities.slice(-2)).toEqual(["foreground", "background"]);
   expect(view.snapshot().replies.map((row) => row.id)).toContain(parent.id);
   view.dispose();
 });
@@ -1855,14 +1865,7 @@ it("reads a page a person asks for in place of a read view's read for a missing 
   release();
   await new Promise((resolve) => setTimeout(resolve, 0));
   expect(windows(h.requests)).toEqual([10, 50, 50]);
-  const sent = h.fetcher.mock.calls
-    .map(([, sent]) => sent)
-    .filter((sent) => String(sent?.body).includes("thread_window"));
-  expect(
-    sent
-      .map((sent) => new Headers(sent?.headers).get("X-Buzz-Read-Priority"))
-      .slice(-2),
-  ).toEqual(["background", "foreground"]);
+  expect(h.windowPriorities.slice(-2)).toEqual(["background", "foreground"]);
   // The page was read from the cursor the read for the parent had: the
   // oldest reply of the first window.
   const cursors = h.requests

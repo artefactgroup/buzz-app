@@ -121,6 +121,12 @@ export type GitScope = {
   commit?: string | undefined;
   path?: string | undefined;
 };
+/** Update-only precondition read and enforced by the native plugin registry. */
+export type ReviewedUrlUpdate = Readonly<{
+  id: string;
+  installed: Readonly<{ url: string; sha256: string }>;
+  sha256: string;
+}>;
 export type PluginImports = {
   /** Without `path`, the owner picks the folder. */
   folder(path?: string): Promise<ImportPreview | null>;
@@ -144,7 +150,11 @@ export type PluginImports = {
     scope?: GitScope,
   ): Promise<ImportPreview | null>;
   /** Downloads one plugin artifact; refused unless it hashes to `sha256`. */
-  url(url: string, sha256: string): Promise<ImportPreview | null>;
+  url(
+    url: string,
+    sha256: string,
+    reviewedUpdate?: ReviewedUrlUpdate,
+  ): Promise<ImportPreview | null>;
   /** Reads Git metadata without acquiring or replacing an installation preview. */
   checkGit(
     repository: string,

@@ -29,6 +29,14 @@ export type UpdateStatus =
 
 export type InstallStep = "checking" | "downloading" | "installing";
 
+/** A check run while an update waits; the waiting update stays installable. */
+export type RefreshStatus =
+  | { state: "checking" }
+  | { state: "downloading"; version: string }
+  | { state: "newest" }
+  | { state: "error"; message: string }
+  | null;
+
 /** The subset of the Tauri updater handle this owner uses. */
 export type UpdateHandle = {
   version: string;
@@ -59,12 +67,12 @@ export const BACKGROUND_UPDATE_CHECK_INTERVAL_MS = 60 * 60 * 1000;
 // The updater does not carry the check timeout over to the download.
 export const UPDATE_CHECK_TIMEOUT_MS = 30 * 1000;
 export const UPDATE_DOWNLOAD_TIMEOUT_MS = 30 * 60 * 1000;
-// Neither a background nor a manual check replaces an update in progress.
+// Neither a background nor a manual check replaces an update in progress. A
+// ready update keeps waiting while checks look for a newer one.
 const CHECK_BLOCKED_STATES = new Set<UpdateStatus["state"]>([
   "available",
   "downloading",
   "installing",
-  "ready",
 ]);
 
 const tauriPlatform: UpdatePlatform = {
@@ -89,7 +97,8 @@ const tauriPlatform: UpdatePlatform = {
       timeout: UPDATE_CHECK_TIMEOUT_MS,
     });
   },
-  // Restarts only after agent shutdown is confirmed, like Quit.
+  // Exits as Quit does, which stops local agents without asking, then opens
+  // Buzz again.
   relaunch: () => invoke("update_restart"),
 };
 
@@ -149,9 +158,21 @@ export function createUpdates(
   let disposed = false;
   let update: UpdateHandle | null = null;
   let checkInFlight = false;
+  /** Settles when the check in flight does, with whether it completed. */
+  let checkSettled: Promise<boolean> | null = null;
   let downloadInFlight = false;
   let installInFlight = false;
   let manualResultRequested = false;
+  let refresh: RefreshStatus = null;
+  // A newer release downloading behind a ready one. An install that claims it
+  // takes over its handle and decides whether to keep or close it.
+  type Replacement = {
+    revision: number;
+    handle: UpdateHandle;
+    download: Promise<void>;
+    claimed: boolean;
+  };
+  let replacement: Replacement | null = null;
   let inlineViews = 0;
   let noticeRecovery = false;
   const listeners = new Set<() => void>();
@@ -160,6 +181,7 @@ export function createUpdates(
   };
   const setStatus = (next: UpdateStatus) => {
     status = next;
+    refresh = null;
     if (next.state === "ready") noticeRecovery = false;
     notify();
   };
@@ -169,6 +191,54 @@ export function createUpdates(
       version: current.version,
       isOlder: current.isOlder === true,
     });
+  };
+
+  const setRefresh = (next: RefreshStatus) => {
+    refresh = next;
+    notify();
+  };
+  // Only a manual check reports its result while an update waits.
+  const reportRefresh = (next: RefreshStatus) => {
+    if (refresh?.state === "checking" || refresh?.state === "downloading")
+      setRefresh(next);
+  };
+
+  /** Downloads a newer release behind the waiting one, then swaps it in. */
+  const replace = async (waiting: UpdateHandle, found: UpdateHandle) => {
+    const started = revision;
+    const download = found.download(undefined, {
+      timeout: UPDATE_DOWNLOAD_TIMEOUT_MS,
+    });
+    const entry: Replacement = {
+      revision: started,
+      handle: found,
+      download,
+      claimed: false,
+    };
+    replacement = entry;
+    if (refresh) setRefresh({ state: "downloading", version: found.version });
+    try {
+      await download;
+      if (
+        !disposed &&
+        started === revision &&
+        !installInFlight &&
+        update === waiting
+      ) {
+        // Swap without an await so the button never names another handle.
+        replacement = null;
+        update = found;
+        setReady(found);
+        void waiting.close().catch(() => {});
+        return;
+      }
+    } catch (err) {
+      if (started === revision)
+        reportRefresh({ state: "error", message: toErrorMessage(err) });
+    } finally {
+      if (replacement === entry) replacement = null;
+    }
+    if (!entry.claimed) await found.close().catch(() => {});
   };
 
   const closeUpdate = async () => {
@@ -196,7 +266,12 @@ export function createUpdates(
     }
   };
 
-  const installAndRelaunch = async (shown: UpdateStatus) => {
+  /** `proceed` has the last word, right before the install: false puts the
+   * update back to ready. */
+  const installAndRelaunch = async (
+    shown: UpdateStatus,
+    proceed?: () => boolean,
+  ) => {
     const current = update;
     if (
       disposed ||
@@ -207,14 +282,25 @@ export function createUpdates(
     )
       return;
     installInFlight = true;
+    // Retire checks that started before the click, and claim a replacement
+    // download so its release is not fetched twice.
+    const pending =
+      !shown.isOlder && replacement?.revision === revision ? replacement : null;
+    revision++;
+    manualResultRequested = false;
+    if (pending) {
+      pending.claimed = true;
+      replacement = null;
+    }
+    let adopted: Replacement | null = null;
     try {
       setStatus({
         ...shown,
         state: "installing",
         step: shown.isOlder ? "installing" : "checking",
       });
-      // Background checks pause while an update is ready. A replacement needs
-      // its own install action so the version on the button stays accurate.
+      // A newer release may have shipped since the last check. A replacement
+      // needs its own install action so the version on the button stays accurate.
       if (!shown.isOlder) {
         const channel = channelState.selected;
         const latest = await (channel
@@ -233,24 +319,35 @@ export function createUpdates(
               isOlder: false,
               step: "downloading",
             });
+          if (newer && pending?.handle.version === latest.version)
+            adopted = pending;
+          if (adopted) await latest.close().catch(() => {});
+          const candidate = adopted?.handle ?? latest;
           const downloaded =
             newer &&
-            (await latest
-              .download(undefined, { timeout: UPDATE_DOWNLOAD_TIMEOUT_MS })
-              .then(
-                () => true,
-                () => false,
-              ));
+            (await (
+              adopted?.download ??
+              latest.download(undefined, {
+                timeout: UPDATE_DOWNLOAD_TIMEOUT_MS,
+              })
+            ).then(
+              () => true,
+              () => false,
+            ));
           if (downloaded && !disposed) {
-            update = latest;
+            update = candidate;
             await current.close();
-            if (!disposed) setReady(latest);
+            if (!disposed) setReady(candidate);
             return;
           }
-          await latest.close();
+          await candidate.close();
         }
       }
       if (disposed) return;
+      if (proceed && !proceed()) {
+        setReady(current);
+        return;
+      }
       if (status.state !== "installing" || status.step !== "installing")
         setStatus({
           state: "installing",
@@ -275,26 +372,46 @@ export function createUpdates(
       });
     } finally {
       installInFlight = false;
+      // Release a claimed replacement this install did not use.
+      if (pending && !adopted)
+        void pending.download
+          .catch(() => {})
+          .then(() => pending.handle.close())
+          .catch(() => {});
       if (disposed) await closeUpdate();
     }
   };
 
-  const runCheck = async (background: boolean) => {
-    if (disposed) return;
+  /** Resolves true when the check got an answer from the feed. */
+  const runCheck = async (background: boolean): Promise<boolean> => {
+    if (disposed) return false;
     if (!platform.desktop) {
       if (!background) setStatus({ state: "unavailable" });
-      return;
+      return false;
+    }
+    if (CHECK_BLOCKED_STATES.has(status.state)) return false;
+    const waiting = status.state === "ready" ? update : null;
+    if (waiting && replacement?.revision === revision) {
+      if (!background)
+        setRefresh({
+          state: "downloading",
+          version: replacement.handle.version,
+        });
+      return false;
     }
     if (checkInFlight) {
       if (!background) {
         manualResultRequested = true;
-        setStatus({ state: "checking" });
+        if (waiting) setRefresh({ state: "checking" });
+        else setStatus({ state: "checking" });
       }
-      return;
+      return false;
     }
-    if (CHECK_BLOCKED_STATES.has(status.state)) return;
 
     checkInFlight = true;
+    let completed = false;
+    let settle = (_completed: boolean) => {};
+    checkSettled = new Promise((resolve) => (settle = resolve));
     manualResultRequested = false;
     const started = revision;
     let backgroundChannelCheck = false;
@@ -302,12 +419,17 @@ export function createUpdates(
     const needsManualCheck = () =>
       manualResultRequested && (started !== revision || backgroundChannelCheck);
     try {
-      await closeUpdate();
-      if (disposed || started !== revision) return;
-      if (!background) setStatus({ state: "checking" });
+      if (!waiting) await closeUpdate();
+      if (disposed || started !== revision) return false;
+      if (!background) {
+        if (waiting) setRefresh({ state: "checking" });
+        else setStatus({ state: "checking" });
+      } else if (refresh?.state === "newest" || refresh?.state === "error")
+        // A settled result would go stale while this check runs.
+        setRefresh(null);
       if (!channelsLoaded) {
         const config = await platform.channels?.();
-        if (disposed) return;
+        if (disposed) return false;
         channelsLoaded = true;
         if (config) {
           channelState = {
@@ -332,19 +454,40 @@ export function createUpdates(
       }
       if (channelState.channels.length && !channelState.selected) {
         setStatus({ state: "idle" });
-        return;
+        return false;
       }
       const channel = channelState.selected;
-      const allowOlder = !background || manualResultRequested;
-      backgroundChannelCheck = Boolean(channel) && !allowOlder;
+      // Past a newer waiting update, an older release is never a replacement.
+      const olderEligible = !waiting || waiting.isOlder === true;
+      const allowOlder =
+        olderEligible && (!background || manualResultRequested);
+      backgroundChannelCheck = Boolean(channel) && olderEligible && !allowOlder;
       const found = await (channel
         ? platform.check(channel, allowOlder)
         : platform.check(undefined));
       if (disposed || started !== revision || needsManualCheck()) {
         if (found && !("blocked" in found)) await found.close();
-        return;
+        return false;
       }
-      if (found && "blocked" in found) {
+      completed = true;
+      if (waiting) {
+        if (found && !("blocked" in found)) {
+          if (
+            update === waiting &&
+            compareVersions(found.version, waiting.version) > 0
+          )
+            void replace(waiting, found);
+          else {
+            await found.close().catch(() => {});
+            reportRefresh({ state: "newest" });
+          }
+        } else
+          reportRefresh(
+            found
+              ? { state: "error", message: blockedUpdateMessage(found.version) }
+              : { state: "newest" },
+          );
+      } else if (found && "blocked" in found) {
         setStatus({ state: "blocked", version: found.version });
       } else if (found) {
         update = found;
@@ -354,9 +497,10 @@ export function createUpdates(
         setStatus({ state: "up-to-date" });
       }
     } catch (err) {
-      if (disposed || started !== revision || needsManualCheck()) return;
+      if (disposed || started !== revision || needsManualCheck()) return false;
       const message = toErrorMessage(err);
-      if (!background || manualResultRequested || !channelsLoaded)
+      if (waiting) reportRefresh({ state: "error", message });
+      else if (!background || manualResultRequested || !channelsLoaded)
         setStatus(
           isUpdaterUnavailable(message)
             ? { state: "unavailable" }
@@ -366,8 +510,11 @@ export function createUpdates(
       const recheck = !disposed && needsManualCheck();
       manualResultRequested = false;
       checkInFlight = false;
+      checkSettled = null;
+      settle(completed);
       if (recheck) void runCheck(false);
     }
+    return completed;
   };
 
   void runCheck(true);
@@ -382,6 +529,7 @@ export function createUpdates(
       return () => listeners.delete(listener);
     },
     snapshot: () => status,
+    refreshSnapshot: () => refresh,
     channelSnapshot: () => channelState,
     selectChannel(id: string) {
       if (disposed || downloadInFlight || installInFlight) return;
@@ -432,6 +580,12 @@ export function createUpdates(
     /** Keep failed installs and their retry results reachable outside Settings. */
     noticeRecovery: () => noticeRecovery,
     checkForUpdate: () => runCheck(false),
+    /** A background check, or the one already in flight; resolves with
+     * whether it completed. */
+    checkInBackground: () => checkSettled ?? runCheck(true),
+    /** Whether a newer release is downloading to replace the ready one. */
+    replacing: () =>
+      status.state === "ready" && replacement?.revision === revision,
     installAndRelaunch,
     dispose() {
       disposed = true;

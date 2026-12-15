@@ -76,6 +76,29 @@ it.each(["pubkey_already_bound", "identity_already_bound"])(
   },
 );
 
+it.each(["link", "earlier", "backup"])(
+  "keeps repair provenance only on the failed link step (%s)",
+  async (kind) => {
+    const setup = createSetup();
+    const pubkey = "ab".repeat(32);
+    const refused: SetupStep = {
+      label: "Refused",
+      ...(kind === "link"
+        ? { links: true }
+        : kind === "backup"
+          ? { backup: true }
+          : {}),
+      run: async () => {
+        throw Object.assign(new Error("Refused"), { repairPubkey: pubkey });
+      },
+    };
+    await setup.start([refused, { ...ok("Later link"), links: true }]);
+    const result = setup.snapshot();
+    if (kind === "link") expect(result).toHaveProperty("repairPubkey", pubkey);
+    else expect(result).not.toHaveProperty("repairPubkey");
+  },
+);
+
 it("reports an error as not retryable only when it says so", async () => {
   const setup = createSetup();
   await setup.start([flaky("Backing up", false).step]);

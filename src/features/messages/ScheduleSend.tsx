@@ -540,8 +540,9 @@ export function ComposerScheduledBar({
 }) {
   const state = useScheduled(scheduled);
   const view = useComposerScope();
-  const host = useComposerHost(view?.handle);
   const [open, setOpen] = useState(false);
+  // Finding the host reads layout, so measure only while the list needs it.
+  const host = useComposerHost(open ? view?.handle : undefined);
   const here = conversationSchedules(state.schedules, channelId, rootId);
   const visible = here.filter(needsAttention);
   if (!visible.length && !open) return null;

@@ -202,6 +202,25 @@ it("opens the pressed Channels row when it moves away under a still pointer, nev
   expect(onSelectDm).not.toHaveBeenCalled();
 });
 
+it("names a tile by its tooltip label when its title isn't plain text", async () => {
+  render(
+    <ChannelSidebarRow
+      channel={{ id: "dm", name: "Alice", channelType: "dm" }}
+      icon={<svg />}
+      tile={<span>A</span>}
+      title={<span>Alice, Helper</span>}
+      tooltip="Alice, with agents Helper"
+      onSelect={() => {}}
+      onPrepare={() => {}}
+      onHideDm={() => {}}
+    />,
+  );
+  await userEvent.setup().hover(screen.getByRole("button"));
+  expect(await screen.findByRole("tooltip")).toHaveTextContent(
+    "Alice, with agents Helper",
+  );
+});
+
 it("opens its conversation when a file drag rests on it, unless already open", () => {
   vi.useFakeTimers();
   try {
@@ -288,7 +307,7 @@ function RowButtonHarness({
         channelId="general"
         buttons={() =>
           (typeof eligible === "function" ? eligible() : eligible)
-            ? [{ key: "panel", text: "Lead", label: "New Lead", activate }]
+            ? [{ key: "panel", text: "Sketch", label: "New sketch", activate }]
             : []
         }
       />
@@ -322,14 +341,14 @@ it("lends the selected row its eligible channel menu buttons, which open their p
   const view = render(
     <RowButtonHarness eligible selected={false} activate={activate} />,
   );
-  expect(screen.queryByRole("button", { name: "New Lead" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "New sketch" })).toBeNull();
   view.rerender(
     <RowButtonHarness eligible={false} selected activate={activate} />,
   );
-  expect(screen.queryByRole("button", { name: "New Lead" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "New sketch" })).toBeNull();
   view.rerender(<RowButtonHarness eligible selected activate={activate} />);
-  const button = screen.getByRole("button", { name: "New Lead" });
-  expect(button).toHaveTextContent("Lead");
+  const button = screen.getByRole("button", { name: "New sketch" });
+  expect(button).toHaveTextContent("Sketch");
   await userEvent.setup().click(button);
   expect(activate).toHaveBeenCalledWith(button);
 });
@@ -341,15 +360,19 @@ it("reads its row buttons' eligibility again when pointed at or focused", () => 
   );
   const select = screen.getByRole("button", { name: "general" });
   const row = select.closest("[data-channel-sidebar-row]") as HTMLElement;
-  expect(screen.queryByRole("button", { name: "New Lead" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "New sketch" })).toBeNull();
   eligible = true;
   fireEvent.pointerEnter(row);
-  expect(screen.getByRole("button", { name: "New Lead" })).toBeInTheDocument();
+  expect(
+    screen.getByRole("button", { name: "New sketch" }),
+  ).toBeInTheDocument();
   eligible = false;
   fireEvent.pointerLeave(row);
   fireEvent.pointerEnter(row);
-  expect(screen.queryByRole("button", { name: "New Lead" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "New sketch" })).toBeNull();
   eligible = true;
   act(() => select.focus());
-  expect(screen.getByRole("button", { name: "New Lead" })).toBeInTheDocument();
+  expect(
+    screen.getByRole("button", { name: "New sketch" }),
+  ).toBeInTheDocument();
 });

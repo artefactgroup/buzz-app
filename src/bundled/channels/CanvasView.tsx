@@ -37,10 +37,12 @@ export function renderable(content: string) {
 export const CanvasMarkdown = memo(function CanvasMarkdown({
   content,
   openLink,
+  scope,
   codeBlocks,
 }: {
   content: string;
   openLink(url: string): boolean;
+  scope?: string | undefined;
   codeBlocks?: ContributionReader<CodeBlockRenderer> | undefined;
 }) {
   if (!renderable(content))
@@ -58,7 +60,7 @@ export const CanvasMarkdown = memo(function CanvasMarkdown({
       content={content}
       profile={DOCUMENT_PROFILE}
       components={sharedComponents}
-      capabilities={{ openLink, codeBlocks, copy: true }}
+      capabilities={{ openLink, scope, codeBlocks, copy: true }}
       scale="document"
     />
   );
@@ -71,6 +73,7 @@ export function CanvasView({
   busy,
   retry,
   openLink,
+  scope,
   codeBlocks,
   focusRef,
   retryRef,
@@ -83,6 +86,7 @@ export function CanvasView({
   busy: boolean;
   retry(): void;
   openLink(url: string): boolean;
+  scope?: string | undefined;
   codeBlocks?: ContributionReader<CodeBlockRenderer> | undefined;
   focusRef: Ref<HTMLElement>;
   retryRef: Ref<HTMLButtonElement>;
@@ -116,6 +120,7 @@ export function CanvasView({
           <CanvasMarkdown
             content={content}
             openLink={openLink}
+            scope={scope}
             codeBlocks={codeBlocks}
           />
         ) : (

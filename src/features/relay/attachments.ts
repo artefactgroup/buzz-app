@@ -1,6 +1,8 @@
 import {
+  audioUploadDemuxer,
   isHeic,
   isVoiceNote,
+  preparedAudioName,
   videoDemuxer,
   VIDEO_PREPARATION_MS,
 } from "./video-preparation.ts";
@@ -131,16 +133,21 @@ export function validateUploadResult(
 /** A file's name as relay filename metadata takes it: a basename capped at
  * 255 UTF-8 bytes. */
 export function attachmentName(file: string) {
+  const encoder = new TextEncoder();
+  const clean = Array.from(file, (char) =>
+    !safeAttachmentName(char) || char === "/" || char === "\\" ? " " : char,
+  ).join("");
+  // A capped name keeps its extension, which says how receivers read the
+  // file: a converted `.m4a` plays as audio rather than as a blank video.
+  const extension = /\.[A-Za-z0-9]{1,10}$/.exec(clean)?.[0] ?? "";
   let name = "";
-  let bytes = 0;
-  for (const char of file) {
-    const clean =
-      !safeAttachmentName(char) || char === "/" || char === "\\" ? " " : char;
-    bytes += new TextEncoder().encode(clean).length;
+  let bytes = encoder.encode(extension).length;
+  for (const char of clean.slice(0, clean.length - extension.length)) {
+    bytes += encoder.encode(char).length;
     if (bytes > 255) break;
-    name += clean;
+    name += char;
   }
-  return name.trim() || "File";
+  return `${name}${extension}`.trim() || "File";
 }
 /** An uploaded file's Markdown link: inline media embeds, others link. */
 export function attachmentMarkdown(
@@ -163,9 +170,9 @@ async function prepareMedia(
 ): Promise<File> {
   const header = new Uint8Array(await file.slice(0, 4096).arrayBuffer());
   signal.throwIfAborted();
-  const voice = isVoiceNote(file.name);
+  const voice =
+    isVoiceNote(file.name) || !!audioUploadDemuxer(file.name, header);
   const heic = !voice && isHeic(header, file.name);
-  if (voice && file.size > 128 * 1024 * 1024) throw new UploadError("size");
   if (!heic && !voice && !videoDemuxer(header)) {
     if (file.type.startsWith("video/")) throw new UploadError("video");
     return file;
@@ -214,10 +221,14 @@ async function prepareMedia(
   bounded.throwIfAborted();
   if (blob.size !== length) throw new UploadError("invalid");
   const name = file.name.replace(/\.[^.]+$/, "") || "Attachment";
-  return new File([blob], `${name}.${heic ? "jpg" : "mp4"}`, {
-    type,
-    lastModified: file.lastModified,
-  });
+  return new File(
+    [blob],
+    voice ? preparedAudioName(file.name) : `${name}.${heic ? "jpg" : "mp4"}`,
+    {
+      type,
+      lastModified: file.lastModified,
+    },
+  );
 }
 
 export function brokerUpload(

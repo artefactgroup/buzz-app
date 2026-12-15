@@ -514,15 +514,14 @@ pub(crate) async fn relay_agent_memories_read<R: tauri::Runtime>(
     else {
         return Err("Memory read cancelled".into());
     };
+    let _entry = super::ReadEntry(id);
     // Dropping the read stops its paging, and a running decode at its next
     // record.
-    let result = tokio::select! {
+    tokio::select! {
         biased;
         _ = cancelled => Err("Memory read cancelled".into()),
         result = read_agent_memories(&host, &fi, community, agent, slug, strong, on_page) => result,
-    };
-    super::read_cancels().finish(id);
-    result
+    }
 }
 
 /// Reads the listing; with `on_page`, each decoded page's new or changed

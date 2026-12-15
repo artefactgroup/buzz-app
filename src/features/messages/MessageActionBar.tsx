@@ -84,6 +84,7 @@ type Props = {
    * place, as ⋯ does, and Forward returns to ⋯. */
   withToolbar?: boolean | undefined;
   rowRef?: RefObject<HTMLDivElement | null>;
+  actionHeaderRef?: RefObject<HTMLElement | null> | undefined;
   messageId?: string;
   menuTriggerRef?: RefObject<HTMLButtonElement | null>;
   onSendToChannel?: (() => void) | undefined;
@@ -209,6 +210,7 @@ function MessageActionBarControls({
   messageId,
   menuTriggerRef,
   rowRef,
+  actionHeaderRef,
   host,
 }: Props & {
   /** A list's menu: selects the row under a press and releases it on close. */
@@ -236,6 +238,7 @@ function MessageActionBarControls({
     // and is seen out wherever the pointer or focus goes meanwhile. A refused
     // write releases it: the toast reports that. A menu copy never holds it.
     open || toolbarLink.pending || toolbarLink.copied,
+    actionHeaderRef,
   );
   const [copying, setCopying] = useState(false);
   const [notice, setNotice] = useState<{ text: string; error: boolean }>();

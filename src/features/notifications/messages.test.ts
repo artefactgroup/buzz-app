@@ -12,12 +12,16 @@ import {
   roster,
   signed,
   flush,
+  unsignedProfiles,
 } from "../relay/testing";
+import { PROFILE_CACHE_BASE } from "../relay/budget";
 import { eventDto } from "../relay/events";
+import { RECOVERY_DELAYS_MS } from "../relay/recovery";
 import { createHash } from "node:crypto";
 import { schnorr } from "@noble/curves/secp256k1.js";
 import { bytesToHex } from "nostr-tools/utils";
 import { cleanups, setup } from "./messages-testing";
+import { createQuietAgentRegistry } from "../relay/quiet-agents";
 
 afterEach(async () => {
   for (const stop of cleanups.splice(0)) await stop();
@@ -389,29 +393,109 @@ it("viewing suppression uses the shared lease, and suppressed candidates never b
   visible.dispose();
   view.dispose();
 });
-it("community switching stops new production but keeps prior scoped click intent", async () => {
+it("alerts for every community with a held session, selected or not, and a click opens the message in its own community", async () => {
   const h = await setup();
-  const row = h.make("fresh");
-  h.emit([row], "live");
+  const other = h.other();
+  // Channel ids repeat across communities; each alert keeps its own.
+  const elsewhere = h.make("from another community");
+  other.emit([elsewhere]);
   await vi.waitFor(() => expect(h.show).toHaveBeenCalledTimes(1));
-  h.deselect();
   h.click();
-  // The real host navigation will select/check the target community and channel;
-  // this service must not silently discard it because another community is selected.
   expect(h.navigation.navigation.snapshot().entry.target).toMatchObject({
     kind: "conversation",
-    messageId: row.id,
-    scope: { viewer: h.viewer.pubkey },
+    channelId: "room",
+    messageId: elsewhere.id,
+    scope: { viewer: h.viewer.pubkey, communityOrigin: other.origin },
   });
-  h.emit([h.make("unselected")], "live");
+  // With no community selected, both still alert.
+  h.deselect();
+  h.emit([h.make("from the first community")], "live");
+  await vi.waitFor(() => expect(h.show).toHaveBeenCalledTimes(2));
+  other.emit([h.make("another from the second")]);
+  await vi.waitFor(() => expect(h.show).toHaveBeenCalledTimes(3));
+  // A community whose session is no longer held gets none.
+  other.release();
+  other.emit([h.make("after its session closed")]);
   await flush();
-  expect(h.show).toHaveBeenCalledTimes(1);
+  expect(h.show).toHaveBeenCalledTimes(3);
+});
+it.each([
+  ["reads", false],
+  ["retries a failed read of", true],
+])(
+  "a thread reply from a held community that was never selected alerts once its own connection %s its preferences",
+  async (_, fails) => {
+    const decode = vi.fn<SidebarDecoder>().mockResolvedValue({
+      sections: [],
+      assignments: {},
+      starred: [],
+      muted: [],
+    });
+    if (fails)
+      decode.mockRejectedValueOnce(new TypeError("network unavailable"));
+    const h = await setup();
+    const other = h.other({ decode });
+    const preferences = other.session.sidebarPreferences;
+    await flush();
+    // Not selected and no sidebar mounted, so nothing has asked for them.
+    expect(preferences.snapshot().status).toBe("idle");
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    cleanups.push(() => vi.useRealTimers());
+    other.connect();
+    await vi.advanceTimersByTimeAsync(0);
+    const now = Math.floor(Date.now() / 1000);
+    const root = message(h.viewer, "room", "root", now - 1);
+    other.emit([root], "replay");
+    other.emit([
+      message(h.peer, "room", "reply", now, [["e", root.id, "", "reply"]]),
+    ]);
+    await vi.advanceTimersByTimeAsync(0);
+    if (fails) {
+      expect(preferences.snapshot()).toMatchObject({
+        status: "error",
+        transient: true,
+      });
+      expect(h.show).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(RECOVERY_DELAYS_MS[0] ?? 0);
+    }
+    await vi.waitFor(() => expect(h.show).toHaveBeenCalledOnce());
+    expect(h.show.mock.calls[0]?.[0].body).toBe("reply");
+  },
+);
+it("a thread reply alerts for a community selected after its session was held, before its connection is established", async () => {
+  const h = await setup();
+  const other = h.other({
+    decode: async () => ({
+      sections: [],
+      assignments: {},
+      starred: [],
+      muted: [],
+    }),
+  });
+  await flush();
+  expect(other.session.sidebarPreferences.snapshot().status).toBe("idle");
+  other.select();
+  const now = Math.floor(Date.now() / 1000);
+  const root = message(h.viewer, "room", "root", now - 1);
+  other.emit([root], "replay");
+  other.emit([
+    message(h.peer, "room", "reply", now, [["e", root.id, "", "reply"]]),
+  ]);
+  await vi.waitFor(() => expect(h.show).toHaveBeenCalledOnce());
+  expect(h.show.mock.calls[0]?.[0].body).toBe("reply");
 });
 it("revalidates the plugin Dock count on access and selected-session changes", async () => {
   const h = await setup();
   const revalidate = vi.spyOn(h.notifications, "revalidateDockBadge");
   h.emit([roster(h.relay, "room", [], Math.floor(Date.now() / 1000) + 1)]);
   await vi.waitFor(() => expect(revalidate).toHaveBeenCalled());
+  // The selected community's connection drops, is ready again, and then is
+  // ready on a new session.
+  for (const change of [h.drop, h.restore, () => h.restore(true)]) {
+    revalidate.mockClear();
+    change();
+    expect(revalidate).toHaveBeenCalled();
+  }
   revalidate.mockClear();
   h.deselect();
   expect(revalidate).toHaveBeenCalled();
@@ -466,7 +550,7 @@ it.each([
   "revoked",
   "muted",
   "viewed",
-  "switched",
+  "released",
 ] as const)(
   "a loading live candidate stays quiet after readiness when %s",
   async (condition) => {
@@ -489,7 +573,7 @@ it.each([
         h.emit([roster(h.relay, "room", [], Math.floor(now / 1000))]);
       if (condition === "muted")
         h.notifications.updatePreferences({ enabled: false });
-      if (condition === "switched") h.deselect();
+      if (condition === "released") h.release();
       if (condition === "viewed") {
         const lease = h.owner.session.unread.reading("room");
         lease.view([row.id], () => true);
@@ -611,6 +695,13 @@ it.each([
           : "Pinky replied in #Room",
       body: "A new reply",
     });
+    // A page may claim the thread a reply's alert opens, as it may a link.
+    h.click();
+    expect(h.navigation.navigation.snapshot().entry.target).toMatchObject(
+      category === "thread"
+        ? { messageId: row.id, threadRootId: root.id, messageLink: "thread" }
+        : { messageId: row.id },
+    );
   },
 );
 
@@ -637,6 +728,11 @@ it("classifies p-tagged DM messages as direct, not mention", async () => {
   expect(h.show.mock.calls[0]?.[0].title).toBe(
     "Pinky sent you a direct message",
   );
+  // A top-level DM opens in the conversation's timeline, never as a thread.
+  h.click();
+  const target = h.navigation.navigation.snapshot().entry.target;
+  expect(target).toMatchObject({ channelId: "room", context: "channel" });
+  expect(target).not.toHaveProperty("threadRootId");
 });
 
 function deferred() {
@@ -704,7 +800,7 @@ it.each([
   },
 );
 
-it.each(["failed", "cancelled", "switched", "disposed"] as const)(
+it.each(["failed", "cancelled", "disposed"] as const)(
   "remote marker observation keeps candidates quiet when %s",
   async (condition) => {
     const marker = deferred();
@@ -724,7 +820,6 @@ it.each(["failed", "cancelled", "switched", "disposed"] as const)(
             ? new Error("decode unavailable")
             : new DOMException("cancelled", "AbortError"),
         );
-      if (condition === "switched") h.deselect();
       if (condition === "disposed") h.stop();
       marker.release();
       await vi.waitFor(() =>
@@ -1054,8 +1149,14 @@ it.each([true, false])(
       ).toBeUndefined(),
     );
     await flush();
-    if (own) await vi.waitFor(() => expect(h.show).toHaveBeenCalledOnce());
-    else expect(h.show).not.toHaveBeenCalled();
+    if (own) {
+      await vi.waitFor(() => expect(h.show).toHaveBeenCalledOnce());
+      // Its root was unknown on arrival: the reply never opens in the timeline.
+      h.click();
+      expect(
+        h.navigation.navigation.snapshot().entry.target,
+      ).not.toHaveProperty("context");
+    } else expect(h.show).not.toHaveBeenCalled();
   },
 );
 
@@ -1089,6 +1190,10 @@ it("explicit thread choices decide reply alerts; mentions still alert", async ()
     h.emit([answer(mine, "muted")], "live");
     h.emit([answer(followed, "followed")], "live");
     await vi.waitFor(() => expect(h.show).toHaveBeenCalledOnce());
+    h.click();
+    const target = h.navigation.navigation.snapshot().entry.target;
+    expect(target).toMatchObject({ threadRootId: followed.id });
+    expect(target).not.toHaveProperty("context");
     h.emit([answer(mine, "mention", [["p", h.viewer.pubkey]])], "live");
     await vi.waitFor(() => expect(h.show).toHaveBeenCalledTimes(2));
     expect(h.show.mock.calls.map(([alert]) => alert.body)).toEqual([
@@ -1268,6 +1373,512 @@ it("does not treat an agent whose owner claim fails verification as the viewer's
   h.emit([agentProfile(h.peer, h.viewer, "Claims you", forger)]);
   await flush();
   h.emit([h.make("@you forged owner")], "live");
+  await flush();
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  expect(h.show).not.toHaveBeenCalled();
+});
+
+/** One plugin-shaped list naming a channel (`room` unless given), whose
+ * mention mode can change. */
+function quietRoom(channelId = "room") {
+  let mentions: "quiet" | "count" = "quiet";
+  const listeners = new Set<() => void>();
+  const registry = createQuietAgentRegistry({
+    snapshot: () => [
+      {
+        id: "conversations",
+        key: "example-ci/conversations",
+        pluginId: "example-ci",
+        revision: "1",
+        conversations: () => [{ channelId }],
+        mentionsOfMe: () => mentions,
+        subscribe(listener: () => void) {
+          listeners.add(listener);
+          return () => void listeners.delete(listener);
+        },
+      },
+    ],
+    subscribe: () => () => {},
+  });
+  cleanups.push(() => registry.dispose());
+  return {
+    registry,
+    count() {
+      mentions = "count";
+      for (const listener of [...listeners]) listener();
+    },
+    quiet() {
+      mentions = "quiet";
+      for (const listener of [...listeners]) listener();
+    },
+  };
+}
+
+it("agents never alert where a plugin made them quiet; people do, and counted mentions pass as the agent's", async () => {
+  const quiet = quietRoom();
+  const h = await setup(
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    false,
+    quiet.registry,
+  );
+  const mine = keypair();
+  const person = keypair();
+  h.emit([
+    agentProfile(mine, h.viewer, "Mine"),
+    profile(person, { name: "Pat" }),
+  ]);
+  // The owner attestation verifies asynchronously.
+  await vi.waitFor(() =>
+    expect(h.owner.session.profiles.owner?.(mine.pubkey)).toBe(h.viewer.pubkey),
+  );
+  h.emit([h.make("@you from my agent", 0, mine)], "live");
+  h.emit([h.make("@you from a person", 0, person)], "live");
+  await vi.waitFor(() => expect(h.show).toHaveBeenCalledTimes(1));
+  expect(h.show.mock.calls[0]?.[0].title).toContain("Pat mentioned you");
+
+  quiet.count();
+  // Signed by the viewer, relaying the agent's text: the agent's mention.
+  h.emit(
+    [
+      message(h.viewer, "room", "@you relayed", Math.floor(Date.now() / 1000), [
+        ["p", h.viewer.pubkey],
+        ["relayed-from", mine.pubkey],
+      ]),
+    ],
+    "live",
+  );
+  await vi.waitFor(() => expect(h.show).toHaveBeenCalledTimes(2));
+  expect(h.show.mock.calls[1]?.[0].title).toContain("Mine mentioned you");
+  // "Messages from your agents" still decides.
+  h.notifications.updatePreferences({
+    categories: {
+      ...h.notifications.snapshot().preferences.categories,
+      "own-agent-messages": false,
+    },
+  });
+  h.emit([h.make("@you counted, setting off", 0, mine)], "live");
+  await flush();
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  expect(h.show).toHaveBeenCalledTimes(2);
+});
+
+it("quieting mentions cancels an alert waiting on permission, even after counting again", async () => {
+  const quiet = quietRoom();
+  const h = await setup(
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    false,
+    quiet.registry,
+  );
+  quiet.count();
+  const mine = keypair();
+  h.emit([agentProfile(mine, h.viewer, "Mine")]);
+  await vi.waitFor(() =>
+    expect(h.owner.session.profiles.owner?.(mine.pubkey)).toBe(h.viewer.pubkey),
+  );
+  let release!: (permission: "granted") => void;
+  h.permission.mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        release = resolve;
+      }),
+  );
+  const person = keypair();
+  h.emit([profile(person, { name: "Pat" })]);
+  h.emit([h.make("@you cancelled", 2, mine)], "live");
+  await vi.waitFor(() => expect(release).toBeTypeOf("function"));
+  // A newer person's message keeps Recent where it is through the switch.
+  h.emit([h.make("newer", 0, person)], "live");
+  await flush();
+  try {
+    quiet.quiet();
+    quiet.count();
+  } finally {
+    release("granted");
+  }
+  // A fresh candidate drains the presentation turn after permission resolves.
+  h.emit([h.make("@you fresh", 0, mine)], "live");
+  const bodies = () => h.show.mock.calls.map(([item]) => item.body);
+  await vi.waitFor(() =>
+    expect(bodies().some((body) => body?.includes("fresh"))).toBe(true),
+  );
+  expect(bodies().some((body) => body?.includes("cancelled"))).toBe(false);
+});
+
+it("quieting mentions cancels an alert waiting on its agent's Solo publish, even after counting again", async () => {
+  const quiet = quietRoom();
+  const h = await setup(
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    false,
+    quiet.registry,
+  );
+  quiet.count();
+  h.emit([agentProfile(h.peer, h.viewer, "Mine")]);
+  await vi.waitFor(() =>
+    expect(h.owner.session.profiles.owner?.(h.peer.pubkey)).toBe(
+      h.viewer.pubkey,
+    ),
+  );
+  const run = h.activity.begin({
+    scope: `https://relay.example.com:${h.viewer.pubkey}`,
+    agent: h.peer.pubkey,
+    channelId: "room",
+    messageId: "request",
+    threadRootId: "request",
+    soloChat: true,
+  });
+  run.started();
+  const sent = run.sending();
+  // An unrelated mention waits on the in-flight publish.
+  h.emit([h.make("@you cancelled", 1)], "live");
+  await flush();
+  quiet.quiet();
+  quiet.count();
+  run.reply(h.make("Actual reply").id);
+  sent();
+  run.finish({ ok: true });
+  h.emit([h.make("@you fresh")], "live");
+  const bodies = () => h.show.mock.calls.map(([item]) => item.body);
+  await vi.waitFor(() =>
+    expect(bodies().some((body) => body?.includes("fresh"))).toBe(true),
+  );
+  expect(bodies().some((body) => body?.includes("cancelled"))).toBe(false);
+});
+
+it("a relayed counted mention alerts once its agent's attestation verifies", async () => {
+  const quiet = quietRoom();
+  const h = await setup(
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    false,
+    quiet.registry,
+  );
+  quiet.count();
+  const mine = keypair();
+  // The agent's profile and attestation arrive after its relayed mention.
+  h.emit(
+    [
+      message(h.viewer, "room", "@you relayed", Math.floor(Date.now() / 1000), [
+        ["p", h.viewer.pubkey],
+        ["relayed-from", mine.pubkey],
+      ]),
+    ],
+    "live",
+  );
+  await flush();
+  expect(h.show).not.toHaveBeenCalled();
+  // A relayed reply whose root is outside the window waits on the same
+  // attestation, and still opens its reply once it alerts.
+  const root = "a".repeat(64);
+  h.emit(
+    [
+      message(
+        h.viewer,
+        "room",
+        "@you in thread",
+        Math.floor(Date.now() / 1000),
+        [
+          ["e", root, "", "root"],
+          ["e", root, "", "reply"],
+          ["p", h.viewer.pubkey],
+          ["relayed-from", mine.pubkey],
+        ],
+      ),
+    ],
+    "live",
+  );
+  await flush();
+  expect(h.show).not.toHaveBeenCalled();
+  h.emit([agentProfile(mine, h.viewer, "Mine")]);
+  await vi.waitFor(() => expect(h.show).toHaveBeenCalledTimes(2));
+  expect(h.show.mock.calls[0]?.[0].title).toContain("Mine mentioned you");
+  h.show.mock.calls.find(([item]) => item.body?.includes("in thread"))?.[1]();
+  expect(h.navigation.navigation.snapshot().entry.target).not.toHaveProperty(
+    "context",
+  );
+});
+
+it("a counted relay never alerts as the viewer's once its agent loses its owner attestation", async () => {
+  const quiet = quietRoom();
+  const h = await setup(
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    false,
+    quiet.registry,
+  );
+  quiet.count();
+  const mine = keypair();
+  h.emit([agentProfile(mine, h.viewer, "Mine")]);
+  await vi.waitFor(() =>
+    expect(h.owner.session.profiles.owner?.(mine.pubkey)).toBe(h.viewer.pubkey),
+  );
+  h.notifications.updatePreferences({
+    categories: {
+      ...h.notifications.snapshot().preferences.categories,
+      "own-agent-messages": false,
+    },
+  });
+  const now = Math.floor(Date.now() / 1000);
+  const relayed = message(h.viewer, "room", "@you relayed", now, [
+    ["p", h.viewer.pubkey],
+    ["relayed-from", mine.pubkey],
+  ]);
+  // Unread keeps it as the verified agent's counted mention.
+  h.emit([relayed], "replay");
+  await flush();
+  // A newer profile drops the owner attestation before the same event
+  // arrives live, still inside the alert window.
+  h.emit([profile(mine, { name: "Mine", is_agent: true }, now + 60)]);
+  await vi.waitFor(() =>
+    expect(h.owner.session.profiles.owner?.(mine.pubkey)).toBeUndefined(),
+  );
+  h.emit([relayed], "live");
+  h.emit([h.make("@you fresh", 0, keypair())], "live");
+  const bodies = () => h.show.mock.calls.map(([item]) => item.body);
+  await vi.waitFor(() =>
+    expect(bodies().some((body) => body?.includes("fresh"))).toBe(true),
+  );
+  expect(bodies().some((body) => body?.includes("relayed"))).toBe(false);
+});
+
+it("a counted relay alerts after its agent's profile leaves the cache and is read again", async () => {
+  const quiet = quietRoom();
+  const h = await setup(
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    false,
+    quiet.registry,
+  );
+  quiet.count();
+  const mine = keypair();
+  const attested = agentProfile(mine, h.viewer, "Mine");
+  h.emit([attested]);
+  await vi.waitFor(() =>
+    expect(h.owner.session.profiles.owner?.(mine.pubkey)).toBe(h.viewer.pubkey),
+  );
+  const relayed = message(
+    h.viewer,
+    "room",
+    "@you relayed",
+    Math.floor(Date.now() / 1000),
+    [
+      ["p", h.viewer.pubkey],
+      ["relayed-from", mine.pubkey],
+    ],
+  );
+  // Unread keeps it as the verified agent's counted mention.
+  h.emit([relayed], "replay");
+  await flush();
+  // Newer profiles push the agent's out of the cache; the relay still has it.
+  h.query.mockImplementation(async (filters) =>
+    filters.some(
+      (filter) =>
+        filter.kinds?.includes(0) && filter.authors?.includes(mine.pubkey),
+    )
+      ? [attested]
+      : [],
+  );
+  h.emit(unsignedProfiles(PROFILE_CACHE_BASE));
+  await vi.waitFor(() =>
+    expect(h.owner.session.profiles.owner?.(mine.pubkey)).toBeUndefined(),
+  );
+  h.emit([relayed], "live");
+  await vi.waitFor(() =>
+    expect(
+      h.show.mock.calls.some(([item]) => item.body?.includes("relayed")),
+    ).toBe(true),
+  );
+});
+
+it("quieting mentions cancels the viewer's relay waiting on its agent's attestation, even after counting again", async () => {
+  const quiet = quietRoom();
+  const h = await setup(
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    false,
+    quiet.registry,
+  );
+  quiet.count();
+  const mine = keypair();
+  // The viewer's own profile read stays open, so the alert waits on it.
+  const held: (() => void)[] = [];
+  h.query.mockImplementation(async (filters) => {
+    if (
+      filters.some(
+        (filter) =>
+          filter.kinds?.includes(0) &&
+          filter.authors?.includes(h.viewer.pubkey),
+      )
+    )
+      await new Promise<void>((resolve) => held.push(resolve));
+    return [];
+  });
+  h.emit(
+    [
+      message(
+        h.viewer,
+        "room",
+        "@you cancelled",
+        Math.floor(Date.now() / 1000),
+        [
+          ["p", h.viewer.pubkey],
+          ["relayed-from", mine.pubkey],
+        ],
+      ),
+    ],
+    "live",
+  );
+  await vi.waitFor(() => expect(held.length).toBeGreaterThan(0));
+  quiet.quiet();
+  quiet.count();
+  h.emit([agentProfile(mine, h.viewer, "Mine")]);
+  await vi.waitFor(() =>
+    expect(h.owner.session.profiles.owner?.(mine.pubkey)).toBe(h.viewer.pubkey),
+  );
+  for (const release of held.splice(0)) release();
+  h.emit([h.make("@you fresh", 0, mine)], "live");
+  const bodies = () => h.show.mock.calls.map(([item]) => item.body);
+  await vi.waitFor(() =>
+    expect(bodies().some((body) => body?.includes("fresh"))).toBe(true),
+  );
+  expect(bodies().some((body) => body?.includes("cancelled"))).toBe(false);
+});
+
+it.each([
+  [
+    "outside a quiet conversation, as the teammate's own mention",
+    "elsewhere",
+    1,
+  ],
+  ["inside one, as another person's agent's", "room", 0],
+] as const)(
+  "a teammate's relayed agent mention alerts %s",
+  async (_where, named, alerts) => {
+    const quiet = quietRoom(named);
+    quiet.count();
+    const h = await setup(
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      false,
+      quiet.registry,
+    );
+    const teammate = keypair();
+    const theirs = keypair();
+    h.emit([
+      profile(teammate, { name: "Pat" }),
+      agentProfile(theirs, teammate, "Theirs"),
+    ]);
+    // The owner attestation verifies asynchronously.
+    await vi.waitFor(() =>
+      expect(h.owner.session.profiles.owner?.(theirs.pubkey)).toBe(
+        teammate.pubkey,
+      ),
+    );
+    h.emit(
+      [
+        message(
+          teammate,
+          "room",
+          "@you relayed",
+          Math.floor(Date.now() / 1000),
+          [
+            ["p", h.viewer.pubkey],
+            ["relayed-from", theirs.pubkey],
+          ],
+        ),
+      ],
+      "live",
+    );
+    h.emit([h.make("@you from a person", 0, keypair())], "live");
+    await vi.waitFor(() => expect(h.show).toHaveBeenCalledTimes(alerts + 1));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(h.show).toHaveBeenCalledTimes(alerts + 1);
+    if (alerts)
+      expect(
+        h.show.mock.calls.some(([alert]) =>
+          alert.title.includes("Pat mentioned you"),
+        ),
+      ).toBe(true);
+  },
+);
+
+it("drops a waiting alert once a teammate's relay verifies as their agent's", async () => {
+  const quiet = quietRoom();
+  quiet.count();
+  const h = await setup(
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    false,
+    quiet.registry,
+  );
+  const teammate = keypair();
+  const theirs = keypair();
+  let release!: (events: ReturnType<typeof profile>[]) => void;
+  h.query.mockImplementationOnce(
+    () => new Promise<never[]>((resolve) => (release = resolve as never)),
+  );
+  h.emit(
+    [
+      message(teammate, "room", "@you relayed", Math.floor(Date.now() / 1000), [
+        ["p", h.viewer.pubkey],
+        ["relayed-from", theirs.pubkey],
+      ]),
+    ],
+    "live",
+  );
+  await vi.waitFor(() => expect(release).toBeDefined());
+  // The agent's attestation verifies while the alert waits on the signer.
+  h.emit([agentProfile(theirs, teammate, "Theirs")]);
+  await vi.waitFor(() =>
+    expect(h.owner.session.profiles.owner?.(theirs.pubkey)).toBe(
+      teammate.pubkey,
+    ),
+  );
+  release([profile(teammate, { name: "Pat" })]);
+  await flush();
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  expect(h.show).not.toHaveBeenCalled();
+});
+
+it("drops an alert waiting on a profile that makes its sender an agent where agents are quiet", async () => {
+  const quiet = quietRoom();
+  const h = await setup(
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    false,
+    quiet.registry,
+  );
+  const late = keypair();
+  let release!: (events: ReturnType<typeof profile>[]) => void;
+  h.query.mockImplementationOnce(
+    () => new Promise<never[]>((resolve) => (release = resolve as never)),
+  );
+  h.emit([h.make("@you from a late-loading agent", 0, late)], "live");
+  await vi.waitFor(() => expect(release).toBeDefined());
+  // The viewer's own agent, which alerts outside the quiet conversation.
+  release([agentProfile(late, h.viewer, "Late")]);
   await flush();
   await new Promise((resolve) => setTimeout(resolve, 50));
   expect(h.show).not.toHaveBeenCalled();

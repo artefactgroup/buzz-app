@@ -58,9 +58,10 @@ it("reads each author's profile once before naming them", async () => {
   const name = await readAuthorNames({ profiles, authorNames }, [
     message(alice),
     message(bob),
-    message(alice),
+    // And the agent a message names as relayed from.
+    { ...message(alice, [["relayed-from", relay]]), kind: 9 },
   ]);
-  expect(profiles).toHaveBeenCalledExactlyOnceWith([alice, bob]);
+  expect(profiles).toHaveBeenCalledExactlyOnceWith([alice, bob, relay]);
   expect(name(alice)).toEqual({ display_name: "Alice" });
   expect(name(bob)).toBeUndefined();
 });

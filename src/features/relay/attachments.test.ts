@@ -313,6 +313,7 @@ it("keeps filename metadata within the relay basename and UTF-8 byte rules", () 
   for (const name of [
     "folder/name\\other\u0085.pdf",
     "📎".repeat(100),
+    `${"音".repeat(90)}.m4a`,
     " /\\\u0085 ",
   ]) {
     const result = attachmentMessage("", [{ ...descriptor, name }], origin);
@@ -324,6 +325,7 @@ it("keeps filename metadata within the relay basename and UTF-8 byte rules", () 
     expect(value).not.toContain("/");
     expect(value).not.toContain("\\");
     expect(value).not.toContain("\u0085");
+    if (name.endsWith(".m4a")) expect(value).toMatch(/^音+\.m4a$/);
   }
 });
 
@@ -376,6 +378,39 @@ it("uploads prepared video bytes rather than the original, preserving the prepar
     new AbortController().signal,
   );
   expect(result.size).toBe(converted.length);
+  expect(calls).toEqual(["/api/relay/prepare-media", "/api/relay/upload"]);
+});
+
+it("converts dropped audio files and uploads them as .m4a", async () => {
+  const source = new File(
+    [new TextEncoder().encode("RIFF\0\0\0\0WAVEfmt ")],
+    "Take 3.wav",
+    { type: "audio/wav" },
+  );
+  const converted = new Uint8Array([
+    0, 0, 0, 24, 102, 116, 121, 112, 105, 115, 111, 109,
+  ]);
+  const calls: string[] = [];
+  vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+    calls.push(url);
+    if (url.endsWith("/prepare-media"))
+      return new Response(converted, {
+        headers: {
+          "Content-Type": "video/mp4",
+          "Content-Length": String(converted.length),
+        },
+      });
+    expect((init.body as File).name).toBe("Take 3.m4a");
+    return Response.json({
+      ...descriptor,
+      type: "video/mp4",
+      size: converted.length,
+    });
+  });
+  await brokerUpload("/api/relay", origin)(
+    source,
+    new AbortController().signal,
+  );
   expect(calls).toEqual(["/api/relay/prepare-media", "/api/relay/upload"]);
 });
 

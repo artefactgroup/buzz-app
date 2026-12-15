@@ -142,16 +142,13 @@ provider's `fetchModels`, so list every model in `models`.
 A provider takes the place of any with the same `id`, whether one of Pi's own
 or one from a package earlier in the list, so give yours an `id` of its own.
 
-Buzz's provider settings take only API keys. For a provider whose sign-in
-opens a browser:
-
-- Give its `auth` an `oauth` method too, which Buzz uses to refresh the
-  sign-in.
-- Sign in with `pi`: run `pi`, then `/login`. `pi` signs in only to providers
-  it has, so the package must also register the provider, with the same `id`,
-  in a `pi.extensions` entry. Pi's
-  [custom provider guide](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/custom-provider.md#provide-authentication)
-  shows how.
+A provider whose `auth` has an `oauth` method signs in from Buzz's Provider and
+model dialog: Buzz asks its questions and opens the page it gives. To sign in
+with `pi` too, run `pi`, then `/login`. `pi` signs in only to providers it has,
+so the package must also register the provider, with the same `id`, in a
+`pi.extensions` entry. Pi's
+[custom provider guide](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/custom-provider.md#provide-authentication)
+shows how.
 
 Buzz and `pi` share Pi's `auth.json`, so a sign-in or key saved in one works in
 both.

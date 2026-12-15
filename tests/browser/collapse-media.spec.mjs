@@ -295,12 +295,17 @@ test("reveals one control per group in the channel and in a thread reply", async
 });
 
 async function clickPreviewCenter(page, preview, hide, mouseButton = "left") {
-  const media = await box(preview);
-  const x = media.left + media.width / 2;
-  const y = media.top + media.height / 2;
-  await page.mouse.move(x, y);
+  const { width, height } = await box(preview);
+  // A raw mouse move accepts a center hidden behind the composer. Let locator
+  // actionability scroll and hit-test that exact point before checking Hide.
+  await preview.hover({ position: { x: width / 2, y: height / 2 } });
   await expect.poll(() => opacity(hide)).toBe(1);
-  await page.mouse.click(x, y, { button: mouseButton });
+  const media = await box(preview);
+  await page.mouse.click(
+    media.left + media.width / 2,
+    media.top + media.height / 2,
+    { button: mouseButton },
+  );
 }
 
 for (const [width, scale] of [
@@ -401,7 +406,7 @@ test("keeps corner placement on wide short and narrow tall previews, including R
   page,
   app,
 }, info) => {
-  const { row, append } = await openMediaFixture(page, app);
+  const { row, append, history } = await openMediaFixture(page, app);
   await page.locator("html").evaluate((html) => {
     html.dir = "rtl";
   });
@@ -421,6 +426,9 @@ test("keeps corner placement on wide short and narrow tall previews, including R
     await expect(preview).toHaveAttribute("data-image-ready", "true");
     await preview.scrollIntoViewIfNeeded();
     await hoverMessage(target);
+    // Hovering the caption can scroll the preview back behind the composer.
+    await preview.scrollIntoViewIfNeeded();
+    await settle(page, history);
     await clickPreviewCenter(page, preview, hide);
     await expect(viewer).toBeVisible();
     await page.keyboard.press("Escape");

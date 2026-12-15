@@ -117,6 +117,7 @@ it("keeps one provider footer across tabs and measures its changing height for t
     snapshot: () => ({ agents: [agent] }),
     configHistory: () => undefined,
     agentSync: () => undefined,
+    memoryEditable: () => false,
     addedTabs: () => [],
     memberships: () => [],
   } as unknown as Agents;
@@ -287,6 +288,7 @@ it.each([
       snapshot: () => ({ agents: [agent] }),
       configHistory: () => undefined,
       agentSync: () => undefined,
+      memoryEditable: () => false,
       addedTabs: () => [],
       memberships: () => [],
     } as unknown as Agents;
@@ -499,6 +501,7 @@ it("shows every affected community with unsaved shared settings and submits the 
     snapshot: () => ({ agents: [agent] }),
     configHistory: () => undefined,
     agentSync: () => undefined,
+    memoryEditable: () => false,
     addedTabs: () => [],
     avatarSources: noAvatarSources.avatarSources,
     registerTab: () => {},

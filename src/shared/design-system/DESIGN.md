@@ -55,7 +55,7 @@ caret stays visible.
 Use `in-flow` to keep actions clear of the title and any accessory. Heading
 hover or keyboard focus reveals actions in place of passive metadata while
 the accessory stays mounted. Keep the Actions menu beside the title on touch.
-When there is no room for a separate New task button, keep New task in the
+When there is no room for a separate create button, keep its action in the
 menu.
 
 ## Inline panel sheets
@@ -105,11 +105,24 @@ composer start them at the start edge. In the composer, a draft's link cards
 lead its attachment row, which keeps its images and videos as compact tiles.
 File and audio chips take the small slot; a chip whose upload failed leaves
 it, so its error and recovery fit.
+In a sent message, a card with its row to itself grows up to 40rem, or the
+row's width if less, at its usual height: a `SmallCard` to what its text
+needs, so its width can change as its text loads, and a large card to the
+full 40rem. A small card that draws itself keeps the small slot's width.
+Beside another card, or in the composer, nothing grows. A card that reports
+empty, or is hidden, doesn't count as beside.
+
+A file card that opens a preview has up to two trailing buttons: Download and
+one the renderer adds, such as Copy. They share one shape and the card's
+inset, and show on hover or keyboard focus, always on touch screens. This is
+the only rail card with two.
 
 - Draw cards with [`SmallCard`](../../features/messages/SmallCard.tsx), built
-  on `ContentCard`: a 40px tile, a one-line title, one caption line, an
-  optional status pill and at most one trailing action. Long text ends in an
-  ellipsis; nothing wraps.
+  on `ContentCard`: an optional 40px tile, a one-line title, one caption
+  line, an optional status pill and at most one trailing action. Leave the
+  tile out when there's no picture or mark worth showing, and the text takes
+  its width. The pill takes `Badge`'s tones; use `danger` only for a failure
+  the viewer should notice. Long text ends in an ellipsis; nothing wraps.
 - A card fills its slot and is its final size on the first frame: the loading
   state has the same lines and the same tile as the loaded one.
 - The top-right 28px corner holds the remove control when the card can be
@@ -133,6 +146,15 @@ player's controls while the photos open the gallery; videos with no photo
 beside them keep their full-size players, and a lone photo keeps its own
 frame, so a small one isn't enlarged nor a panorama cropped. Hosts with no
 gallery, forwards and the details reader keep the attachment list.
+
+A rail renderer's `sizes(url)` can let a link's card draw large: 15rem
+(`--rail-large-height`) tall and as wide as its declared shape held between
+0.6 and 2, narrowed to the column. A card is large when it can only be
+large or prefers large, and small otherwise. Large cards get a rail of their
+own, so small cards, file and audio cards included, never sit beside one: in
+a message the large rail comes after the photos and the small rail, and in
+the composer it sits above the draft's other attachments. The size comes from what the renderers
+declare, so it is right on the first frame and never changes.
 
 ## Introductions
 

@@ -8,6 +8,7 @@ import {
   openGitHubLinksInBuzz,
   setOpenGitHubLinksInBuzz,
 } from "./link-preference";
+import { setOpenLinksInBrowser } from "../../features/browser/link-preference";
 
 afterEach(() => {
   cleanup();
@@ -75,6 +76,23 @@ it("retains the saved choice on write failure and allows retry", async () => {
   await userEvent.click(screen.getByRole("switch"));
   expect(screen.getByRole("switch")).not.toBeChecked();
   expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+});
+
+it("shows GitHub links off and locked while all links open in the browser", () => {
+  setOpenLinksInBrowser(true);
+  try {
+    render(<LinkSettings active={() => true} />);
+    const toggle = screen.getByRole("switch", {
+      name: "Open GitHub links in Buzz",
+    });
+    expect(toggle).not.toBeChecked();
+    expect(toggle).toHaveAttribute("aria-disabled", "true");
+    act(() => setOpenLinksInBrowser(false));
+    expect(toggle).toBeChecked();
+    expect(toggle).not.toHaveAttribute("aria-disabled");
+  } finally {
+    setOpenLinksInBrowser(false);
+  }
 });
 
 it("does not save through an inactive settings contribution", async () => {

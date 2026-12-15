@@ -55,8 +55,8 @@ impl PreparationError {
 // The frontend owns container recognition. The host accepts only this fixed
 // mode table, never paths, URLs or caller-provided ffmpeg arguments. ffmpeg's
 // fixed demuxer validates the actual input; header sniffing is not a sandbox.
-fn allowed_mode(mode: &str, size: usize) -> Option<(&'static str, bool, bool)> {
-    let result = match mode {
+fn allowed_mode(mode: &str) -> Option<(&'static str, bool, bool)> {
+    Some(match mode {
         "image:mov" => ("mov", true, false),
         "video:mov" => ("mov", false, false),
         "video:avi" => ("avi", false, false),
@@ -75,11 +75,7 @@ fn allowed_mode(mode: &str, size: usize) -> Option<(&'static str, bool, bool)> {
         "voice:amr" => ("amr", false, true),
         "voice:mov" => ("mov", false, true),
         _ => return None,
-    };
-    if result.2 && size > 128 * 1024 * 1024 {
-        return None;
-    }
-    Some(result)
+    })
 }
 
 pub(crate) fn ffmpeg_command(program: &Path) -> Command {
@@ -372,12 +368,11 @@ async fn prepare_file_with_program(
     if size == 0 || size > MAX_INPUT {
         return Err(PreparationError::Size);
     }
-    let (demuxer, image, voice) =
-        allowed_mode(mode, size).ok_or(if mode.starts_with("image:") {
-            PreparationError::Image
-        } else {
-            PreparationError::Video
-        })?;
+    let (demuxer, image, voice) = allowed_mode(mode).ok_or(if mode.starts_with("image:") {
+        PreparationError::Image
+    } else {
+        PreparationError::Video
+    })?;
     if cancelled.try_recv().is_ok() {
         return Err(PreparationError::Cancelled);
     }
@@ -404,9 +399,6 @@ async fn prepare_file_with_program(
     }
     let mut cmd = ffmpeg_command(program);
     cmd.args(["-y", "-nostdin", "-loglevel", "error"]);
-    if voice {
-        cmd.args(["-f", "lavfi", "-i", "color=c=black:s=16x16:r=1"]);
-    }
     cmd.args(["-protocol_whitelist", "file,pipe", "-f", demuxer]);
     if demuxer == "mov" {
         cmd.args(["-enable_drefs", "0", "-use_absolute_path", "0"]);
@@ -428,14 +420,22 @@ async fn prepare_file_with_program(
             "2",
         ]);
     } else {
-        cmd.args([
-            "-map",
-            "0:v:0",
-            "-map",
-            if voice { "1:a:0" } else { "0:a:0?" },
-        ]);
         if voice {
-            cmd.arg("-shortest");
+            // The relay accepts video/mp4, so audio gets a blank 16x16 1 fps
+            // track drawn from the audio itself: it ends with the audio. A
+            // separate color source with -shortest overran it by up to about
+            // 35 s of silence while x264 drained its lookahead.
+            cmd.args([
+                "-filter_complex",
+                "[0:a:0]asplit=2[a][w];[w]showwaves=s=16x16:r=1:colors=black,\
+                 format=yuv420p,setpts=PTS-STARTPTS[v]",
+                "-map",
+                "[v]",
+                "-map",
+                "[a]",
+            ]);
+        } else {
+            cmd.args(["-map", "0:v:0", "-map", "0:a:0?", "-vf", VIDEO_FILTER]);
         }
         cmd.args([
             "-map_metadata",
@@ -458,8 +458,6 @@ async fn prepare_file_with_program(
             "23",
             "-pix_fmt",
             "yuv420p",
-            "-vf",
-            VIDEO_FILTER,
             "-c:a",
             "aac",
             "-b:a",
@@ -543,6 +541,63 @@ mod tests {
         assert_ne!(mode & 0o700, 0, "the owner must retain access");
         assert!(source.exists());
     }
+
+    /// The `mvhd` duration in seconds: what players show as the clip's length.
+    fn movie_seconds(mp4: &[u8]) -> f64 {
+        let at = mp4
+            .windows(4)
+            .position(|box_type| box_type == b"mvhd")
+            .unwrap()
+            + 4;
+        let field = |offset: usize, width: usize| {
+            mp4[at + offset..at + offset + width]
+                .iter()
+                .fold(0u64, |value, byte| value << 8 | u64::from(*byte))
+        };
+        let (timescale, duration) = if mp4[at] == 1 {
+            (field(20, 4), field(24, 8))
+        } else {
+            (field(12, 4), field(16, 4))
+        };
+        duration as f64 / timescale as f64
+    }
+
+    #[tokio::test]
+    async fn voice_conversion_ends_with_its_audio() {
+        let _guard = CONVERSIONS.lock().await;
+        if media_tool_version("ffmpeg").is_none() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let input = dir.path().join("sample.wav");
+        let generated = std::process::Command::new(crate::host_command::resolve_program(
+            "ffmpeg",
+            &crate::host_command::effective_path(),
+        ))
+        .args([
+            "-y",
+            "-nostdin",
+            "-loglevel",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=300:duration=25.4:sample_rate=16000",
+        ])
+        .arg(&input)
+        .status();
+        assert!(generated
+            .expect("conversion tests require ffmpeg on PATH")
+            .success());
+        let bytes = std::fs::read(input).unwrap();
+        let (_sender, mut cancelled) = oneshot::channel();
+        let (prepared, mime) = prepare(bytes, "voice:wav", &mut cancelled).await.unwrap();
+        assert_eq!(mime, "video/mp4");
+        // At most one 1 fps placeholder frame past the audio.
+        let seconds = movie_seconds(&prepared);
+        assert!((25.3..=26.5).contains(&seconds), "clip is {seconds} s long");
+    }
+
     #[tokio::test]
     async fn converts_video_with_fixed_demuxer_and_strips_input_metadata() {
         let _guard = CONVERSIONS.lock().await;
@@ -949,7 +1004,7 @@ mod tests {
     }
 
     #[test]
-    fn modes_allow_only_fixed_demuxers_and_bound_voice_input() {
+    fn modes_allow_only_fixed_demuxers() {
         for demuxer in [
             "mov",
             "avi",
@@ -961,18 +1016,17 @@ mod tests {
             "mpegvideo",
         ] {
             assert_eq!(
-                allowed_mode(&format!("video:{demuxer}"), 1),
+                allowed_mode(&format!("video:{demuxer}")),
                 Some((demuxer, false, false))
             );
         }
         for demuxer in ["mov", "wav", "flac", "ogg", "aiff", "mp3", "aac", "amr"] {
             assert_eq!(
-                allowed_mode(&format!("voice:{demuxer}"), 128 * 1024 * 1024),
+                allowed_mode(&format!("voice:{demuxer}")),
                 Some((demuxer, false, true))
             );
-            assert!(allowed_mode(&format!("voice:{demuxer}"), 128 * 1024 * 1024 + 1).is_none());
         }
-        assert_eq!(allowed_mode("image:mov", 1), Some(("mov", true, false)));
+        assert_eq!(allowed_mode("image:mov"), Some(("mov", true, false)));
         for mode in [
             "image:concat",
             "video:concat",
@@ -981,7 +1035,7 @@ mod tests {
             "image:avi",
             "mov",
         ] {
-            assert!(allowed_mode(mode, 1).is_none());
+            assert!(allowed_mode(mode).is_none());
         }
         assert_eq!(PreparationError::Ffmpeg.status(), 503);
     }
