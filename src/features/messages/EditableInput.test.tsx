@@ -5337,7 +5337,7 @@ it("pastes an external table as a GFM table, and as copied text in code", () => 
   expect(code.markdown()).toBe(`\`\`\`\n${plain}\n\`\`\``);
 });
 
-it("pastes an external table as its own block beside text, and as copied text under inline code", async () => {
+it("pastes an external table as its own block beside text, and as copied text under inline marks", async () => {
   const html =
     "<table><tr><td>A</td><td>B</td></tr><tr><td>1</td><td>2</td></tr></table>";
   const plain = "A\tB\n1\t2";
@@ -5346,11 +5346,13 @@ it("pastes an external table as its own block beside text, and as copied text un
   act(() => h.input.setSelectionRange(9, 9));
   paste(h.input, plain, html);
   expect(h.markdown()).toBe(`Results: \n\n${table}\n\nafter`);
-  const code = mount();
-  act(() => code.input.toggleFormat("code"));
-  paste(code.input, plain, html);
-  expect(code.markdown()).not.toContain("**");
-  expect(code.input.value).toBe(plain);
+  for (const format of ["code", "bold", "italic", "strike"] as const) {
+    const marked = mount();
+    act(() => marked.input.toggleFormat(format));
+    paste(marked.input, plain, html);
+    expect(marked.input.value).toBe(plain);
+    expect(marked.markdown()).not.toContain("---");
+  }
 });
 
 it("pastes a table whose spacing differs from its copied text as that text, without recipients", () => {

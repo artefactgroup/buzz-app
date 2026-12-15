@@ -3319,14 +3319,14 @@ export function EditableInput({
               start = source.source(editor.state.selection.from),
               end = source.source(editor.state.selection.to);
             const copiedPlain = hasPlain ? plain : undefined;
-            // Under an inline code mark, each table line would become its own
-            // code span of pipes and stars.
-            const inlineCode = !!composerSchema.marks.code.isInSet(
-              editor.state.storedMarks ?? editor.state.selection.$from.marks(),
-            );
+            // Pasted text takes the caret's marks, which would wrap each table
+            // line in its own code, emphasis or link delimiters.
+            const marked = (
+              editor.state.storedMarks ?? editor.state.selection.$from.marks()
+            ).some((mark) => mark.type !== composerSchema.marks.recipient);
             const table = () => {
               const markdown =
-                !inlineCode &&
+                !marked &&
                 externalTableMarkdown(
                   html,
                   copiedPlain,
