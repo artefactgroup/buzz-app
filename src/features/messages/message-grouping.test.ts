@@ -1,6 +1,7 @@
 import { expect, it } from "vitest";
 import type { ChannelMessage } from "../relay/contracts";
 import {
+  gutterRuns,
   continuesMessageGroup,
   newestRow,
   publicMessageNeighbor,
@@ -121,4 +122,26 @@ it("finds the newest row that passes, or none", () => {
   expect(newestRow(rows, (row) => row.id !== "c")?.id).toBe("b");
   expect(newestRow(rows, () => false)).toBeUndefined();
   expect(newestRow([], () => true)).toBeUndefined();
+});
+
+it("folds eligible title runs without breaking the surrounding author's group", () => {
+  const titles = [1, 2].map((i) => ({
+    ...first,
+    id: `title-${i}`,
+    threadTitle: true as const,
+    createdAt: first.createdAt + i,
+  }));
+  const last = { ...first, id: "last", createdAt: first.createdAt + 3 };
+  const rows = [first, ...titles, last];
+  const runs = gutterRuns(rows, (row) => !!row.threadTitle);
+  expect(runs.map((run) => run.ids)).toEqual([["title-1", "title-2"]]);
+  const ids = new Set(runs.flatMap((run) => run.ids));
+  expect(publicMessageNeighbor(rows, 0, 1, ids)).toBe(last);
+  expect(publicMessageNeighbor(rows, 3, -1, ids)).toBe(first);
+  expect(continuesMessageGroup(first, last)).toBe(true);
+  expect(
+    gutterRuns(rows, (row) => !!row.threadTitle, "title-2").map(
+      (run) => run.ids,
+    ),
+  ).toEqual([["title-1"], ["title-2"]]);
 });

@@ -8,32 +8,38 @@ import styles from "./SoloDestination.module.css";
 
 /** The host owns the disclosure icon, button states and disappearing-content focus. */
 export function SoloDisclosure(
-  props: SoloDisclosureProps & { leading?: SoloHeaderLeading | undefined },
+  props: SoloDisclosureProps & {
+    leading?: SoloHeaderLeading | undefined;
+    expandable?: boolean | undefined;
+  },
 ) {
-  const disclosure = (
-    <Button
-      variant="plain"
-      size={props.leading ? "text" : "inline"}
-      data-solo-disclosure=""
-      aria-label={props.label}
-      title={props.leading?.wrapControls ? undefined : props.label}
-      aria-expanded={props.expanded}
-      aria-controls={props.controls}
-      onClick={(event) => {
-        if (
-          props.expanded &&
-          document
-            .getElementById(props.controls)
-            ?.contains(document.activeElement)
-        )
-          event.currentTarget.focus({ preventScroll: true });
-        props.onToggle();
-      }}
-    >
-      <CaretDownIcon size={14} aria-hidden="true" />
-      {props.summary && <span className={styles.summary}>{props.summary}</span>}
-    </Button>
-  );
+  const disclosure =
+    props.expandable !== false ? (
+      <Button
+        variant="plain"
+        size={props.leading ? "text" : "inline"}
+        data-solo-disclosure=""
+        aria-label={props.label}
+        title={props.leading?.wrapControls ? undefined : props.label}
+        aria-expanded={props.expanded}
+        aria-controls={props.controls}
+        onClick={(event) => {
+          if (
+            props.expanded &&
+            document
+              .getElementById(props.controls)
+              ?.contains(document.activeElement)
+          )
+            event.currentTarget.focus({ preventScroll: true });
+          props.onToggle();
+        }}
+      >
+        <CaretDownIcon size={14} aria-hidden="true" />
+        {props.summary && (
+          <span className={styles.summary}>{props.summary}</span>
+        )}
+      </Button>
+    ) : null;
   if (!props.leading) return disclosure;
   const { icon, label, onActivate, wrapControls } = props.leading;
   const controls = (

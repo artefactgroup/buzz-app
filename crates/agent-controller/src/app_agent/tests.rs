@@ -629,7 +629,7 @@ fn signs_uploads_and_memory_for_its_own_community_and_owner() {
     let key = agent.read_key(&credentials).unwrap();
     use sha2::{Digest, Sha256};
     let bytes = b"media body";
-    let sha = format!("{:x}", Sha256::digest(bytes));
+    let sha = hex::encode(Sha256::digest(bytes));
     let auth = agent.upload_auth(&key, &sha).unwrap();
     assert_eq!(auth["kind"], 24242);
     let tags: Vec<Vec<String>> = serde_json::from_value(auth["tags"].clone()).unwrap();

@@ -276,3 +276,53 @@ it("shows a row's other unread senders on its avatar, naming the same ones, unti
   expect(view.getByRole("button")).toHaveAccessibleDescription("Shipping it");
   await waitFor(() => expect(faces()).toEqual([]));
 });
+
+it("resolves a UUID channel HTTPS /open/message thread link to a channel chip without truncating it", () => {
+  const origin = "https://community.example";
+  const channelId = "12345678-1234-4123-8123-123456789012";
+  const msgId = "a".repeat(64);
+  const threadId = "b".repeat(64);
+  const url = `${origin}/open/message?channel=${channelId}&id=${msgId}&thread=${threadId}`;
+  expect(url.length).toBeGreaterThan(210);
+  const body = `See this thread: ${url}`;
+  const channels: ChannelSummary[] = [
+    { id: channelId, name: "Launch", channelType: "stream" },
+  ];
+  const item = {
+    id: "row-https-thread",
+    channelId,
+    authorId: alice.pubkey,
+    createdAt: 1,
+    messageIds: [],
+    preview: body,
+    previewMentions: { content: body, mentions: [] },
+    unreadCount: 0,
+    manual: false,
+  } as unknown as InboxItem;
+  const view = render(
+    <InboxRowButton
+      item={item}
+      identity={{ sender: "Alice", context: "#Launch", profile: undefined }}
+      session={
+        {
+          ...session,
+          scope: `${origin}:${viewer.pubkey}`,
+          profiles: { subscribe: () => () => {}, snapshot: () => profiles },
+          channels: {
+            list: () => ({ channels }),
+            subscribeList: () => () => {},
+          },
+        } as unknown as RelaySession
+      }
+      feed={{ incomplete: [] } as unknown as InboxFeedSnapshot}
+      time="now"
+      previewId="preview-https-thread"
+    />,
+  );
+  const preview = view.container.querySelector("#preview-https-thread");
+  expect(preview).toHaveTextContent("See this thread: Launch");
+  expect(preview?.querySelector('[data-link-kind="thread"]')).toHaveTextContent(
+    "Launch",
+  );
+  expect(preview?.textContent).not.toContain("/open/message");
+});

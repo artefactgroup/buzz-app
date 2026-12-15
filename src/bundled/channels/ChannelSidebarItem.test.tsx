@@ -184,6 +184,35 @@ it("keeps the DM identity avatar and shows only a separate thinking badge", () =
   expect(badge?.closest("[data-dm-identity]")).toBeNull();
 });
 
+it("names a DM's agents after its people, so DMs with the same person differ", () => {
+  const state = owner();
+  render(
+    <>
+      <ChannelSidebarItem
+        {...itemProps(state.session, false, {
+          id: "one-to-one",
+          name: "Alice",
+          channelType: "dm",
+          participants: ["alice"],
+        })}
+      />
+      <ChannelSidebarItem
+        {...itemProps(state.session, false, {
+          id: "with-agents",
+          name: "Alice",
+          channelType: "dm",
+          participants: ["alice", "scout", "helper"],
+        })}
+        dmAgents="Helper, Scout"
+      />
+    </>,
+  );
+  expect(screen.getByRole("button", { name: "Alice" })).toBeInTheDocument();
+  expect(
+    screen.getByRole("button", { name: "Alice, with agents Helper, Scout" }),
+  ).toBeInTheDocument();
+});
+
 it.each([
   { name: "unread-only", working: false, unread: true },
   { name: "working-only", working: true, unread: false },

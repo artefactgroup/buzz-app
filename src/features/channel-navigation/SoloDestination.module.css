@@ -112,13 +112,14 @@
 }
 
 /* The pointer reaches the caret as it appears. Keep the caret visible when a
-   move restores focus to it with the pointer outside the heading. */
+   move restores focus to it with the pointer outside the heading. When a group
+   is not expandable, the leading action stays interactive and visible. */
 @media (hover: hover) and (pointer: fine) {
-  .leading > button {
+  .leading:has(> [data-solo-disclosure]) > button {
     grid-area: 1 / 1;
   }
 
-  .leading > [data-solo-leading-action] {
+  .leading:has(> [data-solo-disclosure]) > [data-solo-leading-action] {
     pointer-events: none;
   }
 
@@ -126,7 +127,9 @@
     opacity: 0;
   }
 
-  .leading:has(> [data-solo-leading-action]:focus-visible) {
+  .leading:has(> [data-solo-disclosure]):has(
+    > [data-solo-leading-action]:focus-visible
+  ) {
     > [data-solo-leading-action] {
       pointer-events: auto;
     }
@@ -138,7 +141,9 @@
   .leading:has(> [data-solo-disclosure]:focus),
   /* biome-ignore lint/correctness/noUnknownPseudoClass: CSS Modules global selector; avoid [class~=] with :has() in Chromium. */
   :global(.navigation-section-heading):is(:hover, :has(:focus-visible))
-  .leading:not(:has(> [data-solo-leading-action]:focus-visible)) {
+  .leading:has(> [data-solo-disclosure]):not(
+    :has(> [data-solo-leading-action]:focus-visible)
+  ) {
     > [data-solo-leading-action] {
       opacity: 0;
     }

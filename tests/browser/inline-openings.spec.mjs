@@ -1,3 +1,4 @@
+import { chooseCanvasMode } from "./canvas-controls.mjs";
 import { test, expect } from "./fixture.mjs";
 import { activate, clickRow, frames, open, settle } from "./timeline.mjs";
 import { openPage } from "./navigation.mjs";
@@ -934,53 +935,108 @@ test.describe("Inline", () => {
   });
 });
 
-// Huddles and apps can't open in this fixture (a Huddle needs a UUID channel,
-// an app the native browser); the placement unit test covers their
-// declarations. Canvas opens here.
-test.describe("Inline, live panels", () => {
+test.describe("Inline Canvas", () => {
   test.use({
     threadPlacement: "inline",
     channelWriteKinds: [9, 9007, 40100],
   });
 
-  test("Canvas still opens as a tab, and a thread link in it opens a tab beside it", async ({
+  test("Canvas opens inline and keeps its draft when moved to the side pane", async ({
     page,
     app,
   }) => {
-    let canvas;
-    await page.route("**/api/relay/primary/query", async (route) => {
-      const filters = route.request().postDataJSON();
-      if (!filters.every((filter) => filter.kinds?.includes(40100)))
-        return route.continue();
-      return route.fulfill({ json: [canvas] });
-    });
-    await open(page, app);
     const [root] = roots(app);
     const reply = app.append(
       "primary",
       "alpha",
       "Linked reply",
-      true,
+      false,
       false,
       root.id,
     );
-    canvas = app.sign({
+    let canvas = app.sign({
       kind: 40100,
       content: `[The thread](buzz://message?channel=alpha&id=${reply.id}&thread=${root.id})`,
       tags: [["h", "alpha"]],
       created_at: 1700000000,
     });
-    await page
-      .getByRole("button", { name: "Channel actions", exact: true })
-      .click();
-    await page
-      .getByRole("menuitem", { name: "View canvas", exact: true })
-      .click();
+    await page.route("**/api/relay/primary/query", async (route) => {
+      const filters = route.request().postDataJSON();
+      if (!filters.every((filter) => filter.kinds?.includes(40100)))
+        return route.continue();
+      return route.fulfill({
+        json: filters.some((filter) => filter["#h"]?.includes("alpha"))
+          ? [canvas]
+          : [],
+      });
+    });
+    await open(page, app);
+    const canvasButton = page.getByRole("button", {
+      name: "View canvas",
+      exact: true,
+    });
+    await canvasButton.click();
+    const sheet = titled(page, "Canvas");
+    await expect(canvasButton).toHaveAttribute("aria-expanded", "true");
+    await expect(sheet.getByRole("link", { name: "The thread" })).toBeVisible();
+    await chooseCanvasMode(sheet, "Editing");
+    const formatting = sheet.getByRole("group", {
+      name: "Document formatting",
+    });
+    await expect(formatting).toBeVisible();
+    await expect(
+      sheet.getByRole("button", { name: "Save Canvas" }),
+    ).toHaveCount(0);
+    const formatted = sheet.getByRole("textbox", { name: "Canvas body" });
+    await formatted.fill("Local draft");
+    await formatted.evaluate((element) => {
+      const selection = element.ownerDocument.getSelection();
+      selection.selectAllChildren(element);
+    });
+    await sheet.getByRole("button", { name: "Bold", exact: true }).click();
+    await expect(formatted.locator("strong")).toHaveText("Local draft");
+    const save = formatting.getByRole("button", { name: "Save Canvas" });
+    await expect(save).toBeEnabled();
+    await expect(save).toHaveText("Save");
+    await sheet.getByRole("button", { name: "Move to side panel" }).click();
     await expect(
       side(page).getByRole("region", { name: "Channel Canvas", exact: true }),
     ).toBeVisible();
     await expect(side(page).getByRole("tab", { name: "Canvas" })).toBeVisible();
     await expect(sheets(page)).toHaveCount(0);
+    await chooseCanvasMode(side(page), "Editing");
+    await expect(
+      side(page)
+        .getByRole("textbox", { name: "Canvas body" })
+        .locator("strong"),
+    ).toHaveText("Local draft");
+    const longPaste = `${"text ".repeat(20_000)}end of pasted draft`;
+    await side(page)
+      .getByRole("textbox", { name: "Canvas body" })
+      .evaluate((field, text) => {
+        field.focus();
+        const clipboardData = new DataTransfer();
+        clipboardData.setData("text/plain", text);
+        field.dispatchEvent(
+          new ClipboardEvent("paste", {
+            bubbles: true,
+            cancelable: true,
+            clipboardData,
+          }),
+        );
+      }, longPaste);
+    const source = side(page).getByRole("textbox", { name: "Canvas Markdown" });
+    await expect
+      .poll(async () => (await source.inputValue()).includes(longPaste))
+      .toBe(true);
+    await expect(source).toHaveValue(/Local draft/);
+    await expect(source).toBeFocused();
+    await expect(
+      page.getByText(
+        /Switched to Markdown source because this Canvas is too long/,
+      ),
+    ).toBeVisible();
+    await chooseCanvasMode(side(page), "Viewing");
     // The Canvas sits in the side pane, so its thread link opens there.
     await side(page)
       .getByRole("region", { name: "Channel Canvas", exact: true })
@@ -994,5 +1050,32 @@ test.describe("Inline, live panels", () => {
     await expect(side(page).getByText("Linked reply")).toBeVisible();
     await expect(side(page).getByRole("tab", { name: "Canvas" })).toBeVisible();
     await expect(sheets(page)).toHaveCount(0);
+
+    await side(page).getByRole("button", { name: "Close Canvas tab" }).click();
+
+    // A newer, empty revision removes the shortcut even when history remains.
+    canvas = app.sign({
+      kind: 40100,
+      content: "",
+      tags: [["h", "alpha"]],
+      created_at: canvas.created_at + 1,
+    });
+    app.relay.publish("primary", canvas);
+    await expect(canvasButton).toHaveCount(0);
+    await page
+      .getByRole("button", { name: "Channel actions", exact: true })
+      .click();
+    await page
+      .getByRole("menuitem", { name: "View canvas", exact: true })
+      .click();
+    await expect(canvasButton).toHaveAttribute("aria-expanded", "true");
+    await expect(sheet).toBeVisible();
+    await canvasButton.focus();
+    await page.keyboard.press("Enter");
+    await expect(sheet).toHaveCount(0);
+    await expect(canvasButton).toHaveCount(0);
+    await expect(
+      page.getByRole("button", { name: "Channel actions", exact: true }),
+    ).toBeFocused();
   });
 });

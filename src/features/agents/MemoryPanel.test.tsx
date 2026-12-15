@@ -23,6 +23,8 @@ import type { Agent } from "./service";
 import type { AgentScopeReader } from "./AgentCommunityScope";
 import type { CommunityReader } from "../communities/service";
 import { PanelWorkspace } from "../panels/PanelWorkspace";
+import { memoryVersion } from "../../buzz-mcp/memory-write";
+import type { MemoryEditor } from "./MemoryEditing";
 
 afterEach(() => {
   cleanup();
@@ -65,6 +67,7 @@ function setup(
   ) => Promise<MemoryListing>,
   communities?: CommunityReader,
   links?: MemoryLinks,
+  editor?: MemoryEditor,
 ) {
   const owner = createAgentMemories(vi.fn(read), "c".repeat(64), () => true);
   return {
@@ -77,6 +80,7 @@ function setup(
         memories={owner.capability}
         communities={communities}
         links={links}
+        editor={editor}
       />,
       {
         wrapper: ToastProvider,
@@ -959,4 +963,214 @@ it("shows an over-budget memory body as its exact source instead of Markdown", a
   const source = container.querySelector('[class*="plain"]');
   expect(source?.textContent).toBe(body);
   expect(container.querySelector("table")).toBeNull();
+});
+
+const listed = async () => ({
+  entries: [entry("core", "I am Ada."), entry("mem/notes", "Cold detail.")],
+  partial: false,
+});
+const editing = (
+  write: MemoryEditor["write"],
+  remove?: MemoryEditor["remove"],
+) => ({
+  write: vi.fn(write),
+  remove: vi.fn(remove ?? (async () => ({ deleted: true as const }))),
+});
+
+it("offers no edits without an editor", async () => {
+  setup(listed);
+  fireEvent.click(await screen.findByRole("button", { name: "mem/notes" }));
+  await screen.findByText("Cold detail.");
+  expect(screen.queryByRole("button", { name: "Edit" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "New memory" })).toBeNull();
+});
+
+it("saves an edit only over the version it showed, then reads again", async () => {
+  const user = userEvent.setup();
+  const editor = editing(async (_, body) => ({
+    saved: true,
+    version: await memoryVersion(body),
+  }));
+  const read = vi.fn(listed);
+  setup(read, undefined, undefined, editor);
+  await user.click(await screen.findByRole("button", { name: "mem/notes" }));
+  await user.click(await screen.findByRole("button", { name: "Edit" }));
+  const dialog = await screen.findByRole("dialog", { name: "Edit mem/notes" });
+  const text = within(dialog).getByRole("textbox", { name: "Memory" });
+  await user.clear(text);
+  await user.type(text, "Warm detail.");
+  const reads = read.mock.calls.length;
+  await user.click(within(dialog).getByRole("button", { name: "Save" }));
+  expect(editor.write).toHaveBeenCalledWith(
+    "mem/notes",
+    "Warm detail.",
+    await memoryVersion("Cold detail."),
+  );
+  expect(await screen.findByText("Memory saved.")).toBeInTheDocument();
+  await waitFor(() =>
+    expect(screen.queryByRole("dialog", { name: "Edit mem/notes" })).toBeNull(),
+  );
+  await waitFor(() => expect(read.mock.calls.length).toBeGreaterThan(reads));
+});
+
+it("keeps the owner's draft when the agent changed the memory since it was shown", async () => {
+  const user = userEvent.setup();
+  const editor = editing(async () => ({ saved: false, problem: "changed" }));
+  setup(listed, undefined, undefined, editor);
+  await user.click(await screen.findByRole("button", { name: "core" }));
+  await user.click(await screen.findByRole("button", { name: "Edit" }));
+  const dialog = await screen.findByRole("dialog", { name: "Edit core" });
+  const text = within(dialog).getByRole("textbox", { name: "Memory" });
+  await user.type(text, " Mine.");
+  await user.click(within(dialog).getByRole("button", { name: "Save" }));
+  expect(
+    await within(dialog).findByText(/The agent changed this memory/),
+  ).toBeInTheDocument();
+  expect(text).toHaveValue("I am Ada. Mine.");
+});
+
+it("creates a named memory without a version", async () => {
+  const user = userEvent.setup();
+  const editor = editing(async (_, body) => ({
+    saved: true,
+    version: await memoryVersion(body),
+  }));
+  setup(listed, undefined, undefined, editor);
+  await user.click(await screen.findByRole("button", { name: "New memory" }));
+  const dialog = await screen.findByRole("dialog", { name: "New memory" });
+  const name = within(dialog).getByRole("textbox", { name: "Name" });
+  await user.type(name, "Team Plan");
+  expect(
+    within(dialog).getByText("Use a name like mem/notes or mem/team/plan."),
+  ).toBeInTheDocument();
+  await user.clear(name);
+  await user.type(name, "mem/team/plan");
+  await user.type(
+    within(dialog).getByRole("textbox", { name: "Memory" }),
+    "Ship it.",
+  );
+  await user.click(within(dialog).getByRole("button", { name: "Save" }));
+  expect(editor.write).toHaveBeenCalledWith(
+    "mem/team/plan",
+    "Ship it.",
+    undefined,
+  );
+});
+
+it("confirms a delete at the version it showed, and never offers to delete core", async () => {
+  const user = userEvent.setup();
+  const editor = editing(async () => ({ saved: false, problem: "changed" }));
+  setup(listed, undefined, undefined, editor);
+  await user.click(await screen.findByRole("button", { name: "core" }));
+  const core = screen.getByRole("region", { name: "Core memories" });
+  expect(
+    await within(core).findByRole("button", { name: "Edit" }),
+  ).toBeVisible();
+  expect(within(core).queryByRole("button", { name: "Delete" })).toBeNull();
+  await user.click(screen.getByRole("button", { name: "mem/notes" }));
+  const rest = screen.getByRole("region", { name: "Memories" });
+  await user.click(await within(rest).findByRole("button", { name: "Delete" }));
+  const confirm = await screen.findByRole("alertdialog", {
+    name: "Delete mem/notes?",
+  });
+  expect(editor.remove).not.toHaveBeenCalled();
+  await user.click(within(confirm).getByRole("button", { name: "Delete" }));
+  expect(editor.remove).toHaveBeenCalledWith(
+    "mem/notes",
+    await memoryVersion("Cold detail."),
+  );
+});
+
+it("offers no edits over an incomplete listing", async () => {
+  const editor = editing(async () => ({ saved: false, problem: "changed" }));
+  setup(
+    async () => ({
+      entries: [entry("mem/notes", "Cold detail.")],
+      partial: true,
+    }),
+    undefined,
+    undefined,
+    editor,
+  );
+  fireEvent.click(await screen.findByRole("button", { name: "mem/notes" }));
+  await screen.findByText("Cold detail.");
+  expect(screen.queryByRole("button", { name: "Edit" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "New memory" })).toBeNull();
+});
+
+it("saves only a changed, non-empty memory", async () => {
+  const user = userEvent.setup();
+  const editor = editing(async () => ({ saved: false, problem: "changed" }));
+  setup(listed, undefined, undefined, editor);
+  await user.click(await screen.findByRole("button", { name: "mem/notes" }));
+  await user.click(await screen.findByRole("button", { name: "Edit" }));
+  const dialog = await screen.findByRole("dialog", { name: "Edit mem/notes" });
+  const save = within(dialog).getByRole("button", { name: "Save" });
+  expect(save).toBeDisabled();
+  const text = within(dialog).getByRole("textbox", { name: "Memory" });
+  await user.clear(text);
+  await user.type(text, "   ");
+  expect(save).toBeDisabled();
+  await user.type(text, "x");
+  expect(save).toBeEnabled();
+});
+
+it("says when the agent rewrote a memory right after the owner saved it", async () => {
+  const user = userEvent.setup();
+  const editor = editing(async (_, body) => ({
+    saved: true,
+    version: await memoryVersion(body),
+    conflict: "replaced",
+  }));
+  setup(listed, undefined, undefined, editor);
+  await user.click(await screen.findByRole("button", { name: "mem/notes" }));
+  await user.click(await screen.findByRole("button", { name: "Edit" }));
+  const dialog = await screen.findByRole("dialog", { name: "Edit mem/notes" });
+  await user.type(within(dialog).getByRole("textbox", { name: "Memory" }), "!");
+  await user.click(within(dialog).getByRole("button", { name: "Save" }));
+  expect(
+    await screen.findByText(
+      "Saved, but the agent wrote this memory again right after. Check its latest version.",
+    ),
+  ).toBeInTheDocument();
+});
+
+it("keeps the delete open and explains when the agent changed the memory since", async () => {
+  const user = userEvent.setup();
+  const editor = editing(
+    async () => ({ saved: false, problem: "changed" }),
+    async () => ({ deleted: false, problem: "changed" }),
+  );
+  setup(listed, undefined, undefined, editor);
+  await user.click(await screen.findByRole("button", { name: "mem/notes" }));
+  await user.click(await screen.findByRole("button", { name: "Delete" }));
+  const confirm = await screen.findByRole("alertdialog", {
+    name: "Delete mem/notes?",
+  });
+  await user.click(within(confirm).getByRole("button", { name: "Delete" }));
+  expect(
+    await within(confirm).findByText(/The agent changed this memory/),
+  ).toBeInTheDocument();
+  expect(confirm).toBeInTheDocument();
+});
+
+it("shows why a save failed and keeps the owner's draft to try again", async () => {
+  const user = userEvent.setup();
+  const editor = editing(async () => {
+    throw new Error("Memory can be edited once Buzz is connected.");
+  });
+  setup(listed, undefined, undefined, editor);
+  await user.click(await screen.findByRole("button", { name: "mem/notes" }));
+  await user.click(await screen.findByRole("button", { name: "Edit" }));
+  const dialog = await screen.findByRole("dialog", { name: "Edit mem/notes" });
+  const text = within(dialog).getByRole("textbox", { name: "Memory" });
+  await user.type(text, "!");
+  await user.click(within(dialog).getByRole("button", { name: "Save" }));
+  expect(
+    await within(dialog).findByText(
+      "Memory can be edited once Buzz is connected.",
+    ),
+  ).toBeInTheDocument();
+  expect(text).toHaveValue("Cold detail.!");
+  expect(within(dialog).getByRole("button", { name: "Save" })).toBeEnabled();
 });

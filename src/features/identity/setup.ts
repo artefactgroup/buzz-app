@@ -4,6 +4,7 @@ import type {
   CommunityList,
   FirstRunAccount,
   OwnedCommunity,
+  UnpairMode,
 } from "./builderlab-account";
 import { type Restored, restoreKnown } from "./restore-communities";
 import type { Identity } from "./service";
@@ -60,6 +61,8 @@ export type SetupSnapshot = Readonly<
       skipsLink: boolean;
       /** Builderlab refused the link for good, so Try again cannot help. */
       bound: boolean;
+      /** A provider's verify refusal for this key, on the failing link step only. */
+      repairPubkey?: string;
       unsupportedBackup?: boolean;
       /** Builderlab's correlation ID for the refusal, for support to look up. */
       reference?: string;
@@ -325,10 +328,14 @@ export function unlinkKey(
   identity: Identity,
   account: FirstRunAccount,
   old: string,
+  mode?: UnpairMode,
 ): SetupStep {
   return {
     label: "Unlinking your old key…",
-    run: () => account.unbind(old, viewer(identity)),
+    run: () =>
+      mode
+        ? account.unbind(old, viewer(identity), mode)
+        : account.unbind(old, viewer(identity)),
   };
 }
 
@@ -528,6 +535,13 @@ export function createSetup() {
           skipsLink: left.some((step) => step.links === true),
           ...restarts,
           bound: boundElsewhere(error),
+          ...(step.links &&
+          error instanceof Error &&
+          "repairPubkey" in error &&
+          typeof error.repairPubkey === "string" &&
+          /^[0-9a-f]{64}$/.test(error.repairPubkey)
+            ? { repairPubkey: error.repairPubkey }
+            : {}),
           ...(error instanceof Error &&
           "correlationId" in error &&
           typeof error.correlationId === "string"

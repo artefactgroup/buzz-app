@@ -1,0 +1,101 @@
+.toolbar {
+  container-type: inline-size;
+  position: relative;
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.trigger {
+  position: absolute;
+  width: 0;
+}
+
+.trigger[inert] {
+  visibility: hidden;
+}
+
+.field {
+  flex: 1;
+  min-width: 0;
+}
+
+.actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin-inline-start: auto;
+}
+
+@container (width < 23rem) {
+  .trigger {
+    width: max-content;
+    /* Align the trigger glyph with the field's 16px icon inside its border. */
+    inset-inline-start: calc(
+      var(--space-control-inset) +
+      1px +
+      var(--space-2) -
+      var(--size-control-sm) /
+      2
+    );
+    z-index: 1;
+  }
+
+  .field {
+    flex: none;
+    width: 100%;
+    overflow: clip;
+    border-radius: var(--radius-pill);
+  }
+
+  .actions {
+    position: absolute;
+    inset-inline-end: 0;
+  }
+
+  .toolbar:not([data-expanded]) > .field,
+  .toolbar[data-expanded] > .trigger,
+  .toolbar > .actions[inert] {
+    visibility: hidden;
+    pointer-events: none;
+    opacity: 0;
+  }
+
+  .toolbar:not([data-expanded]) > .field {
+    width: var(--size-control);
+  }
+
+  .toolbar > .actions[inert] {
+    translate: var(--space-2) 0;
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    .field {
+      transition:
+        width var(--duration-settle) var(--easing-settle),
+        opacity var(--duration-fast) ease-out,
+        visibility 0s;
+    }
+
+    /* Visibility must change immediately on entry so focus can move on click. */
+    .toolbar:not([data-expanded]) > .field {
+      transition-delay: 0s, var(--duration-fast), var(--duration-settle);
+    }
+
+    .actions,
+    .trigger {
+      transition:
+        opacity var(--duration-fast) var(--duration-fast),
+        translate var(--duration-panel-enter) var(--easing-enter)
+        var(--duration-fast);
+    }
+
+    .toolbar[data-expanded] > :is(.actions, .trigger) {
+      transition:
+        opacity var(--duration-fast) ease-out,
+        translate var(--duration-fast) ease-out,
+        visibility 0s var(--duration-fast);
+    }
+  }
+}

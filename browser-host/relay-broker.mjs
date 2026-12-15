@@ -103,6 +103,17 @@ import {
   READ_STATE_DECODE_BYTES,
 } from "./read-state.mjs";
 import { READ_STATE_TIMESTAMP_REFUSAL } from "../src/features/relay/read-state-host.ts";
+import {
+  activityApiSupported,
+  activityFailure,
+} from "../src/features/relay/activity-api.ts";
+import {
+  ActivityResponseTooLarge,
+  activityIntentBody,
+  activityReadPath,
+  readActivityRequest,
+  readActivityResponse,
+} from "./activity-api.mjs";
 import { READ_STATE_EVENT_BYTES } from "../src/features/relay/read-state-model.ts";
 import {
   isReadSnapshotFilter,
@@ -167,7 +178,6 @@ import {
 import {
   admittedApiRequest,
   ApiPaused,
-  ApiCapacity,
   apiFailure,
   presenceFilter,
   presenceText,
@@ -205,7 +215,6 @@ function validProfilePicture(value) {
 
 const MAX_FILTERS = 4,
   MAX_LIMIT = 500,
-  MAX_INFLIGHT = 10,
   MAX_VERIFY_CLAIMS = 4096,
   MAX_VERIFY_BYTES = 2 * 1024 * 1024,
   UPSTREAM_TIMEOUT_MS = 20000,
@@ -473,6 +482,8 @@ async function relayAuthority(fetch, relay, signal) {
     ...(readSnapshotCommunity(nip11.read_state_snapshot)
       ? { readStateCommunity: readSnapshotCommunity(nip11.read_state_snapshot) }
       : {}),
+    // `/buzz/v1` read state, version 2, at the one prefix the hosts allow.
+    activityApi: activityApiSupported(nip11),
     // NIP-IA snapshots require the explicit relay signing identity. The NIP-11
     // contact-key fallback used by older channel reads cannot grant this authority.
     ...(nip11.self === author ? { archiveAuthority: author } : {}),
@@ -481,6 +492,32 @@ async function relayAuthority(fetch, relay, signal) {
     // NIP-SL send later capability, only when NIP-11 advertises a complete v1 descriptor.
     ...(scheduledSends ? { scheduledSends } : {}),
   };
+}
+/** Variants a relay builds on first request, as native `BUILT_VARIANTS`. While
+ * building it answers 503 with `Retry-After: 1`. */
+const BUILT_VARIANTS = ["emoji.webp", "medium.webp", "large.webp"];
+/** Retries, a second apart, of a variant the relay is still building. */
+const BUSY_RETRIES = 10;
+/**
+ * Mirrors native `fallback`: what to load when the relay answers 404 for a
+ * variant. Relays before WebP thumbnails, and images uploaded before them,
+ * have only the `.thumb.jpg` every relay writes. Relays before the other
+ * variants, and variants that can't be built, leave the original, which
+ * `/media/<sha256>` serves without its extension.
+ */
+function builtVariant(path) {
+  return BUILT_VARIANTS.find((name) => path.endsWith(`.${name}`));
+}
+function variantFallback(target) {
+  const path = target.pathname;
+  const built = builtVariant(path);
+  const stem = path.endsWith(".thumb.webp")
+    ? path.replace(/\.webp$/, ".jpg")
+    : built && path.slice(0, -built.length - 1);
+  if (!stem) return undefined;
+  const fallback = new URL(target.href);
+  fallback.pathname = stem;
+  return fallback;
 }
 /**
  * Mirrors native `media_url` (src-tauri/src/relay.rs): an absolute URL on this
@@ -511,6 +548,7 @@ function relayMediaTarget(raw, relay) {
     (extension === "" ||
       extension === "thumb.jpg" ||
       extension === "thumb.webp" ||
+      BUILT_VARIANTS.includes(extension) ||
       /^[a-z0-9]{1,8}$/.test(extension))
     ? target
     : undefined;
@@ -628,7 +666,16 @@ export function validMessageTemplate(event) {
           references[0].length === 2 &&
           /^[0-9a-f]{64}$/.test(references[0][1]) &&
           event.tags.every(([name]) =>
-            ["h", "e", "emoji", "client-id", "imeta"].includes(name),
+            ["h", "e", "emoji", "client-id", "imeta", "thread-title"].includes(
+              name,
+            ),
+          ) &&
+          // NIP-TT: at most one thread-title decision, "1" claims, "0" withdraws.
+          event.tags.filter(([name]) => name === "thread-title").length <= 1 &&
+          event.tags.every(
+            (tag) =>
+              tag[0] !== "thread-title" ||
+              (tag.length === 2 && ["1", "0"].includes(tag[1])),
           )
         );
       if (event.kind === 7)
@@ -957,7 +1004,6 @@ const NETWORK_FAILURES = new Set([
 ]);
 const isTransientAuthorityError = (error) =>
   error instanceof ApiPaused ||
-  error instanceof ApiCapacity ||
   error?.status === 429 ||
   error?.name === "TimeoutError" ||
   NETWORK_FAILURES.has(error?.code) ||
@@ -1003,11 +1049,12 @@ async function refusalOf(response) {
 }
 /** The browser response whose route is making a relay request. */
 const refusalTarget = new AsyncLocalStorage();
-/** `admittedApiRequest`, but a queued request keeps its own route's response:
- * the shared lane starts a waiting request from whichever one finished, so
- * left unbound it would mark that one's response with this one's refusal. */
-const admittedRelayRequest = (lane, request, ...rest) =>
-  admittedApiRequest(lane, AsyncLocalStorage.bind(request), ...rest);
+/** The broker's `/buzz/v1` routes and the one method each accepts. */
+const ACTIVITY_ROUTES = Object.freeze({
+  __proto__: null,
+  "/api/relay/activity": "GET",
+  "/api/relay/read-state-intents": "POST",
+});
 const json = (res, code, body) => {
   res.writeHead(code, {
     "Content-Type": "application/json",
@@ -1116,6 +1163,75 @@ export function relayBrokerPlugin({
           ),
         );
 
+      /** Signs one `/buzz/v1` request as the viewer (NIP-98, with the payload
+       * hash for a write) and relays status, Retry-After and body back. */
+      const forwardActivity = async (
+        res,
+        { relay, viewer, path, body },
+        cancel,
+      ) => {
+        // Like native, a read is cancellable and a write, once sent, is not:
+        // the relay may already have applied it. Until it is sent, a write
+        // the browser dropped is dropped here too, even from the lane's queue.
+        const timeout = AbortSignal.timeout(UPSTREAM_TIMEOUT_MS);
+        const admitted = AbortSignal.any([cancel.signal, timeout]);
+        const signal = body === undefined ? admitted : timeout;
+        const target = `${relay}${path}`;
+        const method = body === undefined ? "GET" : "POST";
+        const payload =
+          body === undefined
+            ? []
+            : [["payload", createHash("sha256").update(body).digest("hex")]];
+        const response = await admittedApiRequest(
+          admissions(relay, viewer).api,
+          () => {
+            cancel.signal.throwIfAborted();
+            const auth = finalizeEvent(
+              {
+                kind: 27235,
+                created_at: Math.floor(Date.now() / 1000),
+                content: "",
+                tags: [
+                  ["u", target],
+                  ["method", method],
+                  ...payload,
+                  ["nonce", randomBytes(16).toString("hex")],
+                ],
+              },
+              key,
+            );
+            return fetchUpstream(target, {
+              method,
+              headers: {
+                "Content-Type": "application/json",
+                Authorization:
+                  "Nostr " +
+                  Buffer.from(JSON.stringify(auth)).toString("base64"),
+              },
+              ...(body === undefined ? {} : { body }),
+              redirect: "error",
+              signal,
+            });
+          },
+          admitted,
+          activityFailure,
+        );
+        let text;
+        try {
+          text = await readActivityResponse(response);
+        } catch (error) {
+          if (!(error instanceof ActivityResponseTooLarge)) throw error;
+          return json(res, 502, { error: error.message });
+        }
+        const retryAfter = response.headers.get("retry-after");
+        res.writeHead(response.status, {
+          "Content-Type": "application/json",
+          "Cache-Control": "no-store",
+          ...(retryAfter ? { "Retry-After": retryAfter } : {}),
+        });
+        return res.end(text);
+      };
+
       // Discovery is lazy and independent for each community; unavailable relays never block startup.
       const registered = new Map(Object.entries(aliases));
       const authorities = new Map();
@@ -1125,21 +1241,17 @@ export function relayBrokerPlugin({
         requestSignal?.throwIfAborted();
         let flight = authorityRefreshes.get(relay);
         if (!flight || flight.controller.signal.aborted) {
-          if ((inflight.get(relay) ?? 0) >= MAX_INFLIGHT)
-            return Promise.reject(new ApiCapacity());
           const controller = new AbortController();
           const flightSignal = AbortSignal.any([
             controller.signal,
             AbortSignal.timeout(10000),
           ]);
           const admittedFetch = (input, init) =>
-            admittedRelayRequest(
+            admittedApiRequest(
               admissions(relay, viewer).api,
               () => fetchUpstream(input, init),
               flightSignal,
-              "foreground",
             );
-          inflight.set(relay, (inflight.get(relay) ?? 0) + 1);
           const promise = Promise.resolve()
             .then(() => authority(admittedFetch, relay, flightSignal))
             .then((fresh) => {
@@ -1149,9 +1261,6 @@ export function relayBrokerPlugin({
             .finally(() => {
               if (authorityRefreshes.get(relay)?.promise === promise)
                 authorityRefreshes.delete(relay);
-              const left = (inflight.get(relay) ?? 1) - 1;
-              if (left > 0) inflight.set(relay, left);
-              else inflight.delete(relay);
             });
           // Avoid unhandled rejection if every waiter disconnects before settlement.
           promise.catch(() => {});
@@ -1224,12 +1333,14 @@ export function relayBrokerPlugin({
         return gifSearchPaths.get(relay);
       };
       const stats = { queries: 0, errors: 0, media: 0, connects: 0 };
-      // Queries in flight per community: one community's load must not refuse
-      // another's, as natively each has its own socket.
-      const inflight = new Map();
       let gitReads = 0;
       let presenceFlight = false;
       let sidebarUploads = 0;
+      let activityUploads = 0;
+      // Decode uploads past the slots wait their turn. The app starts several
+      // at once, and the native host serves them all. A waiting upload is not
+      // read, so the slots still bound what is buffered.
+      const sidebarUploadQueue = [];
       let attachmentUploads = 0;
       const libraryReads = new Map();
       const sidebarMutations = new Map();
@@ -1523,11 +1634,7 @@ export function relayBrokerPlugin({
                 limits: fresh.scheduledSends ?? null,
               });
             } catch (error) {
-              if (
-                cancel.signal.aborted ||
-                error instanceof ApiPaused ||
-                error instanceof ApiCapacity
-              )
+              if (cancel.signal.aborted || error instanceof ApiPaused)
                 throw error;
               return json(res, 502, {
                 error: "Send later discovery failed",
@@ -1599,6 +1706,34 @@ export function relayBrokerPlugin({
                 : {}),
             });
           }
+          if (ACTIVITY_ROUTES[route] === req.method) {
+            if (!(await getAuthority(relay)).activityApi)
+              return json(res, 404, { error: "Relay read state is off" });
+            const read = req.method === "GET";
+            const path = read
+              ? activityReadPath(url.search)
+              : "/buzz/v1/me/read-state";
+            if (!path) return json(res, 400, { error: "Invalid read" });
+            let body;
+            if (!read) {
+              if (activityUploads >= SIDEBAR_UPLOAD_SLOTS)
+                return json(res, 429, { error: "Read state writes are busy" });
+              activityUploads++;
+              const raw = await readActivityRequest(req).finally(
+                () => activityUploads--,
+              );
+              if (raw === null)
+                return json(res, 413, { error: "Read state too large" });
+              body = activityIntentBody(raw);
+              if (body === undefined)
+                return json(res, 400, { error: "Invalid read state" });
+            }
+            return await forwardActivity(
+              res,
+              { relay, viewer, path, body },
+              cancel,
+            );
+          }
           if (
             [
               "/api/relay/sidebar-preferences",
@@ -1612,9 +1747,8 @@ export function relayBrokerPlugin({
             const readStateDecode =
               followsDecode || route === "/api/relay/read-state-decode";
             const kitDecode = route === "/api/relay/channel-kit-decode";
-            if (sidebarUploads >= SIDEBAR_UPLOAD_SLOTS)
-              return json(res, 429, { error: "Sidebar decoder is busy" });
-            sidebarUploads++;
+            if (sidebarUploads < SIDEBAR_UPLOAD_SLOTS) sidebarUploads++;
+            else await new Promise((turn) => sidebarUploadQueue.push(turn));
             // Whole-upload deadline, not an idle timeout that trickled bytes reset.
             const deadline = setTimeout(() => req.destroy(), SIDEBAR_UPLOAD_MS);
             deadline.unref();
@@ -1657,7 +1791,10 @@ export function relayBrokerPlugin({
                 });
             } finally {
               clearTimeout(deadline);
-              sidebarUploads--;
+              // A finished upload hands its slot to the next one waiting.
+              const next = sidebarUploadQueue.shift();
+              if (next) next();
+              else sidebarUploads--;
             }
           }
           if (
@@ -1794,7 +1931,7 @@ export function relayBrokerPlugin({
                   AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
                 ]);
                 const dispatch = (path, body) =>
-                  admittedRelayRequest(
+                  admittedApiRequest(
                     lane,
                     () => {
                       requestSignal.throwIfAborted();
@@ -2021,6 +2158,7 @@ export function relayBrokerPlugin({
               channelIdentity: currentAuthority.channelIdentity,
               directMessageAgents: currentAuthority.directMessageAgents,
               readState: true,
+              activityApi: currentAuthority.activityApi === true,
               sidebarPreferenceWrites: true,
               sidebarSectionRemoval: true,
               sidebarSectionOrder: true,
@@ -2781,17 +2919,25 @@ export function relayBrokerPlugin({
               signal: mediaDeadline,
             };
             let upstream = await fetchUpstream(target, init);
-            // Relays before WebP thumbnails, and images uploaded before them,
-            // have only the `.thumb.jpg` that every relay writes.
-            if (
-              upstream.status === 404 &&
-              target.pathname.endsWith(".thumb.webp")
+            // A ranged read is of a video, which has no built variant. Only a
+            // build sends Retry-After; other 503s (auth or storage outages)
+            // answer at once.
+            const variant = !range && builtVariant(target.pathname);
+            const building = () =>
+              upstream.status === 503 && upstream.headers.has("retry-after");
+            for (
+              let retry = 0;
+              variant && building() && retry < BUSY_RETRIES;
+              retry++
             ) {
               await upstream.body?.cancel();
-              upstream = await fetchUpstream(
-                new URL(target.href.replace(/\.thumb\.webp$/, ".thumb.jpg")),
-                init,
-              );
+              await new Promise((resolve) => setTimeout(resolve, 1000));
+              upstream = await fetchUpstream(target, init);
+            }
+            const fallback = upstream.status === 404 && variantFallback(target);
+            if (fallback) {
+              await upstream.body?.cancel();
+              upstream = await fetchUpstream(fallback, init);
             }
             stats.media++;
             if (!upstream.ok) {
@@ -3316,6 +3462,10 @@ export function relayBrokerPlugin({
               typeof filters?.name !== "string" ||
               !filters.name.trim() ||
               filters.name.length > 100 ||
+              (filters.handle !== undefined &&
+                (typeof filters.handle !== "string" ||
+                  !filters.handle.trim() ||
+                  filters.handle.length > 100)) ||
               typeof filters?.picture !== "string" ||
               !validProfilePicture(filters.picture) ||
               (filters.about !== undefined &&
@@ -3329,7 +3479,7 @@ export function relayBrokerPlugin({
             // Preserve fields this small editor does not expose.
             const content = {
               ...(filters.existing ?? {}),
-              name: filters.name.trim(),
+              name: (filters.handle ?? filters.name).trim(),
               display_name: filters.name.trim(),
               picture: filters.picture,
               about:
@@ -3345,8 +3495,11 @@ export function relayBrokerPlugin({
               {
                 kind: 0,
                 content: JSON.stringify(content),
-                tags: [],
-                created_at: Math.floor(Date.now() / 1000),
+                tags: filters.protected === true ? [["-"]] : [],
+                // Just after the kind:0 it replaces, so it never ties and loses.
+                created_at: Number.isSafeInteger(filters.after)
+                  ? Math.max(Math.floor(Date.now() / 1000), filters.after + 1)
+                  : Math.floor(Date.now() / 1000),
               },
               key,
             );
@@ -3611,11 +3764,7 @@ export function relayBrokerPlugin({
               try {
                 currentAuthority = await refreshAuthority(relay, cancel.signal);
               } catch (error) {
-                if (
-                  cancel.signal.aborted ||
-                  error instanceof ApiPaused ||
-                  error instanceof ApiCapacity
-                )
+                if (cancel.signal.aborted || error instanceof ApiPaused)
                   throw error;
                 return json(res, 502, {
                   error: "Send later discovery failed",
@@ -3806,10 +3955,7 @@ export function relayBrokerPlugin({
             }
           }
           if (route === "/api/relay/query")
-            if (log.level >= 5)
-              log.debug(
-                `query ${req.headers["x-buzz-read-priority"] === "background" ? "background" : "foreground"} ${filterSummary(filters)}`,
-              );
+            if (log.level >= 5) log.debug(`query ${filterSummary(filters)}`);
           const gifSearchPath = gifs ? await getGifSearchPath(relay) : null;
           if (gifs && !gifSearchPath)
             return json(res, 404, { error: "GIF search is unavailable" });
@@ -3842,12 +3988,6 @@ export function relayBrokerPlugin({
             }
             presenceFlight = true;
           }
-          if (!presence && (inflight.get(relay) ?? 0) >= MAX_INFLIGHT)
-            return json(res, 429, {
-              error: "Query concurrency limit",
-              sent: false,
-            });
-          if (!presence) inflight.set(relay, (inflight.get(relay) ?? 0) + 1);
           try {
             const body =
               workflowPath || invitePath ? undefined : JSON.stringify(filters);
@@ -3913,17 +4053,7 @@ export function relayBrokerPlugin({
             };
             response = presence
               ? await request()
-              : await admittedRelayRequest(
-                  lane,
-                  request,
-                  requestSignal,
-                  channelActivity ||
-                    ((route === "/api/relay/query" || profileSearch) &&
-                      req.headers["x-buzz-read-priority"] === "background")
-                    ? "background"
-                    : "foreground",
-                  refusal,
-                );
+              : await admittedApiRequest(lane, request, requestSignal, refusal);
             const text = memory
               ? await memoryResponseText(response)
               : presence
@@ -4016,10 +4146,6 @@ export function relayBrokerPlugin({
             if (presence) {
               presenceFlight = false;
               releasePresence();
-            } else {
-              const left = inflight.get(relay) - 1;
-              if (left) inflight.set(relay, left);
-              else inflight.delete(relay);
             }
           }
         } catch (error) {
@@ -4031,11 +4157,6 @@ export function relayBrokerPlugin({
               sent: false,
               paused: true,
               retryAfterMs: error.retryAfterMs,
-            });
-          if (error instanceof ApiCapacity && !res.headersSent)
-            return json(res, 429, {
-              error: "Query concurrency limit",
-              sent: false,
             });
           log.error(
             `Request failed: ${req.method} ${httpLabel(url.pathname)}: ${failureSummary(error)}`,

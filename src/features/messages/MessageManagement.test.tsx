@@ -1822,7 +1822,7 @@ it("offers no read action on an agents-audience message", async () => {
   ).toHaveLength(1);
 });
 
-it("offers no keyboard unread action on an agents-audience or own message, but does on your workflow's", async () => {
+it("offers no keyboard unread action on an agents-audience or own message, or on a relay unread no longer holds, but does on your workflow's", async () => {
   const h = await fixture(false, true);
   cleanup();
   const row = h.owner.session.channels.window("room").rows[0];
@@ -1843,6 +1843,13 @@ it("offers no keyboard unread action on an agents-audience or own message, but d
         authorId: viewer,
         workflowOwnerId: viewer,
       }),
+      // A verified relay of your agent whose evidence unread dropped.
+      actions.canMarkUnread({
+        ...row,
+        id: "f".repeat(64),
+        authorId: viewer,
+        relayedFrom: { agent: "a".repeat(64), verified: true },
+      }),
     );
     return null;
   };
@@ -1851,7 +1858,7 @@ it("offers no keyboard unread action on an agents-audience or own message, but d
       <Probe />
     </MessageManagement>,
   );
-  expect(seen.slice(-4)).toEqual([true, false, false, true]);
+  expect(seen.slice(-5)).toEqual([true, false, false, true, false]);
 });
 
 async function heldUnreadAction(action: "read" | "unread") {

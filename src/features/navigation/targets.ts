@@ -70,6 +70,8 @@ export type OpenTarget = Readonly<{ join?: JoinPresentation }> &
         scope?: NavigationScope | null;
         pluginImport?: PluginLinkSource;
         pluginId?: string;
+        /** A credential slot of `pluginId` to show; presentation only. */
+        secretSlot?: string;
       }>
     | Readonly<{
         version: 1;
@@ -99,8 +101,12 @@ export type OpenTarget = Readonly<{ join?: JoinPresentation }> &
         messageId?: string;
         /** Hint only. Resolve the actual root from verified message evidence. */
         threadRootId?: string;
-        /** Offer an activated message link to pages after conversation admission. */
-        messageLink?: true;
+        /** Offer the visit to pages after conversation admission: `true` for
+         * an activated message link, `"thread"` for a thread the viewer chose
+         * to open from a row, Activity, a notification or search, offered
+         * only to pages that opt in to thread opens. Routing state, not
+         * address; thread addresses Buzz keeps for its own tabs leave it out. */
+        messageLink?: true | "thread";
         /** The message is shown in the channel timeline, sought even beyond its
          * newest page. With threadRootId the thread opens beside its root
          * there. Without it, messageId is shown with its thread closed,
@@ -141,6 +147,8 @@ export type OpenTarget = Readonly<{ join?: JoinPresentation }> &
 
 const MAX_BYTES = 8192;
 const token = /^[a-z0-9][a-z0-9._-]{0,127}$/;
+// A manifest identifier, as the plugin manager validates one.
+const identifier = /^(?=.{1,80}$)[a-z][a-z0-9]*(?:[.-][a-z0-9]+)*$/;
 // Built-in section, or a grouped plugin card's contribution key (`plugin/card`).
 const section = /^[a-z0-9][a-z0-9._-]{0,127}(?:\/[a-z0-9][a-z0-9._-]{0,127})?$/;
 const provider = /^[a-z0-9][a-z0-9._-]{0,127}\/[a-z0-9][a-z0-9._-]{0,127}$/;
@@ -405,7 +413,10 @@ export function parseOpenTarget(input: unknown): OpenTarget {
           "scope",
           "pluginImport",
           "pluginId",
+          "secretSlot",
         ]);
+        if (value.secretSlot !== undefined && value.pluginId === undefined)
+          throw invalid();
         if (value.provider !== undefined && value.section !== "agents")
           throw invalid();
         if (
@@ -443,6 +454,9 @@ export function parseOpenTarget(input: unknown): OpenTarget {
             : {}),
           ...(value.pluginId !== undefined
             ? { pluginId: text(value.pluginId) }
+            : {}),
+          ...(value.secretSlot !== undefined
+            ? { secretSlot: text(value.secretSlot, identifier) }
             : {}),
         };
         break;
@@ -515,7 +529,11 @@ export function parseOpenTarget(input: unknown): OpenTarget {
           value.messageId === undefined
         )
           throw invalid();
-        if (value.messageLink !== undefined && value.messageLink !== true)
+        if (
+          value.messageLink !== undefined &&
+          value.messageLink !== true &&
+          value.messageLink !== "thread"
+        )
           throw invalid();
         if (
           value.context !== undefined &&
@@ -600,7 +618,9 @@ export function parseOpenTarget(input: unknown): OpenTarget {
           ...(value.threadRootId !== undefined
             ? { threadRootId: text(value.threadRootId, hex).toLowerCase() }
             : {}),
-          ...(value.messageLink === true ? { messageLink: true } : {}),
+          ...(value.messageLink === true || value.messageLink === "thread"
+            ? { messageLink: value.messageLink }
+            : {}),
           ...(value.context === "channel" ? { context: value.context } : {}),
           ...(value.panel === "members" ? { panel: value.panel } : {}),
           ...(value.forward !== undefined

@@ -74,3 +74,7 @@ it("reads the year in the local time zone, not UTC", () => {
     else process.env.TZ = zone;
   }
 });
+
+it("labels an invalid time like toLocaleDateString", () => {
+  expect(relativeTimestamp(Number.NaN, now)).toBe("on Invalid Date");
+});

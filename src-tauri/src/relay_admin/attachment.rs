@@ -125,7 +125,7 @@ pub(super) async fn fetch(
             "The attachment size changed",
         ));
     }
-    if format!("{:x}", Sha256::digest(&bytes)) != hash {
+    if hex::encode(Sha256::digest(&bytes)) != hash {
         return Err(mismatch(
             status,
             "attachment_hash_mismatch",

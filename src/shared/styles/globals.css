@@ -260,10 +260,18 @@
   .shell-history > .navigation-item {
     flex-shrink: 1;
   }
+  /* Smaller text keeps the bar 44px tall so its controls stay centered on the
+     traffic lights; larger text still grows it. */
+  .shell-header.shell-header-mac {
+    min-height: max(44px, calc(var(--size-control-sm) + var(--space-3)));
+  }
+  /* The native traffic lights keep their size at every text scale, so the
+     history starts a fixed 88px from the window edge (80px past the header's
+     inline padding at 100%) instead of a rem width that shrinks under them. */
   .shell-header-mac .shell-history::before {
     content: "";
     flex: none;
-    width: calc(var(--space-16) + var(--space-4));
+    width: calc(88px - var(--space-2));
   }
   .shell-actions-fixed {
     display: flex;

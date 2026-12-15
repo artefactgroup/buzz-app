@@ -46,16 +46,32 @@ const alone = (target: ConversationTarget): ConversationTarget => ({
   channelId: target.channelId,
 });
 
+/** Whether `visit`, left beneath a thread read inline, is a page other than
+ * Channels that opened it, never a dialog over one. Home and a Channels visit
+ * only open a conversation, as one not yet resolved does under a cold link. */
+const openerView = (visit: OpenTarget | undefined) =>
+  (visit?.kind === "page" || visit?.kind === "plugin") &&
+  !visit.join &&
+  !(
+    visit.pluginId === "buzz.channels" &&
+    (visit.pageId ?? "channels") === "channels"
+  );
+
 /** ✕, Escape and the scrim on the inline thread with `rootId`: its visits
  * retire, with a layer read over it and the reply it was opened at, which an
  * address names only with its thread. Back then leaves the conversation.
  * The visits of tabs opened beside the sheet stay. When `current` is one,
  * `besideTab`, the fallback is the conversation alone: the side pane keeps
- * the tab it shows, or the one chosen since, shown or hidden as it is. */
+ * the tab it shows, or the one chosen since, shown or hidden as it is.
+ * A thread opened from a page was read over a conversation the reader never
+ * chose: when that page is what the closing leaves, `beneath` the visits it
+ * retires, it returns there instead, as Back would, unless a layer stays
+ * over the conversation. */
 export function inlineDismissal(
   current: OpenTarget | undefined,
   rootId: string,
   besideTab = false,
+  beneath?: (visits: Dismissal["visits"]) => OpenTarget | undefined,
 ): Dismissal | undefined {
   const target = conversation(current);
   if (target?.inline !== rootId) return;
@@ -74,9 +90,16 @@ export function inlineDismissal(
     ...alone
   } = named;
   const rest = besideTab ? alone : named;
+  const kept = layer && layer.rootId !== rootId ? layer : undefined;
+  const visits = sheetVisits(target, rootId);
+  const opener = kept || besideTab ? undefined : beneath?.(visits);
   return {
-    visits: sheetVisits(target, rootId),
-    fallback: !layer || layer.rootId === rootId ? rest : { ...rest, layer },
+    visits,
+    fallback: kept
+      ? { ...rest, layer: kept }
+      : opener && openerView(opener)
+        ? opener
+        : rest,
   };
 }
 

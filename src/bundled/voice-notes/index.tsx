@@ -47,8 +47,11 @@ export const apply: PluginModule["apply"] = (ctx) => {
         m: attachment.mime ?? "",
         filename: attachment.name ?? "",
       }),
-    component: ({ attachment, source, onRemove }) => (
+    // Fits the rail's small slot.
+    rail: true,
+    component: ({ attachment, source, onRemove, size }) => (
       <VoiceNoteCard
+        size={size}
         source={source}
         downloadName={attachment.name ?? ""}
         {...(attachment.duration === undefined

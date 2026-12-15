@@ -25,9 +25,11 @@ export function useTourTurn(
     tours?.subscribe ?? never,
     () => tours?.current() === key,
   );
+  // Watching overlays reads the whole document on every change anywhere in
+  // it, so only a tour that has its turn watches.
   const modal = useSyncExternalStore(
-    observeOverlays,
-    () => !!activeModal(document),
+    turn ? observeOverlays : never,
+    () => turn && !!activeModal(document),
   );
   return turn && !modal;
 }

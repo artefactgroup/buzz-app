@@ -20,9 +20,14 @@ import {
 } from "../features/relay/artifact-event-limits.ts";
 import { eventsDto } from "../features/relay/events";
 import {
+  verifiedProfileDiscovery,
+  type VerifiedProfileAuthority,
+} from "../features/relay/verified-profile";
+import {
   effectiveEditDto,
   effectiveEditFilter,
 } from "../features/relay/effective-edit";
+import { relayOrigin } from "../features/communities/destination";
 import type {
   BuzzClient,
   BuzzEvent,
@@ -47,40 +52,113 @@ const MEDIA_FILE_LIMIT = 500 * 1024 * 1024;
 /** Images an agent can be shown. */
 const SHOWN_TYPES = ["image/jpeg", "image/png", "image/gif", "image/webp"];
 
-/** The relay's own key, as its NIP-11 document at `relay` advertises it in
- * `self` (the operator-contact `pubkey` is not one): what relay-signed records,
- * such as channel rosters, are checked against.
- * `undefined` when the document advertises none; rejects when the document
- * cannot be read or its key is unusable, so a caller can tell an outage from a
- * relay without a key. */
-export async function relayAuthority(relay: string) {
+/** The relay's NIP-11 document at `relay`: its own key, as it advertises it
+ * in `self` (the operator-contact `pubkey` is not one), and its
+ * verified-profile authority. `author` is what relay-signed records, such as
+ * channel rosters, are checked against; undefined when the document
+ * advertises none. Rejects when the document cannot be read or its key is
+ * unusable, so a caller can tell an outage from a relay without a key. */
+async function relayInfo(relay: string) {
   const response = await fetch(httpBase(relay), {
     headers: { Accept: "application/nostr+json" },
     redirect: "error",
     signal: AbortSignal.timeout(10_000),
   });
-  if (!response.ok)
+  if (!response.ok) {
+    void response.body?.cancel().catch(() => {});
     throw new Error(`The relay answered ${response.status} for its key.`);
-  const nip11 = (await response.json()) as { self?: unknown } | null;
-  const author = nip11?.self;
-  if (author === undefined || author === null) return undefined;
-  if (typeof author === "string" && /^[0-9a-f]{64}$/.test(author))
-    return author;
-  throw new Error("The relay advertises an unusable key.");
+  }
+  let nip11: unknown;
+  try {
+    nip11 = JSON.parse(await readBoundedText(response, NIP11_MAX_BYTES));
+  } catch (error) {
+    if (error instanceof SyntaxError)
+      throw new Error("The relay returned an unreadable key document.");
+    throw error;
+  }
+  if (!nip11 || typeof nip11 !== "object" || Array.isArray(nip11))
+    throw new Error("The relay returned an unreadable key document.");
+  const info = nip11 as Record<string, unknown>;
+  const author = info.self;
+  if (
+    author !== undefined &&
+    author !== null &&
+    !(typeof author === "string" && /^[0-9a-f]{64}$/.test(author))
+  )
+    throw new Error("The relay advertises an unusable key.");
+  let verified: VerifiedProfileAuthority | null | "malformed";
+  try {
+    verified = verifiedProfileDiscovery(info);
+  } catch {
+    verified = "malformed";
+  }
+  return { author: author ?? undefined, verified };
 }
 
-/** `relayAuthority` that asks again until the relay answers with a key, then
- * keeps it: a relay unreachable at startup does not disable its tools until restart. */
-export function relayAuthorityLookup(relay: string) {
-  let known: string | undefined;
-  return async () => {
-    if (known) return known;
-    const found = await relayAuthority(relay).catch((error: unknown) => {
-      if (known) return known;
-      throw error;
-    });
-    known ??= found;
-    return known;
+/** The relay's own key from its NIP-11 document; see `relayInfo`. */
+export async function relayAuthority(relay: string) {
+  return (await relayInfo(relay)).author;
+}
+
+/** How long one NIP-11 read is believed: its key, or its lack of one, and
+ * its verified-profile authority, or its lack of one. */
+const RELAY_INFO_TTL_MS = 60_000;
+/** How long a failed NIP-11 read is not retried. */
+const RELAY_INFO_FAILURE_BACKOFF_MS = 15_000;
+
+/** The relay's key and verified-profile authority, from one NIP-11 read
+ * shared by both and refreshed together each minute. The first key found is
+ * kept for the process, and an authority is believed only when signed by
+ * that key. A relay that validly stops advertising verified profiles clears
+ * the authority; a malformed advertisement keeps the last one. A failed
+ * read rejects and is not retried for 15 seconds. */
+export function relayAuthorityLookup(
+  relay: string,
+  { now = Date.now }: { now?: () => number } = {},
+) {
+  let pinned: string | undefined;
+  let authority: VerifiedProfileAuthority | undefined;
+  let readAt: number | undefined;
+  let failed: { error: unknown; until: number } | undefined;
+  let pending: Promise<void> | undefined;
+  const refresh = async () => {
+    if (readAt !== undefined && now() - readAt < RELAY_INFO_TTL_MS) return;
+    if (failed && now() < failed.until) throw failed.error;
+    pending ??= relayInfo(relay)
+      .then((info) => {
+        pinned ??= info.author;
+        // A relay now claiming another key, or a malformed advertisement
+        // with no earlier answer, is no answer: strict sends refuse.
+        if (info.author !== undefined && info.author !== pinned)
+          throw new Error("The relay now advertises a different key.");
+        if (info.verified === "malformed" && !authority)
+          throw new Error("The relay advertises unusable verified profiles.");
+        if (info.verified !== "malformed")
+          authority =
+            info.verified && info.verified.pubkey === pinned
+              ? info.verified
+              : undefined;
+        readAt = now();
+        failed = undefined;
+      })
+      .catch((error: unknown) => {
+        failed = { error, until: now() + RELAY_INFO_FAILURE_BACKOFF_MS };
+        throw error;
+      })
+      .finally(() => {
+        pending = undefined;
+      });
+    await pending;
+  };
+  return {
+    async author() {
+      if (!pinned) await refresh();
+      return pinned;
+    },
+    async verifiedProfileAuthority() {
+      await refresh();
+      return authority;
+    },
   };
 }
 
@@ -351,10 +429,18 @@ export function nodeClient(
     return getConversationKey(secret, owner);
   };
 
+  const communityOrigin = (() => {
+    try {
+      return relayOrigin(options.relay);
+    } catch {
+      return undefined;
+    }
+  })();
   return {
     pubkey,
     key: pubkey,
     owner,
+    ...(communityOrigin ? { communityOrigin } : {}),
     searchFromLookup: relaySearchFromLookup(options.relay),
     query: async (filters, { signal } = {}) =>
       eventsDto(await request("/query", JSON.stringify(filters), signal)),

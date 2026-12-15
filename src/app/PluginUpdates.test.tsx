@@ -522,6 +522,30 @@ async function after(ms: number) {
   await act(() => vi.advanceTimersByTimeAsync(1_000));
 }
 
+it("keeps a shown update in the top bar through configuration recovery", async () => {
+  vi.useFakeTimers();
+  const visibility = vi
+    .spyOn(document, "visibilityState", "get")
+    .mockReturnValue("visible");
+  const f = fixture();
+  const ready = f.state().configuration;
+  const notices = () =>
+    screen.queryAllByRole("button", { name: /^Update Notes\./ });
+  const view = f.mount();
+  try {
+    await after(0);
+    expect(notices()).toHaveLength(1);
+    await act(async () => f.emit({ configuration: { status: "loading" } }));
+    expect(notices()).toHaveLength(0);
+    await act(async () => f.emit({ configuration: ready }));
+    await after(0);
+    expect(notices()).toHaveLength(1);
+  } finally {
+    view.unmount();
+    visibility.mockRestore();
+  }
+});
+
 it("shows a new update in the top bar at most every 2 hours by default, then offers only the latest release", async () => {
   vi.useFakeTimers();
   const visibility = vi

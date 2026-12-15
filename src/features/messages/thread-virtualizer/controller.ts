@@ -1,7 +1,7 @@
 import {
+  type BrowserHoldCollector,
   createBrowserHoldCollector,
-  isThreadFollowPaused,
-  watchThreadFollowPause,
+  type PortalFocusHold,
   watchThreadMotion,
 } from "./browser-state";
 import { computeMountedIndices, type ThreadGeometry } from "./geometry";
@@ -85,7 +85,7 @@ function setsEqual(a: ReadonlySet<string>, b: ReadonlySet<string>): boolean {
 /**
  * Layer 2 single-owner scroll controller for `ThreadPanel`.
  * Owns scroll modes, reading anchors, deferred `scrollShift`, mounted row
- * windowing, browser interaction holds, and overlay follow-pause.
+ * windowing, and browser interaction holds.
  */
 export class ThreadScrollController {
   mode: ThreadScrollMode = "positioning";
@@ -111,9 +111,8 @@ export class ThreadScrollController {
   private endElement: HTMLElement | null = null;
 
   private measurements: ThreadMeasurements | undefined;
-  private browserHolds: ((layout: ThreadGeometry) => Set<number>) | undefined;
+  private browserHolds: BrowserHoldCollector | undefined;
   private motion: ((intent: number) => void) | undefined;
-  private readFollowPaused: (() => boolean) | undefined;
 
   private nodes = new Map<string, HTMLElement>();
   private model: ThreadLayoutModel | undefined;
@@ -136,7 +135,6 @@ export class ThreadScrollController {
   private hadLayout = false;
   private dirty = false;
   private unreadSettling = false;
-  private _followPaused = false;
   private _positioned = false;
   private _landed = false;
 
@@ -160,13 +158,6 @@ export class ThreadScrollController {
 
   get following(): boolean {
     return this.mode === "following";
-  }
-
-  get followPaused(): boolean {
-    if (this.pane && this.rowsContainer) {
-      this._followPaused = isThreadFollowPaused(this.pane, this.rowsContainer);
-    }
-    return this._followPaused;
   }
 
   get positioned(): boolean {
@@ -237,25 +228,6 @@ export class ThreadScrollController {
       signal,
     );
 
-    this.readFollowPaused = watchThreadFollowPause(
-      pane,
-      rowsContainer,
-      (paused) => {
-        this._followPaused = paused;
-        if (paused && this.mode === "following") {
-          this.capture();
-        } else if (!paused && this.mode === "following") {
-          if (this.scrollShift !== 0 || this.dragDeferredGeometry) {
-            this.reconcile();
-          } else {
-            this.publish();
-          }
-        }
-      },
-      signal,
-    );
-    this._followPaused = this.readFollowPaused();
-
     this.measurements = watchThreadMeasurements(
       pane,
       rowsContainer,
@@ -301,7 +273,6 @@ export class ThreadScrollController {
       contentResizeRaf = 0;
       events.abort();
       this.activeInput = false;
-      this._followPaused = false;
       this.appliedHeight = 0;
       this.dragDeferredGeometry = false;
       this.pane = undefined;
@@ -311,7 +282,6 @@ export class ThreadScrollController {
       this.measurements = undefined;
       this.browserHolds = undefined;
       this.motion = undefined;
-      this.readFollowPaused = undefined;
     };
   }
 
@@ -380,6 +350,14 @@ export class ThreadScrollController {
     }
   }
 
+  /**
+   * Tracks focus that moved into a React portal owned by this thread's tree
+   * (such as a row overflow or context menu carrying `[data-message-id]`).
+   */
+  setPortalFocus = (focus: PortalFocusHold | undefined): void => {
+    this.browserHolds?.setPortalFocus(focus);
+  };
+
   ownerNode(id: string): HTMLElement | undefined {
     return this.nodes.get(this.model?.ownerOf.get(id) ?? id);
   }
@@ -416,6 +394,14 @@ export class ThreadScrollController {
 
   followLatest = (): void => {
     this.enterFollowing(true);
+  };
+
+  /**
+   * Re-pins a thread that was already following at the bottom without raising
+   * navigation intent (e.g., when a reply-hold release remounts the composer).
+   */
+  repinBottom = (): void => {
+    this.enterFollowing(false);
   };
 
   jumpToLatest = (): void => {
@@ -664,25 +650,6 @@ export class ThreadScrollController {
     this.publish();
   };
 
-  /**
-   * Called when live arrivals land while `followPaused` is true: permanently
-   * transitions from `"following"` to `"reading"` so the `"N new messages"`
-   * pill stays visible after the overlay closes without snapping.
-   */
-  pauseIntoReading = (): void => {
-    if (this.mode !== "following") return;
-    this.mode = "reading";
-    this.unreadSettling = false;
-    const pane = this.pane;
-    if (pane) {
-      const existing = this.anchor && this.landmarkElement(pane, this.anchor);
-      if (!existing || !intersectsViewport(pane, existing)) {
-        this.capture();
-      }
-    }
-    this.publish();
-  };
-
   captureOlderPageAnchor(following: boolean): void {
     const pane = this.pane;
     const list = this.list;
@@ -730,7 +697,6 @@ export class ThreadScrollController {
     if (
       !saved.following &&
       this.max() - this.legal() < 1 &&
-      !this.followPaused &&
       this.upward === 0
     ) {
       this.mode = "following";
@@ -999,8 +965,6 @@ export class ThreadScrollController {
     this.visible = this.shown();
     if (!this.visible) return;
 
-    this._followPaused = isThreadFollowPaused(el, rowsContainer);
-
     if (
       (reshown || !wasVisible) &&
       this._positioned &&
@@ -1178,7 +1142,6 @@ export class ThreadScrollController {
       total: this.layout.total,
       activeInput: this.activeInput,
       deferCorrection,
-      followPaused: this._followPaused,
       upward: this.upward,
       desiredLandmark,
       unread,
@@ -1206,12 +1169,12 @@ export class ThreadScrollController {
     }
 
     const { target } = solution;
-    const isFollowingActive = this.mode === "following" && !this._followPaused;
-    if (isFollowingActive && pane) {
+    const isFollowing = this.mode === "following";
+    if (isFollowing && pane) {
       if (!this.applyTallLatest(pane)) {
         this.writeScroll("instant", target);
       }
-    } else if (this.mode === "following" || this.mode === "reading") {
+    } else if (this.mode === "reading") {
       this.writeScroll("correct", target);
     } else {
       this.ledger.maxScroll = this.max();
@@ -1221,13 +1184,7 @@ export class ThreadScrollController {
     const owner = anchor && this.model?.ownerOf.get(anchor.id);
     if (movement || !anchor || (anchor.owner && row)) {
       this.capture();
-    } else if (
-      anchor.line &&
-      this.following &&
-      !this._followPaused &&
-      row &&
-      pane
-    ) {
+    } else if (anchor.line && this.following && row && pane) {
       if (landmarkOffset(pane, row, true) < scrollCover(pane, row) - 0.5) {
         this.capture();
       } else {
@@ -1235,7 +1192,7 @@ export class ThreadScrollController {
       }
     } else if (row && !anchor.line && (target < 0 || target > this.max())) {
       this.capture(row, anchor.line);
-    } else if (!row && (isFollowingActive || !owner || this.nodes.has(owner))) {
+    } else if (!row && (isFollowing || !owner || this.nodes.has(owner))) {
       this.capture();
     }
 
@@ -1396,7 +1353,9 @@ export class ThreadScrollController {
         startPx + vh + buffer,
       );
 
-      const held = this.browserHolds?.(this.layout) ?? new Set<number>();
+      const held =
+        this.browserHolds?.collect(this.layout, this.model?.ownerOf) ??
+        new Set<number>();
       for (const id of this.pins) {
         const idx = this.layout.indexOf(this.model?.ownerOf.get(id) ?? id);
         if (idx !== undefined) held.add(idx);

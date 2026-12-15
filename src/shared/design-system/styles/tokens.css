@@ -834,6 +834,9 @@
   --shade-strong-hover-fill: rgb(0 0 0 / 22%);
   --tint-fill: rgb(255 255 255 / 16%);
   --tint-hover-fill: rgb(255 255 255 / 20%);
+  /* Pressed: one more 4% step past hover. */
+  --shade-pressed-fill: rgb(0 0 0 / 18%);
+  --tint-pressed-fill: rgb(255 255 255 / 24%);
   /* A reaction strip sits between a bubble and its chips, and a whole bubble
      under the pointer takes the quietest overlay of all. */
   --shade-soft-fill: rgb(0 0 0 / 6%);
@@ -853,6 +856,7 @@
 
   /* Media glass stays dark over video pixels in either app mode. */
   --media-glass-fill: rgb(0 0 0 / 35%);
+  --media-caption-fill: rgb(0 0 0 / 60%);
   --image-rim: oklch(0 0 0 / 0.1);
   --media-canvas-fill: #000000;
   --media-glass-rim: rgb(255 255 255 / 10%);
@@ -1174,6 +1178,7 @@
      bubbles may override the -own trio to stay distinct from their fill. */
   --affordance-mention: var(--shade-fill);
   --affordance-mention-hover: var(--shade-hover-fill);
+  --affordance-mention-pressed: var(--shade-pressed-fill);
   --text-mention: var(--text-standard);
   --affordance-mention-self: var(--affordance-accent-prominent);
   --affordance-mention-self-hover: var(--affordance-accent-prominent-hover);
@@ -1348,6 +1353,7 @@
      the strong fill in both modes, because it asks for your attention. */
   --affordance-mention: var(--tint-fill);
   --affordance-mention-hover: var(--tint-hover-fill);
+  --affordance-mention-pressed: var(--tint-pressed-fill);
   --text-mention: var(--text-standard);
   --affordance-mention-self: var(--affordance-accent-prominent);
   --affordance-mention-self-hover: var(--affordance-accent-prominent-hover);
@@ -1559,6 +1565,7 @@
   /* Media controls use one dark material in both app modes so video remains
      visible through a stable fill and its paired icons remain white. */
   --bg-media-glass: var(--media-glass-fill);
+  --bg-media-caption: var(--media-caption-fill);
   --border-image: var(--image-rim);
   --bg-media-canvas: var(--media-canvas-fill);
   --bg-media-track: var(--media-track-fill);
@@ -1760,6 +1767,8 @@
   --affordance-reaction-self-own: var(--surface-message);
   --text-reaction-self-own: var(--text-standard);
   --text-message-link: var(--accent-link);
+  --text-unread-divider: var(--accent-link);
+  --border-unread-divider: var(--accent-8);
   --surface-sidebar-selected: var(--accent-9);
   --text-sidebar-selected: var(--accent-contrast);
   /* Corner counts keep a dark fill and readable accent ink in both modes. */
@@ -1812,6 +1821,8 @@
   --affordance-reaction-self-own: var(--surface-message);
   --text-reaction-self-own: var(--text-standard);
   --text-message-link: var(--accent-link);
+  --text-unread-divider: var(--accent-link);
+  --border-unread-divider: var(--accent-8);
   --surface-sidebar-selected: var(--accent-9);
   --text-sidebar-selected: var(--accent-contrast);
   /* Corner counts keep a dark fill and readable accent ink in both modes. */
@@ -2215,6 +2226,7 @@
   --text-color-reaction-self-own: var(--text-reaction-self-own);
   --text-color-navigation: var(--text-navigation);
   --text-color-navigation-unread: var(--text-navigation-unread);
+  --text-color-unread-divider: var(--text-unread-divider);
   --color-affordance-link-hover: var(--affordance-link-hover);
   --color-surface-base: var(--surface-base);
   --color-surface-panel: var(--surface-panel);
@@ -2247,6 +2259,7 @@
   --text-color-search-match: var(--text-search-match);
   --text-color-accent: var(--text-accent);
   --border-color-standard: var(--border-standard);
+  --border-color-unread-divider: var(--border-unread-divider);
   --border-color-message-thread: var(--border-message-thread);
   --border-color-prominent: var(--border-prominent);
   --border-color-drop-line: var(--border-drop-line);
@@ -2305,6 +2318,7 @@
   --color-affordance-accent-hover: var(--affordance-accent-hover);
   --color-affordance-mention: var(--affordance-mention);
   --color-affordance-mention-hover: var(--affordance-mention-hover);
+  --color-affordance-mention-pressed: var(--affordance-mention-pressed);
   --color-affordance-mention-own: var(--affordance-mention-own);
   --color-affordance-mention-own-hover: var(--affordance-mention-own-hover);
   --color-affordance-mention-self: var(--affordance-mention-self);

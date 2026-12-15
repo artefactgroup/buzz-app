@@ -10,8 +10,8 @@ nostr = { version = "=0.45.10", default-features = false, features = ["std", "ni
 # nostr 0.45 keeps its ECDH and HKDF helpers private; these match the versions it
 # and other workspace crates already link.
 secp256k1 = { version = "0.30", default-features = false, features = ["std"] }
-hkdf = "0.12"
-sha2 = "0.10"
+hkdf = "0.13"
+sha2 = "0.11"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"

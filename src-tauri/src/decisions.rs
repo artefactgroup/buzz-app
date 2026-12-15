@@ -4,15 +4,19 @@
 //! owns the endpoints, credentials, limits and answer checks, so every
 //! provider returns the same checked answers or the same failure reasons.
 //!
-//! - `typesafe`: TypeSafe System One with the user's own TypeSafe key, which
-//!   only native code reads (see `jev.rs`).
+//! - `typesafe`: TypeSafe System One with the key the user saved for the
+//!   request's community, which only native code reads (see `jev.rs`). A
+//!   call without a community has no key.
 //! - `builderlab`: the build's Builderlab (`BUZZ_BUILDERLAB_URL`), with the
 //!   Builderlab sign-in the webview holds. Builds without one have no
 //!   `builderlab` endpoint. An FI build instead calls the API of its identity
 //!   origin with the native NIP-FI session, which the webview never sees, as
-//!   its other Builderlab calls do. It takes System One's request and answer shapes,
-//!   answers with Jev unless asked for another model, and bills the
-//!   request's community, so a call without one is not sent.
+//!   its other Builderlab calls do. The request's community picks the sign-in
+//!   server, as for the community's other calls, so each community's
+//!   Builderlab answers its decisions. It takes System One's request and
+//!   answer shapes, answers with Jev unless asked for another model, and
+//!   bills the request's community, so a call without one is not sent.
+use crate::federated_identity::config::canonical_relay;
 use crate::federated_identity::FederatedIdentity;
 use crate::jev::JevHost;
 use serde::{Deserialize, Serialize};
@@ -70,7 +74,8 @@ pub(crate) struct Request {
     #[serde(default)]
     pub(crate) timeout_ms: Option<u64>,
     /// The Buzz community (its relay URL) the text comes from. Builderlab
-    /// bills that community and refuses a call without one.
+    /// bills that community and TypeSafe uses its key; both refuse a call
+    /// without one.
     #[serde(default)]
     pub(crate) community: Option<String>,
 }
@@ -229,14 +234,23 @@ impl DecisionsHost {
                 .map_err(|_| Failure::ServiceError)?;
             let client = client().ok_or(Failure::ServiceError)?;
             let post = match backend {
-                Backend::Typesafe => match keys.key().await {
-                    Ok(Some(key)) => client
-                        .post(&self.endpoints.typesafe)
-                        .bearer_auth(key.as_str()),
-                    Ok(None) => return Err(Failure::MissingCredentials),
-                    // Unreadable is not absent: the key may still be saved.
-                    Err(_) => return Err(Failure::ServiceError),
-                },
+                // Only a community has a key.
+                Backend::Typesafe => {
+                    let key = match request.community.as_deref() {
+                        Some(community) if crate::jev::account(community).is_some() => {
+                            keys.key(community).await
+                        }
+                        _ => Ok(None),
+                    };
+                    match key {
+                        Ok(Some(key)) => client
+                            .post(&self.endpoints.typesafe)
+                            .bearer_auth(key.as_str()),
+                        Ok(None) => return Err(Failure::MissingCredentials),
+                        // Unreadable is not absent: the key may still be saved.
+                        Err(_) => return Err(Failure::ServiceError),
+                    }
+                }
                 Backend::Builderlab => {
                     let endpoint = self
                         .endpoints
@@ -283,7 +297,9 @@ impl DecisionsHost {
                 300..=399 | 401 | 403 => {
                     if backend == Backend::Typesafe {
                         // The key may have been removed or replaced elsewhere.
-                        keys.forget().await;
+                        if let Some(community) = request.community.as_deref() {
+                            keys.forget(community).await;
+                        }
                     } else if status == 401 {
                         return Err(Failure::SessionExpired);
                     }
@@ -618,11 +634,22 @@ fn federated_sign_in(
     .flatten()
 }
 
-/// Builderlab with an FI build's native session. Only the session the caller
-/// started under may answer: a sign-out or account switch during the call
-/// drops its answer. A 401 refuses this call only: the adapter, asked once in
-/// the background, decides whether the session ended, as for other granted
-/// calls.
+/// The sign-in server that covers `relay`, if one does: `server_for` falls
+/// back to the build's own server, which may not.
+fn covering(fi: &FederatedIdentity, relay: &str) -> Option<FederatedIdentity> {
+    fi.server_for(relay).ok().filter(|server| {
+        server
+            .config()
+            .is_some_and(|config| config.matches_relay(relay) == Ok(true))
+    })
+}
+
+/// Builderlab with the native session of the sign-in server for the
+/// request's community, chosen by its host as for the community's other
+/// calls. Only the session the caller started under may answer: a sign-out
+/// or account switch during the call drops its answer. A 401 refuses this
+/// call only: the adapter, asked once in the background, decides whether the
+/// session ended, as for other granted calls.
 async fn decide_federated(
     host: &DecisionsHost,
     keys: &JevHost,
@@ -635,6 +662,20 @@ async fn decide_federated(
         backend,
         reason: Failure::MissingCredentials,
     };
+    // Builderlab bills the community, so a call without a relay URL for one
+    // is not sent: the request is invalid.
+    let Some(Ok(relay)) = request.community.as_deref().map(canonical_relay) else {
+        return Decided::Failed {
+            backend,
+            reason: Failure::InvalidRequest,
+        };
+    };
+    // Nor is one for a community no sign-in server covers: there is no
+    // account to sign in with there.
+    let Some(fi) = covering(fi, &relay) else {
+        return ended;
+    };
+    let fi = &fi;
     let Some((cancel, builderlab, session)) = federated_sign_in(fi, revision) else {
         return ended;
     };
@@ -692,7 +733,14 @@ pub(crate) async fn decide(
     // An FI build names its native session by revision; the token stays here.
     if let Some(revision) = federated {
         federated_alone(backend, broker.is_some())?;
-        if fi.device_bound(&revision) {
+        // The community's own sign-in server answers, so its session is the
+        // one that must not be device-bound.
+        let server = request
+            .community
+            .as_deref()
+            .and_then(|community| canonical_relay(community).ok())
+            .and_then(|relay| covering(&fi, &relay));
+        if server.is_some_and(|server| server.device_bound(&revision)) {
             return Err(DEVICE_BOUND.into());
         }
         return Ok(decide_federated(&host, &keys, &fi, &revision, request).await);

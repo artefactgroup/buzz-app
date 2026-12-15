@@ -216,7 +216,8 @@ fn apply_one(
         (Plan::Update, Some(installed)) => {
             let unchanged = effective_grants(candidate.manifest.host.clone().unwrap_or_default())
                 == effective_grants(installed.manifest.host.clone().unwrap_or_default());
-            if !unchanged || candidate.publisher != installed.publisher {
+            if installed.error.is_some() || !unchanged || candidate.publisher != installed.publisher
+            {
                 return Ok(None);
             }
             Some((installed.revision.clone(), installed.update_source.clone()))
@@ -530,6 +531,47 @@ mod tests {
     }
 
     #[test]
+    fn reviewed_url_updates_respect_the_current_effective_automatic_pin() {
+        let fixture = Fixture::new();
+        let id = "example.one";
+        let old = fixture.artifact(id, "export const value = 1", "");
+        let target = fixture.artifact(id, "export const value = 2", "");
+        let prepare = |(url, sha): &(String, String)| {
+            imports::prepare_url(url, sha, fixture.artifacts.borrow()[url].clone()).unwrap()
+        };
+        let manager = fixture.manager();
+        let first = prepare(&old);
+        first.install(&manager, &first.preview.token, ".").unwrap();
+        fixture.policy(&[(id, &target, AUTO)]);
+        let reviewed = prepare(&target)
+            .review_url_update(
+                &manager,
+                imports::ReviewedUrlUpdate {
+                    id: id.into(),
+                    installed: crate::UrlSource {
+                        url: old.0.clone(),
+                        sha256: old.1.clone(),
+                    },
+                    sha256: target.1.clone(),
+                },
+            )
+            .unwrap();
+        fixture.policy(&[(id, &old, AUTO)]);
+        assert!(reviewed
+            .install(&manager, &reviewed.preview.token, ".")
+            .err()
+            .unwrap()
+            .contains("policy pins a different version"));
+        assert_eq!(info(&manager, id).unwrap().revision, old.1);
+        fixture.unsigned_policy(&[(id, &old, AUTO)]);
+        reviewed
+            .install(&manager, &reviewed.preview.token, ".")
+            .unwrap();
+        assert_eq!(info(&manager, id).unwrap().revision, target.1);
+        assert!(!info(&manager, id).unwrap().enabled);
+    }
+
+    #[test]
     fn a_plugin_the_person_changes_during_the_fetch_is_left_alone() {
         let fixture = Fixture::new();
         let v1 = fixture.artifact("example.one", "export function apply() {} // 1", "");
@@ -550,13 +592,16 @@ mod tests {
     #[test]
     fn updates_to_the_pin_only_while_access_and_publisher_stay_the_same() {
         let fixture = Fixture::new();
-        let v1 = fixture.artifact("example.one", "export function apply() {} // 1", "");
+        let grants = r#","host":{"networkOrigins":["https://api.example.com"],"secrets":[{
+            "id":"api","label":"API","origins":["https://api.example.com"],
+            "header":"authorization","scheme":"Bearer","methods":["GET"]}]}"#;
+        let v1 = fixture.artifact("example.one", "export function apply() {} // 1", grants);
         fixture.policy(&[("example.one", &v1, AUTO)]);
         fixture.apply(&fixture.manager());
         let manager = fixture.manager();
         manager.change("disable", "example.one").unwrap();
 
-        let v2 = fixture.artifact("example.one", "export function apply() {} // 2", "");
+        let v2 = fixture.artifact("example.one", "export function apply() {} // 2", grants);
         fixture.policy(&[("example.one", &v2, AUTO)]);
         let changes = fixture.apply(&manager);
         assert_eq!(changes.len(), 1);
@@ -568,7 +613,7 @@ mod tests {
         let wider = fixture.artifact(
             "example.one",
             "export function apply() {} // 3",
-            r#","host":{"files":true}"#,
+            &grants.replace("GET", r#"GET","POST"#),
         );
         fixture.policy(&[("example.one", &wider, AUTO)]);
         assert!(fixture.apply(&manager).is_empty());

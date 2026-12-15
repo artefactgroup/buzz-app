@@ -122,7 +122,7 @@ const directory = (known: Record<string, Profile> = {}) => {
 };
 
 /** A ready community whose session reads through `read`. */
-const community = (read: unknown, profiles = directory()) => {
+const community = (read: unknown, profiles: object = directory()) => {
   const snapshot = {
     status: "ready",
     generation: 1,
@@ -330,7 +330,10 @@ it("names the sharer by their profile, with their key on hover", async () => {
   const read = vi.fn().mockResolvedValue([shared]);
   const profiles = directory({ [shared.pubkey]: { name: "Cora" } });
   render(<AgentBrowse relay={community(read, profiles)} {...importing()} />);
-  fireEvent.click(await screen.findByRole("button", { name: "Shared helper" }));
+  // Who shared it is part of the card's name, so same-named agents differ.
+  fireEvent.click(
+    await screen.findByRole("button", { name: "Shared helper, by Cora" }),
+  );
   const dialog = await screen.findByRole("region", {
     name: "Shared agent profile",
   });
@@ -742,4 +745,181 @@ it("reloads a catalog refused while signed out once the organization signs in", 
   expect(await screen.findByText("Shared helper")).toBeVisible();
   expect(read).toHaveBeenCalledTimes(2);
   recovery.dispose();
+});
+
+it("searches the whole catalog by name, sharer and instructions", async () => {
+  const listing = (
+    index: number,
+    name: string,
+    owner = "cd".repeat(32),
+    prompt = "Help with tasks.",
+  ) => ({
+    ...shared,
+    id: index.toString(16).padStart(64, "0"),
+    pubkey: owner,
+    created_at: 1000 - index,
+    tags: [
+      ["d", `listing-${index}`],
+      ["shared", "true"],
+    ],
+    content: JSON.stringify({ display_name: name, system_prompt: prompt }),
+  });
+  const morgan = "ef".repeat(32);
+  const first = Array.from({ length: 200 }, (_, index) =>
+    listing(index, `Helper ${index}`),
+  );
+  // Past the first page, so a search that matched only what was shown would
+  // miss both.
+  const rest = [
+    listing(200, "Reviewer", "cd".repeat(32), "Leaves PR reviews."),
+    listing(201, "Scribe", morgan),
+  ];
+  const read = vi.fn(async ([filter]: [{ until?: number }]) =>
+    filter.until === undefined ? first : rest,
+  );
+  const profiles = directory({ [morgan]: { name: "Morgan" } });
+  const relay = community(read, profiles);
+  const view = render(<Catalog relay={relay} onSelect={vi.fn()} />);
+  expect(await screen.findByText("Helper 0")).toBeVisible();
+  expect(screen.getByRole("button", { name: "Load more" })).toBeVisible();
+
+  view.rerender(<Catalog relay={relay} query="pr" onSelect={vi.fn()} />);
+  // A word in the instructions finds it; "pr" inside "prompt" would not.
+  expect(await screen.findByRole("button", { name: "Reviewer" })).toBeVisible();
+  expect(screen.queryAllByRole("button", { name: /^(Helper|Scribe)/ })).toEqual(
+    [],
+  );
+  expect(
+    screen.queryByRole("button", { name: "Load more" }),
+  ).not.toBeInTheDocument();
+  expect(screen.getByRole("status")).toHaveTextContent("1 agent");
+
+  view.rerender(<Catalog relay={relay} query="morgan" onSelect={vi.fn()} />);
+  const scribe = screen.getByRole("button", { name: "Scribe, by Morgan" });
+  expect(within(scribe).getByText("by Morgan")).toBeVisible();
+
+  view.rerender(<Catalog relay={relay} query="zebra" onSelect={vi.fn()} />);
+  expect(
+    screen.getByRole("heading", { name: "No agents match" }),
+  ).toBeVisible();
+});
+
+it("waits for the whole catalog before saying nothing matches", async () => {
+  const page = Array.from({ length: 200 }, (_, index) => ({
+    ...shared,
+    id: index.toString(16).padStart(64, "0"),
+    created_at: 1000 - index,
+    tags: [
+      ["d", `helper-${index}`],
+      ["shared", "true"],
+    ],
+    content: JSON.stringify({ display_name: `Helper ${index}` }),
+  }));
+  let finish: (events: EventData[]) => void = () => {};
+  const read = vi.fn(([filter]: [{ until?: number }]) =>
+    filter.until === undefined
+      ? Promise.resolve(page)
+      : new Promise<EventData[]>((resolve) => {
+          finish = resolve;
+        }),
+  );
+  const relay = community(read);
+  const view = render(<Catalog relay={relay} onSelect={vi.fn()} />);
+  await screen.findByText("Helper 0");
+  view.rerender(<Catalog relay={relay} query="zebra" onSelect={vi.fn()} />);
+  await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(2));
+  expect(screen.queryByText("No agents match")).not.toBeInTheDocument();
+  // A screen reader hears that it's still searching, not a count.
+  expect(screen.getByRole("status")).toHaveTextContent(
+    "Searching all shared agents…",
+  );
+  await act(async () => finish([]));
+  expect(screen.getByRole("status")).toHaveTextContent("0 agents");
+  expect(
+    screen.getByRole("heading", { name: "No agents match" }),
+  ).toBeVisible();
+});
+
+it("waits for who shared them before saying nothing matches", async () => {
+  const morgan = "ef".repeat(32);
+  const scribe = {
+    ...shared,
+    pubkey: morgan,
+    content: JSON.stringify({ display_name: "Scribe" }),
+  };
+  const known = new Map<string, Profile>();
+  const listeners = new Set<() => void>();
+  const lookups: Array<{ resolve: () => void; reject: () => void }> = [];
+  const profiles = {
+    snapshot: () => known,
+    subscribe: (listener: () => void) => {
+      listeners.add(listener);
+      return () => void listeners.delete(listener);
+    },
+    ensure: vi.fn(
+      () =>
+        new Promise<void>((resolve, reject) => {
+          lookups.push({ resolve, reject });
+        }),
+    ),
+  };
+  const relay = community(vi.fn().mockResolvedValue([scribe]), profiles);
+  render(<Catalog relay={relay} query="morgan" onSelect={vi.fn()} />);
+  await vi.waitFor(() => expect(lookups).toHaveLength(1));
+  // The whole catalog is read; only the creator's name is still coming.
+  await act(async () => {});
+  expect(screen.queryByText("No agents match")).not.toBeInTheDocument();
+
+  // A failed lookup says so, rather than that nothing matched.
+  await act(async () => lookups[0]?.reject());
+  expect(screen.getByRole("alert")).toHaveTextContent(
+    "Couldn’t check who shared these agents.",
+  );
+  expect(screen.queryByText("No agents match")).not.toBeInTheDocument();
+
+  fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+  await vi.waitFor(() => expect(lookups).toHaveLength(2));
+  await act(async () => {
+    known.set(morgan, { name: "Morgan" } as Profile);
+    for (const listener of listeners) listener();
+    lookups[1]?.resolve();
+  });
+  expect(
+    screen.getByRole("button", { name: "Scribe, by Morgan" }),
+  ).toBeVisible();
+  expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+});
+
+it("stops reading the rest of the catalog once the search is cleared", async () => {
+  const page = (from: number) =>
+    Array.from({ length: 200 }, (_, offset) => ({
+      ...shared,
+      id: (from + offset).toString(16).padStart(64, "0"),
+      created_at: 10_000 - from - offset,
+      tags: [
+        ["d", `helper-${from + offset}`],
+        ["shared", "true"],
+      ],
+      content: JSON.stringify({ display_name: `Helper ${from + offset}` }),
+    }));
+  const waiting: Array<() => void> = [];
+  const read = vi.fn(
+    () =>
+      new Promise<EventData[]>((resolve) => {
+        const from = waiting.length * 200;
+        waiting.push(() => resolve(page(from)));
+      }),
+  );
+  const relay = community(read);
+  const view = render(
+    <Catalog relay={relay} query="zebra" onSelect={vi.fn()} />,
+  );
+  await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(1));
+  await act(async () => waiting[0]?.());
+  await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(2));
+  view.rerender(<Catalog relay={relay} onSelect={vi.fn()} />);
+  await act(async () => waiting[1]?.());
+  await act(async () => {});
+  expect(read).toHaveBeenCalledTimes(2);
+  expect(await screen.findByText("Helper 399")).toBeVisible();
 });

@@ -865,7 +865,7 @@ impl FederatedIdentity {
             .ok_or("unconfigured")?
             .endpoint("/v1/identity/assertions");
         let client = protocol::client()?;
-        let payload = format!("{:x}", Sha256::digest(body.as_bytes()));
+        let payload = hex::encode(Sha256::digest(body.as_bytes()));
         // Every transmitted attempt carries its own proof: the issuer accepts
         // each proof once, so a retry resending one would be refused as a
         // replay. The nonce keeps two attempts in one second distinct.
@@ -1827,10 +1827,7 @@ mod tests {
             serde_json::json!([
                 ["u", endpoint],
                 ["method", "POST"],
-                [
-                    "payload",
-                    format!("{:x}", Sha256::digest(expected.as_bytes()))
-                ]
+                ["payload", hex::encode(Sha256::digest(expected.as_bytes()))]
             ])
             .as_array()
             .unwrap()[..]

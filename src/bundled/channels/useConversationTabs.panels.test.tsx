@@ -402,3 +402,80 @@ it.each(["side", "main"] as const)(
     expect(screen.getByText("Open media viewer")).toBeInTheDocument();
   },
 );
+
+it("keeps layer panel callbacks live across host renders with fresh opening objects", () => {
+  const seen: Array<{
+    close: () => void;
+    open: ((target: string) => boolean) | undefined;
+    push: ((target: string) => boolean) | undefined;
+  }> = [];
+  const panel = {
+    key: "fixture/layer",
+    title: "Layer",
+    component: ({ close, context }: PanelProps) => {
+      seen.push({ close, open: context?.open, push: context?.push });
+      return <p>Layer contents</p>;
+    },
+  } as RegisteredPanel;
+  const available = [panel];
+  const panels = {
+    snapshot: () => available,
+    subscribe: () => () => {},
+    resolve: () => panel,
+  } as unknown as Panels;
+  const channels = [{ id: "alpha", name: "Alpha", kind: "channel" as const }];
+  const session = {
+    viewer: "a".repeat(64),
+    channels: {
+      list: () => ({ channels }),
+      subscribe: () => () => {},
+    },
+  } as unknown as RelaySession;
+  const relay = {
+    snapshot: () => ({ status: "ready", session }),
+  } as unknown as RelayData;
+  const navigate = vi.fn(() => true);
+  const close = vi.fn();
+  function Harness({ target }: { target: string }) {
+    const state = useChannelTabState(session, "alpha");
+    const workspace = useConversationTabs({
+      profiles: new Map(),
+      state,
+      relay,
+      session,
+      panels,
+      current: channels[0],
+      channels,
+      scope: "scope:viewer",
+      conversationIcon: () => null,
+      leadingIds: [],
+      continuingVisit: true,
+      mainPane: true,
+      isLive: () => true,
+      openLink: () => false,
+    });
+    // ChannelsPage.renderLayer creates a fresh opening object on every render.
+    return workspace.renderLayerPanel(
+      { panel, channelId: "alpha", target },
+      { navigate, close },
+    );
+  }
+  const view = render(<Harness target="doc-1" />);
+  expect(seen).toHaveLength(1);
+  const captured = seen[0];
+  view.rerender(<Harness target="doc-1" />);
+  expect(seen).toHaveLength(1);
+  expect(captured?.open?.("doc-2")).toBe(true);
+  expect(captured?.push?.("doc-3")).toBe(true);
+  captured?.close();
+  expect(navigate).toHaveBeenCalledWith("doc-2");
+  expect(navigate).toHaveBeenCalledWith("doc-3");
+  expect(close).toHaveBeenCalledTimes(1);
+  // Changing target retires the earlier layer's callbacks.
+  view.rerender(<Harness target="doc-2" />);
+  expect(seen).toHaveLength(2);
+  expect(captured?.open?.("stale")).toBe(false);
+  captured?.close();
+  expect(navigate).toHaveBeenCalledTimes(2);
+  expect(close).toHaveBeenCalledTimes(1);
+});

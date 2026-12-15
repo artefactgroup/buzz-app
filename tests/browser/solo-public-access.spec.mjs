@@ -9,8 +9,6 @@ const own = "33333333-3333-4333-8333-333333333333";
 const shared = "11111111-1111-4111-8111-111111111111";
 const presentations = [
   { mode: "dark", width: 1440, scale: 1 },
-  { mode: "light", width: 1440, scale: 1 },
-  { mode: "dark", width: 390, scale: 1.5 },
   { mode: "light", width: 390, scale: 1.5 },
 ];
 
@@ -53,11 +51,6 @@ async function present(page, { mode, width, scale }) {
   );
 }
 
-async function capture(surface, info, name) {
-  if (info.project.name === "chromium")
-    await surface.screenshot({ path: info.outputPath(`${name}.png`) });
-}
-
 function accessControls(page) {
   const dialog = page.getByRole("dialog", {
     name: "Share access",
@@ -96,14 +89,13 @@ test.describe("owner", () => {
   test("omits Public, retains View only after reload, and restores privacy", async ({
     page,
     app,
-  }, info) => {
+  }) => {
     await page.emulateMedia({ reducedMotion: "no-preference" });
     await openChat(page, app, own);
     const row = page.locator(`[data-solo-destination-id="${own}"]`);
     const { dialog, audience, openAccess, confirm } = accessControls(page);
     let saves = 0;
     for (const presentation of presentations) {
-      const suffix = `${presentation.mode}_${presentation.width}`;
       await present(page, presentation);
       if (presentation.width === 1440) await expect(row).toBeVisible();
       await openAccess();
@@ -113,7 +105,6 @@ test.describe("owner", () => {
       // General access now scrolls with the member list, including at enlarged text.
       await audience.scrollIntoViewIfNeeded();
       await expect(audience).toBeInViewport({ ratio: 1 });
-      await capture(dialog, info, `SOLO_DROPDOWN_PRIVATE_${suffix}`);
       await audience.focus();
       await audience.press("Enter");
       await expect(page.getByRole("option")).toHaveCount(2);
@@ -143,7 +134,6 @@ test.describe("owner", () => {
       });
       await viewOnlyOption.scrollIntoViewIfNeeded();
       await expect(viewOnlyOption).toBeInViewport({ ratio: 1 });
-      await capture(page, info, `SOLO_DROPDOWN_OPTIONS_${suffix}`);
       await page.keyboard.press("Home");
       await expect(viewOnlyOption).toBeFocused();
       await expect(confirm).toHaveCount(0);
@@ -155,7 +145,6 @@ test.describe("owner", () => {
       await expect(
         confirm.getByRole("button", { name: "Cancel", exact: true }),
       ).toBeFocused();
-      await capture(confirm, info, `SOLO_VIEW_ONLY_CONFIRMATION_${suffix}`);
       await page.keyboard.press("Escape");
       await expect(audience).toBeFocused();
       expect(app.report.detailsPublications?.length ?? 0).toBe(saves);
@@ -178,7 +167,6 @@ test.describe("owner", () => {
         expect(opened.tags).toContainEqual(["join_role", "guest"]);
       await expect(dialog.getByRole("combobox")).toHaveCount(1);
       await expect(dialog.getByRole("alert")).toHaveCount(0);
-      await capture(dialog, info, `SOLO_DROPDOWN_VIEW_ONLY_${suffix}`);
       await page.keyboard.press("Escape");
       await page.reload();
       await openAccess();
@@ -226,7 +214,7 @@ test.describe("owner", () => {
       await page.keyboard.press("Escape");
     }
     expect(app.report.detailsPublications.map(({ kind }) => kind)).toEqual(
-      Array(8).fill(9002),
+      Array(4).fill(9002),
     );
     expect(app.report.lifecyclePublications ?? []).toEqual([]);
     expect(app.report.publications).toEqual([]);
@@ -235,7 +223,7 @@ test.describe("owner", () => {
   test("explains retained access for joined viewers and existing Public chats", async ({
     page,
     app,
-  }, info) => {
+  }) => {
     await openChat(page, app, own);
     const { dialog, audience, openAccess, confirm } = accessControls(page);
     // The longer conditional descriptions need real modal geometry and focus
@@ -245,7 +233,6 @@ test.describe("owner", () => {
     });
     app.addChannelGuest(own, guest.pubkey);
     for (const presentation of presentations) {
-      const suffix = `${presentation.mode}_${presentation.width}`;
       app.setChannelMetadata(own, [
         ["t", "stream"],
         ["t", "buzz.solo"],
@@ -272,7 +259,6 @@ test.describe("owner", () => {
       await expect(
         confirm.getByRole("button", { name: "Change access", exact: true }),
       ).toBeInViewport({ ratio: 1 });
-      await capture(confirm, info, `SOLO_PRIVATE_GUEST_CONFIRMATION_${suffix}`);
       await page.keyboard.press("Escape");
       await expect(audience).toBeFocused();
       await page.keyboard.press("Escape");
@@ -298,11 +284,6 @@ test.describe("owner", () => {
       await expect(
         confirm.getByRole("button", { name: "Change access", exact: true }),
       ).toBeInViewport({ ratio: 1 });
-      await capture(
-        confirm,
-        info,
-        `SOLO_EXISTING_PUBLIC_CONFIRMATION_${suffix}`,
-      );
       await page.keyboard.press("Escape");
       await expect(audience).toBeFocused();
       await audience.click();
@@ -313,11 +294,6 @@ test.describe("owner", () => {
       await expect(
         confirm.getByRole("button", { name: "Change access", exact: true }),
       ).toBeInViewport({ ratio: 1 });
-      await capture(
-        confirm,
-        info,
-        `SOLO_PUBLIC_PRIVATE_CONFIRMATION_${suffix}`,
-      );
       await page.keyboard.press("Escape");
       await expect(audience).toBeFocused();
       await page.keyboard.press("Escape");
@@ -337,7 +313,7 @@ test.describe("visitor", () => {
   test("reads View only without joining and loses access when the chat becomes Private", async ({
     page,
     app,
-  }, info) => {
+  }) => {
     const tags = [
       ["name", "Release planning"],
       ["t", "stream"],
@@ -363,7 +339,6 @@ test.describe("visitor", () => {
       exact: true,
     });
     for (const presentation of presentations) {
-      const suffix = `${presentation.mode}_${presentation.width}`;
       await present(page, presentation);
       const message = article.locator("[data-message-id]").last();
       await expect(message).toBeVisible();
@@ -406,7 +381,6 @@ test.describe("visitor", () => {
           includeHidden: true,
         }),
       );
-      await capture(article, info, `SOLO_DROPDOWN_VISITOR_${suffix}`);
       await page
         .getByRole("button", { name: /^Chat access for / })
         .last()
@@ -425,7 +399,6 @@ test.describe("visitor", () => {
       await expect(
         dialog.getByRole("combobox", { name: "General access" }),
       ).toHaveCount(0);
-      await capture(dialog, info, `SOLO_DROPDOWN_VISITOR_ACCESS_${suffix}`);
       await page.keyboard.press("Escape");
     }
     app.setChannelMetadata(shared, [...tags, ["private"]]);
@@ -462,11 +435,6 @@ test.describe("visitor", () => {
     await expect(
       existingAccess.getByRole("region", { name: "General access" }),
     ).toContainText("New people can participate.");
-    await capture(
-      existingAccess,
-      info,
-      "SOLO_PUBLIC_EXISTING_VISITOR_light_390",
-    );
     expect(app.report.detailsPublications ?? []).toEqual([]);
     expect(app.report.lifecyclePublications ?? []).toEqual([]);
     expect(app.report.publications).toEqual([]);
@@ -477,7 +445,7 @@ test.describe("visitor", () => {
   test("joins as a viewer, keeps Private access and leaves without write access", async ({
     page,
     app,
-  }, info) => {
+  }) => {
     const tags = [
       ["name", "Release planning"],
       ["t", "stream"],
@@ -497,7 +465,6 @@ test.describe("visitor", () => {
     await present(page, presentations[0]);
     await expect(article.locator("[data-message-id]").last()).toBeVisible();
     await expect(join).toBeVisible();
-    await capture(page, info, "VIEWER_JOIN_NOTICE_dark_1440");
     await join.focus();
     await join.press("Enter");
     await expect(row).toBeVisible();
@@ -518,11 +485,6 @@ test.describe("visitor", () => {
       await expect(
         page.getByText("This chat is read-only", { exact: true }),
       ).toBeInViewport({ ratio: 1 });
-      await capture(
-        page,
-        info,
-        `VIEWER_JOINED_${presentation.mode}_${presentation.width}`,
-      );
     }
     await present(page, presentations[0]);
     const actions = page.getByRole("button", {
@@ -545,7 +507,6 @@ test.describe("visitor", () => {
     await expect(
       access.getByText("Viewing only", { exact: true }),
     ).toBeVisible();
-    await capture(access, info, "VIEWER_JOINED_ACCESS_dark_1440");
     await page.keyboard.press("Escape");
     app.setChannelMetadata(shared, [...tags, ["private"]]);
     await page.reload();

@@ -1,10 +1,17 @@
 import type { RelayEvent } from "./events";
 import { threadReference } from "./thread-reference";
 import { freezeArray } from "../../shared/freeze-array.ts";
+import {
+  type Background,
+  backgroundLane,
+  channelsOf,
+  foreground,
+} from "./background-lane";
 
 const ACTIVITY_LIFETIME_MS = 8_000;
 const POST_MESSAGE_QUIET_MS = 2_000;
 const MAX_ACTIVITY_RECORDS = 1024;
+const NO_ENTRIES: readonly TypingEntry[] = freezeArray([]);
 export type TypingEntry = Readonly<{
   channelId: string;
   threadRootId?: string;
@@ -18,17 +25,89 @@ type ParticipantActivity = {
   quietUntil: number;
 };
 
+function byConversation(entries: readonly TypingEntry[]) {
+  const grouped = new Map<string, TypingEntry[]>();
+  for (const entry of entries) {
+    const found = grouped.get(entry.channelId);
+    if (found) found.push(entry);
+    else grouped.set(entry.channelId, [entry]);
+  }
+  return grouped;
+}
+const sameEntries = (
+  before: readonly TypingEntry[],
+  after: readonly TypingEntry[],
+) =>
+  before.length === after.length &&
+  after.every((entry, i) => entry === before[i]);
+
+/** Groups entries by conversation, keeping the array of each unchanged
+ * conversation and noting in `changed` every conversation that changed. */
+function regroup(
+  previous: ReadonlyMap<string, readonly TypingEntry[]>,
+  entries: readonly TypingEntry[],
+  changed: Set<string>,
+) {
+  const next = new Map<string, readonly TypingEntry[]>();
+  for (const [id, found] of byConversation(entries)) {
+    const before = previous.get(id);
+    const kept = before && sameEntries(before, found) ? before : undefined;
+    next.set(id, kept ?? freezeArray(found));
+    if (!kept) changed.add(id);
+  }
+  for (const id of previous.keys()) if (!next.has(id)) changed.add(id);
+  return next;
+}
+
+/** Typing by conversation. An unchanged conversation keeps its array, so a
+ * view of one conversation ignores typing elsewhere. */
+function channelViews(notify: (listener: () => void) => void) {
+  let byChannel = new Map<string, readonly TypingEntry[]>();
+  const owed = new Set<string>();
+  const listeners = new Map<string, Set<() => void>>();
+  return {
+    update(entries: readonly TypingEntry[]) {
+      byChannel = regroup(byChannel, entries, owed);
+    },
+    get: (channelId: string) => byChannel.get(channelId) ?? NO_ENTRIES,
+    subscribe(channelId: string, listener: () => void) {
+      const set = listeners.get(channelId) ?? new Set();
+      set.add(listener);
+      listeners.set(channelId, set);
+      // An emptied set stays: there is at most one per conversation.
+      return () => {
+        set.delete(listener);
+      };
+    },
+    announce() {
+      const changed = [...owed];
+      owed.clear();
+      for (const id of changed)
+        for (const listener of listeners.get(id) ?? []) notify(listener);
+    },
+    clear: () => listeners.clear(),
+  };
+}
+
 /** Session-owned activity from verified events; no event payloads or persistence. */
 export function createTyping(
   viewer: string,
   canAccess: (channelId: string) => boolean,
   notify: (listener: () => void) => void,
+  /** Typing in conversations not shown is folded at once but announced
+   * through the background lane. */
+  background: Background = foreground(),
 ) {
   let closed = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
+  const lane = backgroundLane({ fold: refresh, announce }, background);
+  const publish = lane.now;
+  /** The snapshot changed since subscribers last heard. */
+  let owed = false;
   const records = new Map<string, ParticipantActivity>();
   const listeners = new Set<() => void>();
-  let snapshot: readonly TypingEntry[] = freezeArray([]);
+  const channels = channelViews(notify);
+  let snapshot: readonly TypingEntry[] = NO_ENTRIES;
   function retainUntil(record: ParticipantActivity) {
     return Math.max(
       Math.max(record.lastActivityAt, record.lastMessageAt) +
@@ -41,7 +120,7 @@ export function createTyping(
       if (retainUntil(record) <= now) records.delete(key);
     }
   }
-  function publish() {
+  function refresh() {
     clearTimeout(timer);
     timer = undefined;
     const now = Date.now();
@@ -63,7 +142,14 @@ export function createTyping(
     )
       return;
     snapshot = freezeArray(next);
+    channels.update(next);
+    owed = true;
+  }
+  function announce() {
+    if (!owed) return;
+    owed = false;
     for (const listener of listeners) notify(listener);
+    channels.announce();
   }
   function receiveActivity(
     record: ParticipantActivity,
@@ -176,7 +262,7 @@ export function createTyping(
         if (event.kind === 20002) receive(event, now);
       }
     }
-    publish();
+    lane.touched(channelsOf(events));
   }
   function clear() {
     records.clear();
@@ -184,7 +270,10 @@ export function createTyping(
   }
   return {
     capability: Object.freeze({
-      snapshot: () => snapshot,
+      snapshot: () => {
+        lane.read();
+        return snapshot;
+      },
       subscribe(listener: () => void) {
         if (closed) return () => {};
         listeners.add(listener);
@@ -192,13 +281,25 @@ export function createTyping(
           listeners.delete(listener);
         };
       },
+      /** Who is typing in one conversation, including its threads. */
+      channel(channelId: string) {
+        lane.read();
+        return channels.get(channelId);
+      },
+      /** Hears only of typing changes in one conversation. */
+      subscribeChannel(channelId: string, listener: () => void) {
+        if (closed) return () => {};
+        return channels.subscribe(channelId, listener);
+      },
     }),
     accept,
     clear,
     dispose() {
       closed = true;
       clear();
+      lane.stop();
       listeners.clear();
+      channels.clear();
     },
   };
 }

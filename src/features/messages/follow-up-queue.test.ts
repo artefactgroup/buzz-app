@@ -28,8 +28,18 @@ function fixture(extra: Partial<RelaySession> = {}) {
     [];
   let typing: ActivityTyping = [];
   const deactivate = vi.fn();
+  /** Conversations the queue holds in the session's foreground lane. */
+  const held = new Map<string, number>();
   const session = {
     channels: { list: () => ({ channels: [{ id: "chat" }, { id: "other" }] }) },
+    foreground(channelId: string) {
+      held.set(channelId, (held.get(channelId) ?? 0) + 1);
+      return () => {
+        const holds = (held.get(channelId) ?? 0) - 1;
+        if (holds > 0) held.set(channelId, holds);
+        else held.delete(channelId);
+      };
+    },
     ...extra,
     agentActivity: {
       activate: () => deactivate,
@@ -45,6 +55,7 @@ function fixture(extra: Partial<RelaySession> = {}) {
     queue,
     session,
     deactivate,
+    held: () => [...held.keys()],
     work(messageId: string, state: LocalWork["state"], channelId = "chat") {
       local = [
         ...local.filter((row) => row.messageId !== messageId),
@@ -104,6 +115,8 @@ it("sends idle messages immediately and holds rapid follow-ups through the start
   h.queue.submit(second);
   h.queue.submit(third);
   expect(second.publish).not.toHaveBeenCalled();
+  // The chat hears its agent at once while sends wait on it, even offscreen.
+  expect(h.held()).toEqual(["chat"]);
   h.work("first", "working");
   h.work("first", "done");
   expect(second.publish).toHaveBeenCalledOnce();
@@ -112,6 +125,9 @@ it("sends idle messages immediately and holds rapid follow-ups through the start
   h.work("second", "done");
   expect(third.publish).toHaveBeenCalledOnce();
   expect(h.queue.snapshot()).toEqual([]);
+  h.work("third", "working");
+  h.work("third", "done");
+  expect(h.held()).toEqual([]);
 });
 
 it("waits for existing work, survives lost evidence, and permits Send now", () => {
@@ -503,7 +519,7 @@ it("observes independent owned-agent typing and releases on its updates", () => 
           unsubscribe();
         };
       },
-    } as RelaySession["typing"],
+    } as unknown as RelaySession["typing"],
     agentChoices: {
       snapshot: () => ({ identities: [{ pubkey: "agent" }] }),
       subscribe: () => () => {},

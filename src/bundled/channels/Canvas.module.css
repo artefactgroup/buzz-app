@@ -10,18 +10,13 @@
   overflow: auto;
   padding: var(--space-panel-inset);
 }
+.panel[data-inline] .scroll {
+  padding-block-start: var(--space-1);
+}
 /* The views track stays at the panel's width, so a long code line scrolls
    inside its block instead of widening the Canvas. */
 .views {
   grid-template-columns: minmax(0, 1fr);
-}
-.footer {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--space-2);
-  justify-content: flex-end;
-  padding: var(--space-3) var(--space-panel-inset);
-  border-top: 1px solid var(--border-standard);
 }
 .markdown {
   overflow-wrap: anywhere;
@@ -31,4 +26,54 @@
   flex-wrap: wrap;
   align-items: center;
   gap: var(--space-2);
+}
+
+.controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.revisionByline {
+  color: var(--text-secondary);
+}
+
+.revisionRow {
+  display: grid;
+  min-width: 0;
+}
+
+.views[data-source-editing] {
+  display: flex;
+  flex-direction: column;
+  min-block-size: 100%;
+}
+
+.views[data-source-editing] .editView,
+.views[data-source-editing] .editBody {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-block-size: 0;
+}
+
+.sourceField {
+  display: grid;
+  flex: 1;
+  min-inline-size: 0;
+}
+
+.diffColumns {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  padding-block-end: var(--space-2);
+  color: var(--text-primary);
+}
+
+.revisionDiff {
+  max-block-size: min(52vh, 30rem);
+  overflow: auto;
+  border: 1px solid var(--border-standard);
+  border-radius: var(--radius-control);
 }

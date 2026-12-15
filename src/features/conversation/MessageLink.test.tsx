@@ -291,25 +291,36 @@ it("preserves ordinary pane interception and modified or middle-click fallback",
   expect(onOpenLink).not.toHaveBeenCalled();
 });
 
-function desktopOpener() {
+function desktopOpener(platform = "MacIntel") {
   const invoke = vi.fn().mockResolvedValue(undefined);
   vi.stubGlobal("isTauri", true);
   vi.stubGlobal("__TAURI_INTERNALS__", { invoke });
+  vi.spyOn(navigator, "platform", "get").mockReturnValue(platform);
   return invoke;
 }
 
 it.each([
-  "https://github.com/block/buzz-app/pull/1?view=all#discussion_r1",
-  "http://example.com/path?query=yes#section",
-])(
-  "opens desktop Command-click in the browser with the exact URL: %s",
-  (target) => {
-    const invoke = desktopOpener();
+  [
+    "MacIntel",
+    { metaKey: true },
+    "https://github.com/block/buzz-app/pull/1?view=all#discussion_r1",
+  ],
+  ["MacIntel", { metaKey: true }, "http://example.com/path?query=yes#section"],
+  [
+    "Linux x86_64",
+    { ctrlKey: true },
+    "https://github.com/block/buzz-app/pull/1?view=all#discussion_r1",
+  ],
+  ["Win32", { ctrlKey: true }, "http://example.com/path?query=yes#section"],
+] as const)(
+  "opens desktop primary-modified click (%s) in the browser with the exact URL: %s",
+  (platform, modifier, target) => {
+    const invoke = desktopOpener(platform);
     const { anchor, onOpenLink } = mount(target);
     const event = new MouseEvent("click", {
       bubbles: true,
       cancelable: true,
-      metaKey: true,
+      ...modifier,
     });
     fireEvent(anchor, event);
     expect(event.defaultPrevented).toBe(true);
@@ -323,6 +334,29 @@ it.each([
     expect(onOpenLink).not.toHaveBeenCalled();
   },
 );
+
+it("does not invoke the desktop browser opener for the wrong platform modifier", () => {
+  const invoke = desktopOpener("MacIntel");
+  const { anchor, onOpenLink } = mount();
+  const ctrlOnMac = new MouseEvent("click", {
+    bubbles: true,
+    cancelable: true,
+    ctrlKey: true,
+  });
+  let prevented: boolean | undefined;
+  document.addEventListener(
+    "click",
+    (click) => {
+      prevented = click.defaultPrevented;
+      click.preventDefault();
+    },
+    { once: true },
+  );
+  fireEvent(anchor, ctrlOnMac);
+  expect(prevented).toBe(false);
+  expect(invoke).not.toHaveBeenCalled();
+  expect(onOpenLink).not.toHaveBeenCalled();
+});
 
 it("keeps ordinary desktop clicks in the pane", () => {
   const invoke = desktopOpener();
@@ -794,4 +828,84 @@ it("lets registered renderers own chat link presentation like other links", () =
   );
   const link = screen.getByRole("link", { name: "Chat: Work" });
   expect(link).toHaveTextContent("Link face");
+});
+
+it("treats same-community HTTPS /open/ links as internal Buzz links and leaves other origins external", async () => {
+  const user = userEvent.setup();
+  const origin = "https://community.example";
+  const scope = `${origin}:${"f".repeat(64)}`;
+  const id = "a".repeat(64);
+  const rootId = "b".repeat(64);
+  const sameHref = `${origin}/open/message?channel=alpha&id=${id}&thread=${rootId}`;
+  const otherHref = `https://other.example/open/message?channel=alpha&id=${id}&thread=${rootId}`;
+  const write = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue();
+  const openThreadTab = vi.fn(() => true);
+  const onOpenLink = vi.fn(() => true);
+  const externalRenderer: Contribution<LinkRenderer> = {
+    ...entry,
+    key: "test/https-catchall",
+    order: 0,
+    matches: (href) => href.startsWith("https://"),
+    component: () => <span>External face</span>,
+  };
+  const buzzRenderer: Contribution<LinkRenderer> = {
+    ...entry,
+    key: "test/buzz",
+    order: 0,
+    matches: (href) => href.startsWith("buzz://"),
+    component: () => <span>Buzz face</span>,
+  };
+  const entries = [externalRenderer, buzzRenderer];
+  const registry = {
+    snapshot: () => entries,
+    subscribe: () => () => {},
+  };
+  const view = render(
+    <ToastProvider>
+      <LinkThreadTabContext value={openThreadTab}>
+        <MessageLink
+          url={sameHref}
+          scope={scope}
+          registry={registry}
+          onOpenLink={onOpenLink}
+        />
+      </LinkThreadTabContext>
+    </ToastProvider>,
+  );
+  const sameLink = screen.getByRole("link");
+  expect(sameLink).toHaveTextContent("Buzz face");
+  expect(sameLink).toHaveAttribute("href", sameHref);
+  // Click opens in-app instead of following the HTTPS link externally.
+  const click = new MouseEvent("click", { bubbles: true, cancelable: true });
+  fireEvent(sameLink, click);
+  expect(click.defaultPrevented).toBe(true);
+  expect(onOpenLink).toHaveBeenCalledWith(sameHref);
+  // Context menu matches buzz://message: Open link + Copy link, no Open in browser.
+  fireEvent.contextMenu(sameLink);
+  await screen.findByRole("menu");
+  expect(
+    screen.getAllByRole("menuitem").map((item) => item.textContent),
+  ).toEqual(["Open link", "Copy link"]);
+  await user.click(screen.getByRole("menuitem", { name: "Copy link" }));
+  await waitFor(() => expect(write).toHaveBeenCalledWith(sameHref));
+  // Another community's /open/ link stays an external web link.
+  view.rerender(
+    <ToastProvider>
+      <LinkThreadTabContext value={openThreadTab}>
+        <MessageLink
+          url={otherHref}
+          scope={scope}
+          registry={registry}
+          onOpenLink={onOpenLink}
+        />
+      </LinkThreadTabContext>
+    </ToastProvider>,
+  );
+  const otherLink = screen.getByRole("link");
+  expect(otherLink).toHaveTextContent("External face");
+  fireEvent.contextMenu(otherLink);
+  await screen.findByRole("menu");
+  expect(
+    screen.getAllByRole("menuitem").map((item) => item.textContent),
+  ).toEqual(["Open in browser", "Copy link"]);
 });

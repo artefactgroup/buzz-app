@@ -77,7 +77,7 @@ export function focusKeyboardTarget(target: HTMLElement | undefined) {
 }
 
 /** Resume typing in a conversation; tool panes fall back to their selected tab. */
-export function paneFocusTarget(pane?: "main" | "side") {
+export function paneFocusTarget(pane?: "main" | "side", direction: 1 | -1 = 1) {
   const targets = workspaces()
     .filter(
       (workspace) =>
@@ -91,8 +91,34 @@ export function paneFocusTarget(pane?: "main" | "side") {
     )
     .filter((target): target is HTMLElement => !!target && available(target));
   if (pane) return targets[0];
+  if (targets.length === 0) return undefined;
   const index = targets.findIndex(
     (target) => target.closest(WORKSPACE) === focusedWorkspace(),
   );
-  return targets[(index + 1) % targets.length];
+  if (index === -1) return direction === 1 ? targets[0] : targets.at(-1);
+  return targets[(index + direction + targets.length) % targets.length];
+}
+
+/** The active conversation row in the sidebar, else the first visible sidebar item. */
+export function sidebarActiveTarget() {
+  const sidebar =
+    document.getElementById("shell-navigation") ??
+    document.querySelector<HTMLElement>(
+      'nav[aria-label="Subscribed channels"]',
+    );
+  if (!sidebar || sidebar.closest('[hidden], [inert], [aria-hidden="true"]'))
+    return undefined;
+  const usable = (el: HTMLElement) =>
+    !el.matches('[disabled], [aria-disabled="true"]') &&
+    !el.closest('[hidden], [inert], [aria-hidden="true"]') &&
+    (el.checkVisibility?.({ visibilityProperty: true }) ?? true);
+  const current = [
+    ...sidebar.querySelectorAll<HTMLElement>('[aria-current="page"]'),
+  ].find(usable);
+  if (current) return current;
+  return [
+    ...sidebar.querySelectorAll<HTMLElement>(
+      "button[data-channel-id], button[data-solo-channel-id], a[href], button",
+    ),
+  ].find(usable);
 }

@@ -56,3 +56,11 @@ body {
   padding-top: var(--space-4);
   border-top: 1px solid var(--border-standard);
 }
+.message-gallery-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  padding: var(--space-3);
+  border: 1px solid var(--border-standard);
+  border-radius: var(--radius-panel);
+}

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { RelaySession } from "../relay/session";
 import type { Profile } from "../relay/contracts";
 import { peopleOrder } from "../profiles/people-order";
-import { matchPerson, peopleSearch } from "../search/person-match";
+import { matchTier, normalizeName, peopleSearch } from "../search/person-match";
 import { searchedNames } from "../profiles/useVerifiedNames";
 import { typedPublicKey } from "../../shared/identity/public-key";
 import {
@@ -50,11 +50,12 @@ function empty(session: RelaySession, query: string): PeopleState {
 }
 function matching(session: RelaySession, people: Recipient[], query: string) {
   const key = typedPublicKey(query);
+  const folded = [...normalizeName(query)];
   return people.filter(
     (person) =>
       person.pubkey === key ||
       searchedNames(session.profiles, person).some(
-        (name) => matchPerson(name, query, peopleSearch) !== undefined,
+        (name) => matchTier(name, folded, peopleSearch) !== undefined,
       ),
   );
 }

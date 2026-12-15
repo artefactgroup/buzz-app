@@ -6,6 +6,10 @@ import { openPage } from "./navigation.mjs";
 // Editing a scheduled message opens it in its conversation's composer, and
 // the draft set aside comes back once the edit is saved.
 test.use({ productionBroker: true, scheduledSends: 3, video: "on" });
+// The fixture schedules an hour from now. Put that near noon in the page's
+// zone so the time list always has later slots that day.
+const offset = 12 - new Date(Date.now() + 3_600_000).getUTCHours();
+test.use({ timezoneId: `Etc/GMT${offset > 0 ? "-" : "+"}${Math.abs(offset)}` });
 
 test("a scheduled message is edited in the composer", async ({ page, app }) => {
   await page.goto(app.origin);
@@ -20,7 +24,11 @@ test("a scheduled message is edited in the composer", async ({ page, app }) => {
     .getByRole("button", { name: /^Scheduled/ })
     .click();
   await expect(page.getByText("Scheduled fixture message 1")).toBeVisible();
-  await page.getByRole("button", { name: "Message actions" }).nth(1).click();
+  await page
+    .getByRole("listitem")
+    .filter({ hasText: "Bold" })
+    .getByRole("button", { name: "Message actions" })
+    .click();
   await page.getByRole("menuitem", { name: "Edit" }).click();
 
   await expect(page.getByText(/^Editing message scheduled for /)).toBeVisible();
@@ -55,10 +63,69 @@ test("a scheduled message is edited in the composer", async ({ page, app }) => {
   await expect(page.getByText("and an edit")).toBeVisible();
 });
 
+test("the time of a message being edited changes from its banner, from the keyboard", async ({
+  page,
+  app,
+}) => {
+  await page.goto(app.origin);
+  await page.getByRole("button", { name: "Alpha", exact: true }).click();
+  await openPage(page, "Messages");
+  await page
+    .getByRole("navigation", { name: "Pages" })
+    .getByRole("button", { name: /^Scheduled/ })
+    .click();
+  await page
+    .getByRole("listitem")
+    .filter({ hasText: "Scheduled fixture message 1" })
+    .getByRole("button", { name: "Message actions" })
+    .click();
+  await page.getByRole("menuitem", { name: "Edit" }).click();
+  await expect(page.getByText(/^Editing message scheduled for /)).toBeVisible();
+
+  await page.getByRole("button", { name: /^Change time, / }).click();
+  const picker = page.getByRole("dialog", { name: "Change time" });
+  // Fixture times are at the current minute, off the list's step.
+  const time = picker.getByRole("button", { name: /^Send time: / });
+  const before = (await time.textContent())?.trim();
+  await time.focus();
+  await page.keyboard.press("ArrowDown");
+  // The list opens on the chosen time, not at midnight.
+  await expect(
+    page.getByRole("menuitemradio", { name: before, exact: true }),
+  ).toBeFocused();
+  await page.keyboard.press("ArrowDown");
+  const next = (
+    await page.locator('[role="menuitemradio"]:focus').textContent()
+  )?.trim();
+  expect(next).not.toBe(before);
+  await page.keyboard.press("Enter");
+  await expect(time).toHaveText(next ?? "");
+  await picker.getByRole("button", { name: "Save" }).click();
+
+  await expect(page.getByText(/^Scheduled for /)).toBeVisible();
+  // Changing the time leaves the text being edited open.
+  await expect(page.getByText(/^Editing message scheduled for /)).toBeVisible();
+  const [published] = app.report.scheduledPublications;
+  const notBefore = Number(
+    published.tags.find(([key]) => key === "not_before")?.[1],
+  );
+  // Read in the page's time zone, as the list shows it.
+  expect(
+    await page.evaluate(
+      (at) =>
+        new Date(at * 1000).toLocaleTimeString([], {
+          hour: "numeric",
+          minute: "2-digit",
+        }),
+      notBefore,
+    ),
+  ).toBe(next);
+});
+
 test.describe("with an image", () => {
   test.use({ scheduledSends: 4 });
 
-  test("a scheduled image shows in its row and edits as its file", async ({
+  test("a scheduled image edits as its file", async ({
     page,
     app,
     context,
@@ -72,17 +139,24 @@ test.describe("with an image", () => {
       }),
     );
     const staged = Buffer.from("staged");
-    const stagedHash = createHash("sha256").update(staged).digest("hex");
+    const added = Buffer.from("added");
+    const descriptor = (name, bytes) => {
+      const sha256 = createHash("sha256").update(bytes).digest("hex");
+      return {
+        name,
+        url: `https://primary.example/media/${sha256}.txt`,
+        sha256,
+        type: "text/plain",
+        size: bytes.length,
+      };
+    };
+    // The draft's file uploads first, the edit's second.
+    const uploads = [
+      descriptor("staged.txt", staged),
+      descriptor("added.txt", added),
+    ];
     await context.route("**/api/relay/primary/upload", (route) =>
-      route.fulfill({
-        json: {
-          name: "staged.txt",
-          url: `https://primary.example/media/${stagedHash}.txt`,
-          sha256: stagedHash,
-          type: "text/plain",
-          size: staged.length,
-        },
-      }),
+      route.fulfill({ json: uploads.shift() }),
     );
     await page.goto(app.origin);
     // A file staged in the conversation's draft neither blocks nor joins it.
@@ -100,11 +174,7 @@ test.describe("with an image", () => {
       .getByRole("navigation", { name: "Pages" })
       .getByRole("button", { name: /^Scheduled/ })
       .click();
-    const row = page
-      .getByRole("listitem")
-      .filter({ hasText: /Sends / })
-      .last();
-    await expect(row.locator("img").first()).toBeVisible();
+    const row = page.getByRole("listitem").filter({ hasText: "notes.pdf" });
     await row.getByRole("button", { name: "Message actions" }).click();
     await page.getByRole("menuitem", { name: "Edit" }).click();
 
@@ -119,18 +189,15 @@ test.describe("with an image", () => {
     await expect(
       page.getByRole("button", { name: "Remove staged.txt" }),
     ).toHaveCount(0);
-    // A file pasted during the edit is refused, not staged out of sight.
-    await editor.evaluate((input) => {
-      const data = new DataTransfer();
-      data.items.add(new File(["x"], "pasted.png", { type: "image/png" }));
-      input.dispatchEvent(
-        new ClipboardEvent("paste", {
-          bubbles: true,
-          cancelable: true,
-          clipboardData: data,
-        }),
-      );
+    // A file attached during the edit joins the message, not the draft.
+    await page.getByLabel("Choose attachments").setInputFiles({
+      name: "added.txt",
+      mimeType: "text/plain",
+      buffer: added,
     });
+    await expect(
+      page.getByRole("button", { name: "Remove added.txt" }),
+    ).toBeVisible();
     // A removed file leaves the message; the kept one goes out as it was.
     await page.getByRole("button", { name: "Remove notes.pdf" }).click();
     await editor.click();
@@ -141,13 +208,16 @@ test.describe("with an image", () => {
       page.getByRole("button", { name: "Remove staged.txt" }),
     ).toBeVisible();
     await expect(
-      page.getByRole("button", { name: "Remove pasted.png" }),
+      page.getByRole("button", { name: "Remove added.txt" }),
     ).toHaveCount(0);
 
     const photo = `https://primary.example/media/${"a".repeat(64)}.png`;
     const [published] = app.report.scheduledPublications;
     const inner = JSON.parse(published.content);
-    expect(inner.content).toBe(`a caption\n\n![photo.png](<${photo}>)`);
+    const file = descriptor("added.txt", added);
+    expect(inner.content).toBe(
+      `a caption\n\n![photo.png](<${photo}>)\n\n[added.txt](<${file.url}>)`,
+    );
     expect(inner.tags.filter(([name]) => name === "imeta")).toEqual([
       [
         "imeta",
@@ -156,6 +226,14 @@ test.describe("with an image", () => {
         "size 68",
         `x ${"a".repeat(64)}`,
         "filename photo.png",
+      ],
+      [
+        "imeta",
+        `url ${file.url}`,
+        "m text/plain",
+        `size ${added.length}`,
+        `x ${file.sha256}`,
+        "filename added.txt",
       ],
     ]);
   });

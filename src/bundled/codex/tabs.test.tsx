@@ -308,6 +308,7 @@ function fixture({
     snapshot: () => ({
       status: "ready",
       scope: "test",
+      viewer: "f".repeat(64),
       session: {
         channels: {
           list: () => ({ channels }),

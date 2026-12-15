@@ -1,11 +1,13 @@
 import { createPortal } from "react-dom";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { Agents } from "../../features/agents/service";
+import type { CommandsService } from "../../features/commands/service";
 import { CreateChannelDialog } from "../../bundled/channels/CreateChannelDialog";
 import { revealCreatedChannel } from "../../features/channel-navigation/created-channel";
 import { newMessageTarget } from "../../features/channel-navigation/new-message-route";
 import { useSidebarPreferences } from "../../bundled/channels/useSidebarPreferences";
 import type { Navigation } from "../../features/navigation/controller";
+import { focusWithKeyboard } from "../../shared/design-system/useKeyboardFocusVisibility";
 import { useRelayConnection } from "../../features/relay/react";
 import type { RelayData } from "../../features/relay/service";
 import type { RelaySession } from "../../features/relay/session";
@@ -38,6 +40,9 @@ type Props = {
   triggerContainer?: HTMLElement | null;
   open?: boolean;
   onOpenChange?: (open: boolean) => void;
+  /** Registers `new.chat`, `new.channel`, `new.dm`, and `new.workspace` on
+   * the host command registry. */
+  commands?: Pick<CommandsService, "registerHost"> | undefined;
 };
 
 const actions = {
@@ -68,6 +73,7 @@ function ReadyNewMenu({
   triggerContainer,
   open,
   onOpenChange,
+  commands,
 }: Props & { session: RelaySession; available: boolean }) {
   const preferences = useSidebarPreferences(session.sidebarPreferences);
   const scope = splitPartition(session.scope);
@@ -81,7 +87,7 @@ function ReadyNewMenu({
     !available ||
     (kind === "channel" && !session.channelCreation.available) ||
     (kind === "dm" && !scope);
-  const run = (kind: Action) => {
+  const run = (kind: Action, fromMenu: boolean) => {
     if (!current() || disabled(kind)) return;
     finalFocus.current = caret.current;
     if (kind === "channel") {
@@ -98,11 +104,43 @@ function ReadyNewMenu({
     const destination = resumeSoloDraftTarget(session.scope, target);
     const input = destination === target ? soloDraftInput() : null;
     if (input) {
-      setDraftFocus(input);
+      if (fromMenu) setDraftFocus(input);
+      else focusWithKeyboard(input);
       return;
     }
     void navigator.open(destination);
   };
+  const startWorkspace = () => {
+    if (!current()) return;
+    finalFocus.current = caret.current;
+    setCreatingWorkspace(true);
+  };
+  const latest = useRef({ run, disabled, startWorkspace, preferences });
+  latest.current = { run, disabled, startWorkspace, preferences };
+  useEffect(() => {
+    if (!commands) return;
+    const removes = [
+      ...(["chat", "channel", "dm"] as const).map((kind) =>
+        commands.registerHost({
+          id: `new.${kind}`,
+          title: actions[kind].label,
+          forPlugins: true,
+          when: () => !latest.current.disabled(kind),
+          run: () => latest.current.run(kind, false),
+        }),
+      ),
+      commands.registerHost({
+        id: "new.workspace",
+        title: "New workspace",
+        forPlugins: true,
+        when: () => !!latest.current.preferences.sectionCreationWritable,
+        run: () => latest.current.startWorkspace(),
+      }),
+    ];
+    return () => {
+      for (const remove of removes) remove();
+    };
+  }, [commands]);
   const controls = (
     <MenuTrigger
       render={
@@ -145,7 +183,7 @@ function ReadyNewMenu({
               <MenuItem
                 key={kind}
                 disabled={disabled(kind)}
-                onClick={() => run(kind)}
+                onClick={() => run(kind, true)}
               >
                 <MenuIcon>
                   <Icon size={16} />
@@ -157,11 +195,7 @@ function ReadyNewMenu({
           <MenuSeparator />
           <MenuItem
             disabled={!preferences.sectionCreationWritable}
-            onClick={() => {
-              if (!current()) return;
-              finalFocus.current = caret.current;
-              setCreatingWorkspace(true);
-            }}
+            onClick={startWorkspace}
           >
             <MenuIcon>
               <FolderSimpleIcon size={16} />

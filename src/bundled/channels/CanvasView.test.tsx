@@ -38,10 +38,10 @@ vi.mock("react-markdown", async (load) => {
 });
 
 const profiles = {
-  get: () => undefined,
-  load: async () => undefined,
+  snapshot: () => new Map(),
+  ensure: async () => {},
   subscribe: () => () => {},
-} as never;
+};
 const scope = "canvas-view-test";
 const channelId = "11111111-1111-4111-8111-111111111111";
 const key = keypair();
@@ -81,12 +81,10 @@ afterEach(() => {
 
 it("opens on View with the saved Canvas rendered, beside Edit and History", async () => {
   mount(async () => event("# Plan\n\n- **one**\n- two"));
-  const tabs = screen.getAllByRole("tab").map((tab) => tab.textContent);
-  expect(tabs).toEqual(["View", "Edit", "History"]);
-  expect(screen.getByRole("tab", { name: "View" })).toHaveAttribute(
-    "aria-selected",
-    "true",
-  );
+  expect(screen.getByRole("button", { name: "Version history" })).toBeVisible();
+  expect(
+    screen.getByRole("combobox", { name: "Canvas mode" }),
+  ).toHaveTextContent("Viewing");
   expect(
     await within(view()).findByRole("heading", { name: "Plan" }),
   ).toBeInTheDocument();
@@ -96,11 +94,11 @@ it("opens on View with the saved Canvas rendered, beside Edit and History", asyn
 it("shows the saved head, not an unsaved draft", async () => {
   mount(async () => event("Saved text"));
   await within(view()).findByText("Saved text");
-  fireEvent.click(screen.getByRole("tab", { name: "Edit" }));
+  openCanvasSource(fireEvent.click);
   fireEvent.change(screen.getByRole("textbox", { name: "Canvas Markdown" }), {
     target: { value: "Draft text" },
   });
-  fireEvent.click(screen.getByRole("tab", { name: "View" }));
+  chooseCanvasMode("Viewing");
   expect(view()).toHaveTextContent("Saved text");
   expect(view()).not.toHaveTextContent("Draft text");
 });
@@ -186,10 +184,12 @@ it("leaves focus where the user moved it during Retry", async () => {
   await screen.findByRole("alert");
   retryButton().focus();
   await user.keyboard("{Enter}");
-  screen.getByRole("tab", { name: "History" }).focus();
+  const mode = screen.getByRole("combobox", { name: "Canvas mode" });
+  mode.focus();
+  expect(mode).toHaveFocus();
   await act(async () => reads[1]?.resolve());
   await within(view()).findByText("Recovered");
-  expect(screen.getByRole("tab", { name: "History" })).toHaveFocus();
+  expect(mode).toHaveFocus();
 });
 
 it("keeps the saved content and the local draft when a later reread fails", async () => {
@@ -199,10 +199,10 @@ it("keeps the saved content and the local draft when a later reread fails", asyn
     return event("Saved text");
   });
   await within(view()).findByText("Saved text");
-  fireEvent.click(screen.getByRole("tab", { name: "Edit" }));
+  openCanvasSource(fireEvent.click);
   const editor = screen.getByRole("textbox", { name: "Canvas Markdown" });
   fireEvent.change(editor, { target: { value: "Draft text" } });
-  fireEvent.click(screen.getByRole("tab", { name: "View" }));
+  chooseCanvasMode("Viewing");
   // Another editor retiring the shared draft makes this one reread.
   fail = true;
   act(() => clearView(scope, `canvas-draft-v1:${channelId}`));
@@ -215,7 +215,7 @@ it("keeps the saved content and the local draft when a later reread fails", asyn
   await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
   expect(view()).toHaveTextContent("Saved text");
   expect(canvas.read).toHaveBeenCalledTimes(3);
-  fireEvent.click(screen.getByRole("tab", { name: "Edit" }));
+  openCanvasSource(fireEvent.click);
   expect(editor).toHaveValue("Draft text");
   fireEvent.click(screen.getByRole("button", { name: "Save Canvas" }));
   await waitFor(() =>
@@ -234,24 +234,23 @@ it("settles a save in Edit after switching to View and back while it was in flig
     () => new Promise<RelayEvent>((resolve) => (land = resolve)),
   );
   await within(view()).findByText("Saved text");
-  fireEvent.click(screen.getByRole("tab", { name: "Edit" }));
+  openCanvasSource(fireEvent.click);
   const editor = screen.getByRole("textbox", { name: "Canvas Markdown" });
   fireEvent.change(editor, { target: { value: "New text" } });
   fireEvent.click(screen.getByRole("button", { name: "Save Canvas" }));
-  fireEvent.click(screen.getByRole("tab", { name: "View" }));
+  chooseCanvasMode("Viewing");
   expect(view()).toHaveTextContent("Saved text");
-  fireEvent.click(screen.getByRole("tab", { name: "History" }));
-  expect(screen.getByRole("tab", { name: "View" })).toHaveAttribute(
-    "aria-selected",
-    "true",
-  );
-  fireEvent.click(screen.getByRole("tab", { name: "Edit" }));
+  fireEvent.click(screen.getByRole("button", { name: "Version history" }));
+  expect(
+    screen.getByRole("combobox", { name: "Canvas mode" }),
+  ).toHaveTextContent("Viewing");
+  openCanvasSource(fireEvent.click);
   expect(editor).toHaveAttribute("readonly");
   await act(async () => land(event("New text")));
   expect(editor).toHaveValue("New text");
   expect(editor).not.toHaveAttribute("readonly");
   expect(screen.queryByRole("alert")).toBeNull();
-  fireEvent.click(screen.getByRole("tab", { name: "View" }));
+  chooseCanvasMode("Viewing");
   expect(view()).toHaveTextContent("New text");
   expect(readView(scope, `canvas-draft-v1:${channelId}`, null)).toBeNull();
 });
@@ -265,23 +264,24 @@ it("says when the Canvas is empty", async () => {
 
 it("switches between View and Edit while the first read is pending", () => {
   mount(() => new Promise(() => {}));
-  fireEvent.click(screen.getByRole("tab", { name: "Edit" }));
-  expect(screen.getByRole("tab", { name: "Edit" })).toHaveAttribute(
-    "aria-selected",
-    "true",
-  );
-  fireEvent.click(screen.getByRole("tab", { name: "View" }));
+  openCanvasSource(fireEvent.click);
+  expect(
+    screen.getByRole("combobox", { name: "Canvas mode" }),
+  ).toHaveTextContent("Editing");
+  chooseCanvasMode("Viewing");
   expect(view()).toBeVisible();
 });
 
-it("keeps Edit for read-only viewers, with Save disabled", async () => {
+it("keeps Edit for read-only viewers, without a Save action", async () => {
   mount(async () => event("Saved"), true);
   await within(view()).findByText("Saved");
-  fireEvent.click(screen.getByRole("tab", { name: "Edit" }));
+  openCanvasSource(fireEvent.click);
   expect(
     screen.getByRole("textbox", { name: "Canvas Markdown" }),
   ).toHaveAttribute("readonly");
-  expect(screen.getByRole("button", { name: "Save Canvas" })).toBeDisabled();
+  expect(
+    screen.queryByRole("button", { name: "Save Canvas" }),
+  ).not.toBeInTheDocument();
 });
 
 it("never runs raw HTML, inline images or unsafe links", () => {
@@ -387,11 +387,57 @@ it("keeps View rendered across tab switches while the head is unchanged", async 
     return found;
   });
   const renders = markdownRenders.count;
-  await user.click(screen.getByRole("tab", { name: "Edit" }));
+  await openCanvasSource(user.click);
   fireEvent.change(screen.getByRole("textbox", { name: "Canvas Markdown" }), {
     target: { value: "Unsaved" },
   });
-  await user.click(screen.getByRole("tab", { name: "View" }));
+  chooseCanvasMode("Viewing");
   expect(view()).toBe(article);
   expect(markdownRenders.count).toBe(renders);
 });
+
+it("treats same-community HTTPS /open/ links in Canvas as internal and leaves other origins external", () => {
+  const origin = "https://community.example";
+  const viewer = "a".repeat(64);
+  const sameLink = `${origin}/open/channel/alpha`;
+  const otherLink = "https://other.example/open/channel/alpha";
+  const openLink = vi.fn(() => true);
+  render(
+    <CanvasMarkdown
+      content={`[Same](${sameLink}) and [Other](${otherLink})`}
+      openLink={openLink}
+      scope={`${origin}:${viewer}`}
+    />,
+  );
+  const sameAnchor = screen.getByRole("link", { name: "Same" });
+  const otherAnchor = screen.getByRole("link", { name: "Other" });
+  fireEvent(
+    sameAnchor,
+    new MouseEvent("auxclick", { bubbles: true, cancelable: true, button: 1 }),
+  );
+  expect(openLink).toHaveBeenCalledWith(sameLink);
+  fireEvent.contextMenu(sameAnchor);
+  expect(screen.queryByText("Open in browser")).toBeNull();
+  fireEvent.contextMenu(otherAnchor);
+  expect(screen.getByText("Open in browser")).toBeInTheDocument();
+});
+
+async function openCanvasSource(click: (target: HTMLElement) => unknown) {
+  chooseCanvasMode("Editing");
+  const source = screen.queryByRole("button", {
+    name: "Markdown source",
+    pressed: false,
+  });
+  if (source && !source.hasAttribute("disabled")) await click(source);
+}
+
+function chooseCanvasMode(
+  mode: "Viewing" | "Editing",
+  control = screen.getByRole("combobox", { name: "Canvas mode" }),
+) {
+  if (control.textContent === mode) return;
+  fireEvent.keyDown(control, { key: "ArrowDown" });
+  const option = screen.getByRole("option", { name: mode });
+  fireEvent.pointerDown(option, { pointerType: "mouse" });
+  fireEvent.click(option);
+}

@@ -54,15 +54,22 @@ export type CommunitySession = {
 
 const noSubscription = () => () => {};
 
-/** Marks every conversation read and reports the outcome in a toast. Shared by
- * the menu item and the Shift+Escape shortcut. */
+/** Marks every conversation read, or only `channelIds`, and reports the
+ * outcome in a toast. Shared by the menu items and the Shift+Escape shortcut. */
 export function markAllRead(
   unread: Pick<UnreadCapability, "markAllChannelsRead">,
   notify: ReturnType<typeof useToastNotification>,
+  channelIds?: ReadonlySet<string>,
 ) {
-  return unread.markAllChannelsRead().then(
+  return unread.markAllChannelsRead(channelIds).then(
     () => notify("Marked all as read.", "success"),
-    () => notify("Couldn’t mark everything as read.", "error"),
+    () =>
+      notify(
+        channelIds
+          ? "Couldn’t mark these as read."
+          : "Couldn’t mark everything as read.",
+        "error",
+      ),
   );
 }
 
@@ -267,9 +274,15 @@ export function CommunityPickerItem({
         }}
       >
         <MarkAllReadItem
-          name={name}
-          selected={selected}
-          session={session}
+          unread={session?.unread}
+          // Read state is session-bound and validated against the relay
+          // snapshot, so an inactive community is marked only through the
+          // session its unread came from.
+          unavailable={
+            selected
+              ? `Waiting for ${name} to connect.`
+              : `Open ${name} to mark it as read.`
+          }
           notify={notify}
         />
         {move && (
@@ -355,19 +368,20 @@ function UnreadBadge({ unread }: { unread: CommunityUnread }) {
 }
 
 /** Mounted only while the menu is open, so the read-state subscription is too. */
-function MarkAllReadItem({
-  name,
-  selected,
-  session,
+export function MarkAllReadItem({
+  unread,
+  unavailable,
+  channelIds,
   notify,
 }: {
-  name: string;
-  selected: boolean;
-  session: CommunitySession | undefined;
+  unread: CommunitySession["unread"] | undefined;
+  /** Why there is no `unread` to mark through yet. */
+  unavailable?: string;
+  /** Only these conversations; every one when absent. */
+  channelIds?: ReadonlySet<string>;
   notify: ReturnType<typeof useToastNotification>;
 }) {
   const noteId = useId();
-  const unread = session?.unread;
   const subscribe = useCallback(
     (listener: () => void) =>
       unread ? unread.subscribeSync(listener) : noSubscription(),
@@ -378,12 +392,8 @@ function MarkAllReadItem({
     () => unread?.sync().capability,
     () => unread?.sync().capability,
   );
-  // Read state is session-bound and validated against the relay snapshot, so an
-  // inactive community is marked only through the session its unread came from.
   const reason = !unread
-    ? selected
-      ? `Waiting for ${name} to connect.`
-      : `Open ${name} to mark it as read.`
+    ? unavailable
     : capability !== "frontier-sync"
       ? "Read state can’t sync on this connection."
       : undefined;
@@ -394,7 +404,7 @@ function MarkAllReadItem({
         aria-describedby={reason ? noteId : undefined}
         onClick={() => {
           if (!unread || reason) return;
-          void markAllRead(unread, notify);
+          void markAllRead(unread, notify, channelIds);
         }}
       >
         <MenuIcon>

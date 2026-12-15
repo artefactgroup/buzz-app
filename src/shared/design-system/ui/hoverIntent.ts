@@ -16,10 +16,11 @@ export const PREVIEW_REST_MS = 300;
 export const HOVER_CONTROL_REST_MS = 50;
 
 /** A bucket for a popover or menu that opens on hover. */
-export type HoverOpen = "preview" | "control";
+export type HoverOpen = "preview" | "control" | "gutter";
 
 /** Rest before opening and grace before closing, per hover-opening bucket. */
 export const hoverOpenTiming = {
+  gutter: { delay: HELPFUL_HINT_REST_MS, closeDelay: 75 },
   preview: { delay: PREVIEW_REST_MS, closeDelay: 75 },
   control: { delay: HOVER_CONTROL_REST_MS, closeDelay: 50 },
 } satisfies Record<HoverOpen, { delay: number; closeDelay: number }>;

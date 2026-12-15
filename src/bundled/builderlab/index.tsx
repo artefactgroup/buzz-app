@@ -1,3 +1,5 @@
+import { LinkSettingsAction } from "./LinkSettingsAction";
+import { createLinkOutcomes } from "./link-outcomes";
 import { BuilderlabIdentityRow } from "./login/IdentityRow";
 import {
   useLayoutEffect,
@@ -12,8 +14,10 @@ import { handoffFederatedBackupSession } from "../../features/identity/backup";
 import { nativeIdentityEnabled } from "../../features/identity/service";
 import { Login } from "./login/Login";
 import { browserLoginAvailable, oauthTarget } from "./oauth/browser";
+import { providerState as builderlabProviderState } from "./provider-state";
 import { brokerBuilderlab, createDevSession } from "./dev-session";
 import {
+  communitySessions,
   createNativeSession,
   followCommunity,
   nativeBuilderlab,
@@ -26,7 +30,10 @@ import { RemoteAgents } from "./agents/RemoteAgents";
 import { builderlabType } from "./adapter-type";
 import { createKnownCommunitiesClient } from "./known-communities/client";
 import { startKnownCommunitiesSync } from "./known-communities/sync";
-import { offerBuilderlabDecisions } from "./decisions";
+import {
+  communityDecisionSessions,
+  offerBuilderlabDecisions,
+} from "./decisions";
 import { offerBuilderlabSpeech } from "./speech";
 import type { AgentProviderSnapshot } from "../../features/agents/service";
 import { InlineHeader } from "../../shared/design-system/ui/Header";
@@ -79,9 +86,13 @@ export const apply: PluginModule["apply"] = (ctx) => {
   ctx.effect(() => () => session.dispose());
   // Remote agents, speech and hosted communities use the sign-in server of the
   // community in view; the rest of Builderlab stays with the build's.
-  const agentSession = dev
-    ? session
-    : followCommunity(session, ctx.federatedIdentity, ctx.relay);
+  const sessions = dev
+    ? undefined
+    : communitySessions(session, ctx.federatedIdentity);
+  if (sessions) ctx.effect(() => () => sessions.dispose());
+  const agentSession = sessions
+    ? followCommunity(session, ctx.federatedIdentity, ctx.relay, sessions)
+    : session;
   if (agentSession !== session) ctx.effect(() => () => agentSession.dispose());
   const loginAvailable = (!!dev || browserLoginAvailable()) && !unavailable;
   const openSettings = (section: string) =>
@@ -157,7 +168,10 @@ export const apply: PluginModule["apply"] = (ctx) => {
         }),
       );
   }
-  const agents = createAgentClient(agentSession);
+  // Every link attempt as this sign-in reports here, whichever client or
+  // surface made it, so Settings explains the latest refusal.
+  const linkOutcomes = createLinkOutcomes();
+  const agents = createAgentClient(agentSession, undefined, linkOutcomes);
   if (loginAvailable)
     ctx.effect(() =>
       startTurnStatusRecovery({
@@ -174,22 +188,7 @@ export const apply: PluginModule["apply"] = (ctx) => {
     const providerListeners = new Set<() => void>();
     const updateProvider = () => {
       const state = agentSession.snapshot();
-      providerState = Object.freeze(
-        state.status === "signed-in"
-          ? state.account?.canUseRemoteAgents
-            ? { readiness: "ready" }
-            : {
-                readiness: "attention",
-                attentionLabel: null,
-                attentionDescription: "Unavailable for this account",
-              }
-          : state.status === "pending"
-            ? { readiness: "checking", blocking: true }
-            : {
-                readiness: "attention",
-                attentionLabel: "Log in to Builderlab",
-              },
-      );
+      providerState = Object.freeze(builderlabProviderState(state));
       for (const listener of providerListeners) listener();
     };
     const stopProvider = agentSession.subscribe(updateProvider);
@@ -225,6 +224,17 @@ export const apply: PluginModule["apply"] = (ctx) => {
         openIdentity,
         openSettings,
       ),
+      // Settings manages the build's sign-in, so it can explain only that
+      // sign-in's refusals; a community's own server gets no action.
+      SetupErrorAction: ({ error, close }) => (
+        <LinkSettingsAction
+          error={error}
+          close={close}
+          outcomes={linkOutcomes}
+          session={session}
+          openSettings={() => openSettings("block.builderlab/login")}
+        />
+      ),
       provider: {
         snapshot: () => providerState,
         subscribe: (listener) => {
@@ -236,13 +246,32 @@ export const apply: PluginModule["apply"] = (ctx) => {
       },
     });
     ctx.effect(() => () => stopProvider());
-    // Native validation stays in place; the dev transport uses a public revision.
+    // Native validation stays in place; the dev transport uses a public
+    // revision. Each community's decisions use its own sign-in server's
+    // session.
     offerBuilderlabDecisions(
       ctx,
-      session,
-      loginAvailable,
+      agentSession,
       dev?.decide,
-      openIdentity,
+      // A community's own server is signed in to under Community sign-ins;
+      // without them, only the build's, on this plugin's card.
+      openIdentity
+        ? {
+            label: "Community sign-ins",
+            section: "identity",
+            open: openIdentity,
+          }
+        : {
+            label: "Builderlab settings",
+            section: "block.builderlab/login",
+            open: openSettings,
+          },
+      sessions &&
+        communityDecisionSessions(
+          sessions,
+          ctx.federatedIdentity,
+          ctx.knownCommunities,
+        ),
     );
     // Speech bills the community in view, so like remote agents it signs in
     // at that community's server: a Builderlab customer's has its own.
@@ -256,11 +285,13 @@ export const apply: PluginModule["apply"] = (ctx) => {
     ctx.provide("builderlab", hostedAgentSettings(agentSession, agents));
   }
   // Link the Buzz key at sign-in. Best effort: activation links again and
-  // reports why when it cannot.
+  // reports why when it cannot. A refused key stays explained in Settings.
   let linked: unknown;
   let linking = Promise.resolve();
   const accountAgents =
-    agentSession === session ? agents : createAgentClient(session);
+    agentSession === session
+      ? agents
+      : createAgentClient(session, undefined, linkOutcomes);
   ctx.effect(() =>
     session.subscribe(() => {
       if (session.snapshot().status !== "signed-in") return;
@@ -280,9 +311,12 @@ export const apply: PluginModule["apply"] = (ctx) => {
       ? brokerApi
       : loginAvailable
         ? createApi(
-            createNativeBackend(agentSession, () =>
+            createNativeBackend(
+              agentSession,
               // Only the build's sign-in links automatically.
-              agentSession.target ? Promise.resolve() : linking,
+              () => (agentSession.target ? Promise.resolve() : linking),
+              undefined,
+              linkOutcomes,
             ),
           )
         : null);
@@ -348,6 +382,7 @@ export const apply: PluginModule["apply"] = (ctx) => {
         onOverview={onOverview}
         join={ctx.communityJoin?.open}
         sharedSignIn
+        deviceBound={state.deviceBound === true}
         onSwitchAccount={() => signInAgain(agentSession)}
         server={server}
         // A server without a wildcard host: no suffix beats a wrong one.
@@ -379,6 +414,8 @@ export const apply: PluginModule["apply"] = (ctx) => {
       heading
     );
   };
+  const subscribeLinkRefusal = (listener: () => void) =>
+    linkOutcomes.subscribe(session, listener);
   const Settings = ({
     active,
     navigation,
@@ -387,6 +424,9 @@ export const apply: PluginModule["apply"] = (ctx) => {
     navigation?: PageNavigation | undefined;
   }) => {
     const state = useSyncExternalStore(session.subscribe, session.snapshot);
+    const linkRefusal = useSyncExternalStore(subscribeLinkRefusal, () =>
+      linkOutcomes.current(session),
+    );
     useSyncExternalStore(agentSession.subscribe, agentSession.snapshot);
     const agentServer =
       agentSession.providerName !== session.providerName
@@ -419,9 +459,11 @@ export const apply: PluginModule["apply"] = (ctx) => {
               ? "connections"
               : undefined
         }
-        // Another server's sections bring their own sign-in.
+        // Another server's sections bring their own sign-in; a refused link
+        // always keeps the account row so its explanation stays visible.
         keepAccountVisible={
-          state.status !== "signed-in" && !agentSession.target
+          (state.status !== "signed-in" && !agentSession.target) ||
+          !!linkRefusal
         }
         summaries={{
           communities: communityOverview,
@@ -432,6 +474,7 @@ export const apply: PluginModule["apply"] = (ctx) => {
         account={
           <Login
             notice
+            linkRefusal={linkRefusal}
             showHeading={false}
             session={session}
             available={loginAvailable}

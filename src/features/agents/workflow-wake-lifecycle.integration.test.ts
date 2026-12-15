@@ -17,7 +17,7 @@ import {
   verifyTestSignatures,
 } from "../relay/testing";
 import type { ReadFilter, RelayEvent } from "../relay/events";
-import { ownerReads, readyOwnerReads } from "./reads";
+import { ownerReads, readyAgentReads } from "./reads";
 import { pubkeyOf } from "./membership";
 import { localStore } from "./state";
 import { AgentsService, type AgentCommunities, type Delivery } from "./service";
@@ -171,7 +171,7 @@ async function fixture() {
     undefined,
     async (handle, signal) => {
       waiting();
-      const reads = await readyOwnerReads(relayData, handle, signal);
+      const reads = await readyAgentReads(relayData, handle, signal);
       acquired.push(reads?.connection);
       return reads;
     },

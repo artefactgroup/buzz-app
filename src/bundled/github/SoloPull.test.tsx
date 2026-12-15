@@ -25,6 +25,7 @@ import type { AddedTool } from "../../buzz-mcp/session-tools";
 import type { BuzzClient } from "../../buzz-mcp/client";
 import { apply } from "./index";
 import { setOpenGitHubLinksInBuzz } from "./link-preference";
+import { setOpenLinksInBrowser } from "../../features/browser/link-preference";
 import type { SoloPull, SoloPulls } from "./solo-pull";
 import {
   SoloPullIcon,
@@ -216,6 +217,7 @@ it("gives agents a github_link_pr tool for the Solo chat they work in", async ()
       registerChatMenu: () => {},
       registerMessageAction: () => {},
       registerLink: () => {},
+      registerLinkPreview: () => {},
     },
     relay,
     agents: {
@@ -224,6 +226,7 @@ it("gives agents a github_link_pr tool for the Solo chat they work in", async ()
       },
       relay: () => relay,
     },
+    effect: () => () => {},
     inject,
     provide: () => {},
   } as never);
@@ -251,6 +254,38 @@ it("gives agents a github_link_pr tool for the Solo chat they work in", async ()
   );
 });
 
+it("stops claiming GitHub links for its panels while all links open in the browser", () => {
+  const register = vi.fn();
+  apply({
+    host: {},
+    panels: { register },
+    conversation: {
+      registerChatIcon: () => {},
+      registerChatMenu: () => {},
+      registerMessageAction: () => {},
+      registerLink: () => {},
+      registerLinkPreview: () => {},
+    },
+    relay: relayWith([]).relay,
+    agents: { addTool: () => {}, relay: () => undefined },
+    effect: () => () => {},
+    inject: () => {},
+    provide: () => {},
+  } as never);
+  const panel = (id: string) =>
+    register.mock.calls.find(([entry]) => entry.id === id)?.[0];
+  const file = "https://github.com/block/buzz-app/blob/main/README.md#L1-L3";
+  expect(panel("object").matches(pull)).toBe(true);
+  expect(panel("code").matches(file)).toBe(true);
+  setOpenLinksInBrowser(true);
+  try {
+    expect(panel("object").matches(pull)).toBe(false);
+    expect(panel("code").matches(file)).toBe(false);
+  } finally {
+    setOpenLinksInBrowser(false);
+  }
+});
+
 it("lets github_link_pr link a Solo chat its agent started for the owner", async () => {
   const agent = "a".repeat(64);
   const started = "33333333-3333-4333-8333-333333333333";
@@ -268,6 +303,7 @@ it("lets github_link_pr link a Solo chat its agent started for the owner", async
       registerChatMenu: () => {},
       registerMessageAction: () => {},
       registerLink: () => {},
+      registerLinkPreview: () => {},
     },
     relay,
     agents: {
@@ -276,6 +312,7 @@ it("lets github_link_pr link a Solo chat its agent started for the owner", async
       },
       relay: () => relay,
     },
+    effect: () => () => {},
     inject: vi.fn(),
     provide: () => {},
   } as never);
@@ -475,6 +512,25 @@ it("keeps the linked PR shortcut usable in browser mode and switches back live",
   expect(
     screen.getByRole("button", { name: "Open linked pull request" }),
   ).toBeEnabled();
+});
+
+it("links the PR shortcut to the browser while all links open there", () => {
+  setOpenLinksInBrowser(true);
+  try {
+    render(
+      <SessionPullLauncher
+        pulls={fakePulls({ [chat]: { url: pull } })}
+        channelId={chat}
+        open={() => true}
+        canOpen={() => true}
+      />,
+    );
+    expect(
+      screen.getByRole("link", { name: "Open linked pull request" }),
+    ).toHaveAttribute("href", pull);
+  } finally {
+    act(() => setOpenLinksInBrowser(false));
+  }
 });
 
 it("only mounts the PR shortcut for a Solo in the current community", () => {

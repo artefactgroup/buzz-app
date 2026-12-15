@@ -109,7 +109,7 @@ it("adds, replaces, and confirms removal without revealing a saved key", async (
   expect(typesafe.save).toHaveBeenLastCalledWith("tk-new");
   await action(user, "Remove");
   expect(screen.getByRole("alertdialog")).toHaveAccessibleDescription(
-    "This removes the key from this Mac’s Keychain. Add a key again to keep using TypeSafe.",
+    "This removes this community’s key from this Mac’s Keychain. Add a key again to keep using TypeSafe here.",
   );
   expect(typesafe.clear).not.toHaveBeenCalled();
   await user.click(screen.getByRole("button", { name: "Cancel" }));
@@ -144,7 +144,7 @@ it("keeps a failed removal open and refuses writes after leaving settings", asyn
   );
   await action(user, "Remove");
   expect(screen.getByRole("alertdialog")).toHaveAccessibleDescription(
-    "This removes the key from this device’s secure storage. Add a key again to keep using TypeSafe.",
+    "This removes this community’s key from this device’s secure storage. Add a key again to keep using TypeSafe here.",
   );
   await user.click(screen.getByRole("button", { name: "Remove key" }));
   expect(await screen.findByRole("alert")).toHaveTextContent("Storage locked");
@@ -207,4 +207,23 @@ it("warns that other programs can read the key only off Apple platforms", () => 
   unmount();
   render(<TypeSafeSettings typesafe={fake()} active={() => true} apple />);
   expect(screen.queryByText(text)).not.toBeInTheDocument();
+});
+
+it("links to the TypeSafe console only while there is no key to replace", () => {
+  const { rerender } = render(
+    <TypeSafeSettings typesafe={fake()} active={() => true} apple />,
+  );
+  expect(
+    screen.getByRole("link", { name: "console.typesafe.ai" }),
+  ).toHaveAttribute("href", "https://console.typesafe.ai/keys");
+  rerender(
+    <TypeSafeSettings
+      typesafe={fake(true, "saved")}
+      active={() => true}
+      apple
+    />,
+  );
+  expect(
+    screen.queryByRole("link", { name: "console.typesafe.ai" }),
+  ).not.toBeInTheDocument();
 });

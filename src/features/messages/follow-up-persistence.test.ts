@@ -9,6 +9,7 @@ import type { RelaySession } from "../relay/session";
 import {
   createOutbox,
   PublishRejected,
+  type OutboxRecovery,
   type OutgoingEvent,
 } from "../relay/outbox";
 import { createMessages } from "../relay/messages";
@@ -79,6 +80,7 @@ function fixture(
   incremental = false,
 ) {
   let signGate: Promise<void> | undefined;
+  const lifetime = new AbortController();
   let persisted = structuredClone(records);
   if (records.length || !journals.has(partition))
     journals.set(partition, persisted);
@@ -207,6 +209,7 @@ function fixture(
     },
     messages: { ...messages, send },
     outbox: owner.outbox,
+    lifetimeSignal: lifetime.signal,
   } as unknown as RelaySession;
   const queue = followUpQueue(session);
   cleanup.push(() => {
@@ -224,6 +227,11 @@ function fixture(
     saved: () => persisted,
     holdSigning(gate: Promise<void>) {
       signGate = gate;
+    },
+    /** Closes the session and its Outbox, as an in-app reload does. */
+    close() {
+      lifetime.abort();
+      owner.dispose();
     },
     roster(status: string, visible: boolean) {
       rosterStatus = status;
@@ -593,14 +601,613 @@ it("retains an interrupted handoff with no receipt for explicit inspection, neve
   const restarted = fixture();
   restarted.queue.sendNow(id);
   await vi.waitFor(() =>
-    expect(restarted.queue.snapshot()[0]?.error).toContain(
-      "check the conversation",
+    expect(restarted.queue.snapshot()[0]?.error).toBe(
+      "Sending was interrupted. Check the conversation, then recover it.",
     ),
   );
+  // The refusal offers Recover in this window too.
+  expect(restarted.queue.snapshot()[0]?.interrupted).toBe(true);
   expect(restarted.send).not.toHaveBeenCalled();
   expect(restarted.queue.snapshot()[0]?.text).toBe(message.text);
   restarted.queue.remove(id);
   await vi.waitFor(() => expect(followUpStorage(scope).load()).toEqual([]));
+});
+
+const upload = {
+  name: "brief.pdf",
+  url: `https://relay.example/media/${"b".repeat(64)}.pdf`,
+  type: "application/pdf",
+  size: 39,
+  sha256: "b".repeat(64),
+};
+async function interruptedRow() {
+  const first = fixture();
+  const id = first.enqueue({ ...message, attachments: [upload] });
+  followUpStorage(scope).sending(id, true);
+  const restarted = fixture();
+  await vi.waitFor(() =>
+    expect(restarted.queue.snapshot()[0]?.interrupted).toBe(true),
+  );
+  return { first, restarted, id };
+}
+
+it("recovers an interrupted send in place, then sends its upload only on Send", async () => {
+  const { first, restarted, id } = await interruptedRow();
+  const saved = followUpStorage(scope).load()[0];
+  await restarted.queue.recover(id);
+  const row = restarted.queue.snapshot()[0];
+  expect(row).toMatchObject({ id, restored: true, recoveredSend: true });
+  expect(row?.interrupted).toBeFalsy();
+  expect(row?.error).toBeUndefined();
+  // Only the row's sending mark changed; nothing else was written.
+  expect(followUpStorage(scope).load()).toEqual([
+    { ...saved, sending: undefined, held: true },
+  ]);
+  // On disk it keeps its sending mark, so earlier builds still hold it.
+  const raw = Object.keys(localStorage).find((key) => key.includes(id));
+  expect(JSON.parse(localStorage.getItem(raw ?? "") ?? "null")).toMatchObject({
+    sending: true,
+    held: true,
+  });
+  expect(followUpStorage(scope).isSending(id)).toBe(false);
+  await Promise.resolve();
+  expect(first.send).not.toHaveBeenCalled();
+  expect(restarted.send).not.toHaveBeenCalled();
+  restarted.queue.sendNow(id);
+  await vi.waitFor(() => expect(followUpStorage(scope).has(id)).toBe(false));
+  expect(restarted.send).toHaveBeenCalledOnce();
+  expect(JSON.stringify(restarted.send.mock.calls[0])).toContain(upload.sha256);
+  expect(first.send).not.toHaveBeenCalled();
+});
+
+it("lets Edit change a recovered message's text before Send", async () => {
+  const { restarted, id } = await interruptedRow();
+  expect(() => restarted.queue.edit(id)).toThrow();
+  await restarted.queue.recover(id);
+  await restarted.queue.edit(id).save("Edited after recovery");
+  expect(followUpStorage(scope).load()[0]).toMatchObject({
+    text: "Edited after recovery",
+    attachments: [upload],
+  });
+  expect(restarted.send).not.toHaveBeenCalled();
+});
+
+it("joins a repeated recover instead of reporting another window", async () => {
+  const { restarted, id } = await interruptedRow();
+  const first = restarted.queue.recover(id);
+  const second = restarted.queue.recover(id);
+  expect(second).toBe(first);
+  expect(() => restarted.queue.edit(id)).toThrow();
+  await Promise.all([first, second]);
+  expect(restarted.queue.snapshot()[0]?.restored).toBe(true);
+});
+
+it("keeps an interrupted row, with its error, when its mark cannot be cleared", async () => {
+  const { restarted, id } = await interruptedRow();
+  const setItem = vi
+    .spyOn(Storage.prototype, "setItem")
+    .mockImplementationOnce(() => {
+      throw new DOMException("Storage is full", "QuotaExceededError");
+    });
+  await expect(restarted.queue.recover(id)).rejects.toThrow(
+    "Could not save queued message delivery",
+  );
+  setItem.mockRestore();
+  expect(restarted.queue.snapshot()[0]).toMatchObject({
+    interrupted: true,
+    error: expect.stringContaining("Could not save queued message delivery"),
+  });
+  expect(followUpStorage(scope).isSending(id)).toBe(true);
+  await restarted.queue.recover(id);
+  expect(restarted.queue.snapshot()[0]?.interrupted).toBeFalsy();
+  expect(restarted.queue.snapshot()[0]?.error).toBeUndefined();
+  expect(followUpStorage(scope).isSending(id)).toBe(false);
+  expect(restarted.send).not.toHaveBeenCalled();
+});
+
+it("waits for another window holding the row, then recovers it", async () => {
+  const { restarted, id } = await interruptedRow();
+  let release = () => {};
+  const held = navigator.locks.request(
+    `buzz-follow-up:${scope}:${id}`,
+    () => new Promise<void>((resolve) => (release = resolve)),
+  );
+  const recovered = restarted.queue.recover(id);
+  await new Promise((settled) => setTimeout(settled));
+  expect(restarted.queue.snapshot()[0]?.interrupted).toBe(true);
+  expect(followUpStorage(scope).isSending(id)).toBe(true);
+  release();
+  await held;
+  await recovered;
+  expect(restarted.queue.snapshot()[0]?.interrupted).toBeFalsy();
+  expect(followUpStorage(scope).isSending(id)).toBe(false);
+  expect(restarted.send).not.toHaveBeenCalled();
+});
+
+it("shows another window's recovery without a reload", async () => {
+  const { restarted, id } = await interruptedRow();
+  cleanup.push(restarted.queue.subscribe(() => {}));
+  // This window's refused Send left its reason on the row.
+  restarted.queue.sendNow(id);
+  await vi.waitFor(() =>
+    expect(restarted.queue.snapshot()[0]?.error).toBeTruthy(),
+  );
+  followUpStorage(scope).hold(id);
+  window.dispatchEvent(new StorageEvent("storage"));
+  await vi.waitFor(() =>
+    expect(restarted.queue.snapshot()[0]?.interrupted).toBeFalsy(),
+  );
+  expect(restarted.queue.snapshot()[0]).toMatchObject({
+    restored: true,
+    recoveredSend: true,
+  });
+  expect(restarted.queue.snapshot()[0]?.error).toBeUndefined();
+  expect(restarted.send).not.toHaveBeenCalled();
+});
+
+it("holds a recovered row through Resume until its own Send", async () => {
+  const { restarted, id } = await interruptedRow();
+  await restarted.queue.recover(id);
+  restarted.finish();
+  restarted.queue.resumeAfter(agent, { original: "chat" });
+  restarted.work("original", "working");
+  restarted.work("original", "done");
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  expect(restarted.send).not.toHaveBeenCalled();
+  expect(restarted.queue.snapshot()[0]).toMatchObject({ id, restored: true });
+  restarted.queue.sendNow(id);
+  await vi.waitFor(() => expect(restarted.send).toHaveBeenCalledOnce());
+});
+
+it("holds a recovered row through Resume after a restart; a later ordinary row drains after its Send", async () => {
+  const { restarted, id } = await interruptedRow();
+  await restarted.queue.recover(id);
+  await restarted.queue.edit(id).save("Checked");
+  restarted.enqueue({ ...message, text: "Ordinary" });
+  expect(followUpStorage(scope).load()[0]).toMatchObject({
+    id,
+    text: "Checked",
+    held: true,
+  });
+  expect(followUpStorage(scope).load()[1]?.held).toBeUndefined();
+  const again = fixture();
+  again.finish();
+  again.queue.resumeAfter(agent, { original: "chat" });
+  again.work("original", "working");
+  again.work("original", "done");
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  // Resume releases neither: the ordinary row keeps its place behind it.
+  expect(again.send).not.toHaveBeenCalled();
+  expect(again.queue.snapshot()[0]).toMatchObject({
+    id,
+    restored: true,
+    recoveredSend: true,
+  });
+  expect(again.queue.snapshot()[1]?.restored).toBe(false);
+  again.queue.sendNow(id);
+  await vi.waitFor(() => expect(again.send).toHaveBeenCalledOnce());
+  expect(JSON.stringify(again.send.mock.calls[0])).toContain(upload.sha256);
+  const sentId = again.send.mock.results[0]?.value as string;
+  again.work(sentId, "working");
+  again.work(sentId, "done");
+  await vi.waitFor(() => expect(again.send).toHaveBeenCalledTimes(2));
+  expect(JSON.stringify(again.send.mock.calls[1])).toContain("Ordinary");
+});
+
+it("keeps an interrupted row offering Recover through storage events", async () => {
+  const { restarted } = await interruptedRow();
+  cleanup.push(restarted.queue.subscribe(() => {}));
+  window.dispatchEvent(new StorageEvent("storage"));
+  expect(restarted.queue.snapshot()[0]).toMatchObject({ interrupted: true });
+  expect(restarted.queue.snapshot()[0]?.sending).toBeFalsy();
+});
+
+it("keeps a recovered row's saved hold when its Send fails", async () => {
+  const { restarted, id } = await interruptedRow();
+  await restarted.queue.recover(id);
+  restarted.send.mockImplementationOnce(() => {
+    throw new Error("Publish unavailable");
+  });
+  restarted.queue.sendNow(id);
+  await vi.waitFor(() =>
+    expect(restarted.queue.snapshot()[0]?.error).toBe("Publish unavailable"),
+  );
+  expect(followUpStorage(scope).load()[0]).toMatchObject({ id, held: true });
+  expect(followUpStorage(scope).isSending(id)).toBe(false);
+  const again = fixture();
+  again.finish();
+  again.queue.resumeAfter(agent, { original: "chat" });
+  again.work("original", "working");
+  again.work("original", "done");
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  expect(again.send).not.toHaveBeenCalled();
+  expect(again.queue.snapshot()[0]).toMatchObject({ id, recoveredSend: true });
+});
+
+it("marks a recovered row's own Send as sending to other windows", async () => {
+  const { restarted, id } = await interruptedRow();
+  await restarted.queue.recover(id);
+  followUpStorage(scope).sending(id, true);
+  expect(followUpStorage(scope).isSending(id)).toBe(true);
+  expect(followUpStorage(scope).load()[0]).toMatchObject({
+    sending: true,
+    held: "sending",
+  });
+  followUpStorage(scope).sending(id, false);
+  expect(followUpStorage(scope).load()[0]).toMatchObject({ held: true });
+  expect(followUpStorage(scope).isSending(id)).toBe(false);
+});
+
+it("finishes a recover that another window already made", async () => {
+  const { restarted, id } = await interruptedRow();
+  followUpStorage(scope).hold(id);
+  await restarted.queue.recover(id);
+  expect(restarted.queue.snapshot()[0]).toMatchObject({ restored: true });
+  expect(restarted.queue.snapshot()[0]?.interrupted).toBeFalsy();
+  expect(restarted.send).not.toHaveBeenCalled();
+});
+
+it("leaves a send with an Outbox receipt to the Outbox instead of recovering it", async () => {
+  const h = fixture();
+  await h.owner.ready;
+  const id = h.enqueue({ ...message, attachments: [upload] });
+  const remove = vi
+    .spyOn(Storage.prototype, "removeItem")
+    .mockImplementation(() => {
+      throw new Error("Cleanup failed");
+    });
+  h.queue.sendNow(id);
+  await vi.waitFor(() =>
+    expect(h.queue.snapshot()[0]?.error).toBe("Cleanup failed"),
+  );
+  remove.mockRestore();
+  const restarted = fixture(scope, h.saved());
+  await expect(restarted.queue.recover(id)).rejects.toThrow();
+  await vi.waitFor(() =>
+    expect(restarted.queue.snapshot()[0]?.deliveryId).toBeTruthy(),
+  );
+  expect(restarted.queue.snapshot()[0]?.interrupted).toBeFalsy();
+  expect(followUpStorage(scope).has(id)).toBe(true);
+  restarted.queue.sendNow(id);
+  await vi.waitFor(() => expect(followUpStorage(scope).has(id)).toBe(false));
+  expect(h.send).toHaveBeenCalledOnce();
+  expect(restarted.send).not.toHaveBeenCalled();
+});
+
+it("tells the person to reload and use Retry when another window's Outbox has it", async () => {
+  const { restarted, id } = await interruptedRow();
+  // Another window's Outbox took the row while it was interrupted here.
+  const receipt = {
+    event: { id: "e".repeat(64) },
+  } as unknown as OutgoingEvent;
+  const outbox = {
+    ...restarted.owner.outbox,
+    recovery: async () => receipt,
+    snapshot: () => [],
+  };
+  Object.assign(restarted.session, { outbox });
+  const saved = followUpStorage(scope).load();
+  await expect(restarted.queue.recover(id)).rejects.toThrow(
+    "Reload to see it in the conversation",
+  );
+  const row = restarted.queue.snapshot()[0];
+  expect(row).toMatchObject({
+    id,
+    sending: true,
+    deliveryId: receipt.event.id,
+  });
+  expect(row?.interrupted).toBeFalsy();
+  expect(row?.deliveryNotice).toContain("Reload to see it");
+  expect(row?.deliveryNotice).toContain("use Retry there");
+  // The row is left to the Outbox, unchanged and unsent.
+  expect(followUpStorage(scope).load()).toEqual(saved);
+  expect(restarted.send).not.toHaveBeenCalled();
+});
+
+it("hands a row to this window's Outbox when Recover finds its receipt here", async () => {
+  const { restarted, id } = await interruptedRow();
+  const receipt = {
+    event: { id: "e".repeat(64) },
+  } as unknown as OutgoingEvent;
+  const recover = vi.fn(
+    async (_id: string, _recovery: OutboxRecovery, consume?: () => void) =>
+      consume?.(),
+  );
+  Object.assign(restarted.session, {
+    outbox: {
+      ...restarted.owner.outbox,
+      recovery: async () => receipt,
+      snapshot: () => [receipt],
+      recover,
+    },
+  });
+  await restarted.queue.recover(id);
+  // The timeline shows it with its delivery and Retry; the queue lets go.
+  expect(recover).toHaveBeenCalledWith(
+    receipt.event.id,
+    expect.objectContaining({ key: `follow-up:${id}` }),
+    expect.any(Function),
+  );
+  expect(followUpStorage(scope).has(id)).toBe(false);
+  expect(restarted.queue.snapshot()).toEqual([]);
+  expect(restarted.send).not.toHaveBeenCalled();
+});
+
+it("refuses Recover while another window's Outbox still holds the unsaved send", async () => {
+  const first = fixture();
+  await first.owner.ready;
+  const id = first.enqueue({ ...message, attachments: [upload] });
+  // Its Outbox keeps the send, and its Retry, but cannot save it yet.
+  first.save.mockRejectedValue(new Error("Disk full"));
+  first.queue.sendNow(id);
+  await vi.waitFor(() =>
+    expect(first.queue.snapshot()[0]?.deliveryId).toBeTruthy(),
+  );
+  await followUpStorage(scope).lock(id, async () => {});
+  const restarted = fixture();
+  cleanup.push(restarted.queue.subscribe(() => {}));
+  await vi.waitFor(() =>
+    expect(restarted.queue.snapshot()[0]?.interrupted).toBe(true),
+  );
+  const saved = followUpStorage(scope).load();
+  await expect(restarted.queue.recover(id)).rejects.toThrow(
+    "Another open window is still sending this message",
+  );
+  expect(followUpStorage(scope).load()).toEqual(saved);
+  expect(restarted.queue.snapshot()[0]?.interrupted).toBe(true);
+  expect(restarted.send).not.toHaveBeenCalled();
+});
+
+it("refuses Recover while an older build's open window owns the row's handoff", async () => {
+  const { restarted, id } = await interruptedRow();
+  const owner = `buzz-follow-up-window:${crypto.randomUUID()}`;
+  let close = () => {};
+  await new Promise<void>((granted) => {
+    void navigator.locks.request(
+      owner,
+      () =>
+        new Promise<void>((done) => {
+          close = done;
+          granted();
+        }),
+    );
+  });
+  const saved = followUpStorage(scope).load();
+  followUpStorage(scope).claim(saved[0]?.channelId ?? "", {
+    id,
+    recipients: saved[0]?.recipients ?? [],
+    owner,
+  });
+  await expect(restarted.queue.recover(id)).rejects.toThrow(
+    "Another open window is still sending this message",
+  );
+  expect(followUpStorage(scope).load()).toEqual(saved);
+  close();
+  await vi.waitFor(async () => {
+    await restarted.queue.recover(id);
+  });
+  expect(restarted.queue.snapshot()[0]).toMatchObject({ recoveredSend: true });
+  expect(restarted.send).not.toHaveBeenCalled();
+});
+
+it("lets Recover go ahead once the sending session closes on an in-app reload", async () => {
+  const first = fixture();
+  await first.owner.ready;
+  const id = first.enqueue({ ...message, attachments: [upload] });
+  first.save.mockRejectedValue(new Error("Disk full"));
+  first.queue.sendNow(id);
+  await vi.waitFor(() =>
+    expect(first.queue.snapshot()[0]?.deliveryId).toBeTruthy(),
+  );
+  await followUpStorage(scope).lock(id, async () => {});
+  // The reload keeps this document open, with only the new session in it.
+  first.close();
+  const restarted = fixture();
+  cleanup.push(restarted.queue.subscribe(() => {}));
+  await vi.waitFor(() =>
+    expect(restarted.queue.snapshot()[0]?.interrupted).toBe(true),
+  );
+  await restarted.queue.recover(id);
+  expect(restarted.queue.snapshot()[0]).toMatchObject({ recoveredSend: true });
+  expect(restarted.send).not.toHaveBeenCalled();
+});
+
+it("lets Recover go ahead once the sending window lets go of the row", async () => {
+  const first = fixture();
+  await first.owner.ready;
+  const id = first.enqueue({ ...message, attachments: [upload] });
+  first.holdSigning(new Promise<void>(() => {}));
+  first.save.mockRejectedValue(new Error("Disk full"));
+  first.queue.sendNow(id);
+  await vi.waitFor(() =>
+    expect(first.queue.snapshot()[0]?.deliveryId).toBeTruthy(),
+  );
+  const restarted = fixture();
+  cleanup.push(restarted.queue.subscribe(() => {}));
+  await vi.waitFor(() =>
+    expect(restarted.queue.snapshot()[0]?.interrupted).toBe(true),
+  );
+  // The sender dismisses its unsaved send, so its Outbox no longer has it.
+  first.save.mockResolvedValue(undefined);
+  await first.owner.outbox.dismiss(first.queue.snapshot()[0]?.deliveryId ?? "");
+  await vi.waitFor(() =>
+    expect(first.queue.snapshot()[0]?.deliveryId).toBeFalsy(),
+  );
+  await restarted.queue.recover(id);
+  expect(restarted.queue.snapshot()[0]).toMatchObject({ recoveredSend: true });
+  expect(restarted.send).not.toHaveBeenCalled();
+});
+
+it("keeps a row held by another window from sending automatically here", async () => {
+  const first = fixture();
+  const id = first.enqueue({ ...message, attachments: [upload] });
+  // Another window recovered it; this one never saw the storage event.
+  followUpStorage(scope).hold(id);
+  const entry = first.queue.snapshot()[0];
+  expect(entry?.recoveredSend).toBeFalsy();
+  first.finish();
+  await vi.waitFor(() =>
+    expect(first.queue.snapshot()[0]).toMatchObject({
+      recoveredSend: true,
+      resumeCancelled: true,
+    }),
+  );
+  expect(first.send).not.toHaveBeenCalled();
+  expect(followUpStorage(scope).has(id)).toBe(true);
+  first.queue.sendNow(id);
+  await vi.waitFor(() => expect(followUpStorage(scope).has(id)).toBe(false));
+  expect(first.send).toHaveBeenCalledOnce();
+});
+
+/** Holds the row's lock, as a window in the middle of handling it would. */
+async function holdRow(id: string) {
+  let release = () => {};
+  await new Promise<void>((granted) => {
+    void navigator.locks.request(
+      `buzz-follow-up:${scope}:${id}`,
+      () =>
+        new Promise<void>((done) => {
+          release = done;
+          granted();
+        }),
+    );
+  });
+  return release;
+}
+
+it("drops a Send pressed before another window recovered the row", async () => {
+  const { restarted, id } = await interruptedRow();
+  const release = await holdRow(id);
+  restarted.queue.sendNow(id);
+  // Another window recovers it; this one never saw the storage event.
+  followUpStorage(scope).hold(id);
+  release();
+  await vi.waitFor(() =>
+    expect(restarted.queue.snapshot()[0]).toMatchObject({
+      restored: true,
+      recoveredSend: true,
+    }),
+  );
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  expect(restarted.send).not.toHaveBeenCalled();
+  expect(followUpStorage(scope).has(id)).toBe(true);
+  restarted.queue.sendNow(id);
+  await vi.waitFor(() => expect(restarted.send).toHaveBeenCalledOnce());
+});
+
+it("drops a Send pressed while a recovered row was interrupted again", async () => {
+  const { restarted, id } = await interruptedRow();
+  cleanup.push(restarted.queue.subscribe(() => {}));
+  await restarted.queue.recover(id);
+  // Another window's Send of the recovered row was cut short.
+  followUpStorage(scope).sending(id, true);
+  window.dispatchEvent(new StorageEvent("storage"));
+  await vi.waitFor(() =>
+    expect(restarted.queue.snapshot()[0]?.interrupted).toBe(true),
+  );
+  const release = await holdRow(id);
+  restarted.queue.sendNow(id);
+  // A third window recovers it again, and this one sees that first.
+  followUpStorage(scope).hold(id);
+  window.dispatchEvent(new StorageEvent("storage"));
+  release();
+  await vi.waitFor(() =>
+    expect(restarted.queue.snapshot()[0]?.interrupted).toBeFalsy(),
+  );
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  expect(restarted.send).not.toHaveBeenCalled();
+  expect(restarted.queue.snapshot()[0]).toMatchObject({ recoveredSend: true });
+  restarted.queue.sendNow(id);
+  await vi.waitFor(() => expect(restarted.send).toHaveBeenCalledOnce());
+});
+
+it("shows another window's recovery at once while this window's agent works", async () => {
+  const first = fixture();
+  cleanup.push(first.queue.subscribe(() => {}));
+  const id = first.enqueue({ ...message, attachments: [upload] });
+  // A peer window's Send of it was cut short, then another window recovers it.
+  followUpStorage(scope).sending(id, true);
+  window.dispatchEvent(new StorageEvent("storage"));
+  expect(first.queue.snapshot()[0]?.sending).toBe(true);
+  followUpStorage(scope).hold(id);
+  window.dispatchEvent(new StorageEvent("storage"));
+  // The agent is still working, so no automatic release reaches the row.
+  expect(first.queue.snapshot()[0]).toMatchObject({
+    restored: true,
+    recoveredSend: true,
+    sending: false,
+  });
+  expect(first.queue.snapshot()[0]?.error).toBeUndefined();
+  expect(first.send).not.toHaveBeenCalled();
+});
+
+it("retires a row whose delivery was accepted while its failed Send held it", async () => {
+  const h = fixture();
+  await h.owner.ready;
+  cleanup.push(h.queue.subscribe(() => {}));
+  const id = h.enqueue({ ...message, attachments: [upload] });
+  const accepted = () =>
+    h.owner.outbox.snapshot().some((item) => item.delivery === "accepted");
+  // The Outbox reports the acceptance while the Send still holds the row.
+  const outbox = h.owner.outbox;
+  Object.assign(h.session, {
+    outbox: {
+      ...outbox,
+      async recover(...args: Parameters<typeof outbox.recover>) {
+        await vi.waitFor(() => expect(accepted()).toBe(true));
+        return outbox.recover(...args);
+      },
+    },
+  });
+  // Only the Send's own cleanup of the row fails.
+  const removeItem = Storage.prototype.removeItem;
+  let failed = false;
+  vi.spyOn(Storage.prototype, "removeItem").mockImplementation(function (
+    this: Storage,
+    key: string,
+  ) {
+    if (!failed && key.includes(id)) {
+      failed = true;
+      throw new Error("Cleanup failed");
+    }
+    removeItem.call(this, key);
+  });
+  h.queue.sendNow(id);
+  await vi.waitFor(() => expect(failed).toBe(true));
+  // Its Send, Edit and Remove are off, so the queue retires it on its own.
+  await vi.waitFor(() => expect(followUpStorage(scope).has(id)).toBe(false));
+  expect(h.queue.snapshot()).toEqual([]);
+  expect(h.send).toHaveBeenCalledOnce();
+});
+
+it("keeps a Send pressed after another window's hold while this Recover waited", async () => {
+  const { restarted, id } = await interruptedRow();
+  cleanup.push(restarted.queue.subscribe(() => {}));
+  const release = await holdRow(id);
+  const recovered = restarted.queue.recover(id);
+  // Another window recovers it first, and this window shows that.
+  followUpStorage(scope).hold(id);
+  window.dispatchEvent(new StorageEvent("storage"));
+  expect(restarted.queue.snapshot()[0]).toMatchObject({
+    restored: true,
+    recoveredSend: true,
+  });
+  // The person presses the Send that is now enabled.
+  restarted.queue.sendNow(id);
+  release();
+  await recovered;
+  await vi.waitFor(() => expect(restarted.send).toHaveBeenCalledOnce());
+  await vi.waitFor(() => expect(followUpStorage(scope).has(id)).toBe(false));
+});
+
+it("recovers only a send that was interrupted", async () => {
+  const first = fixture();
+  const id = first.enqueue();
+  const restarted = fixture();
+  await expect(restarted.queue.recover(id)).rejects.toThrow(
+    "no longer available to recover",
+  );
+  expect(followUpStorage(scope).has(id)).toBe(true);
 });
 
 it("Resume waits for the restarted request, then drains restored rows one turn at a time", async () => {
@@ -1080,15 +1687,11 @@ it.each([false, true])(
       if (failure) fail(new Error("Recovery failed"));
       else finish();
     }
-    if (failure) {
-      await vi.waitFor(() =>
-        expect(restarted.queue.snapshot()[0]?.error).toBe("Recovery failed"),
-      );
-      expect(restarted.queue.snapshot()[0]?.sending).toBe(true);
-    } else {
-      await vi.waitFor(() => expect(restarted.queue.snapshot()).toEqual([]));
-      expect(followUpStorage(scope).has(id)).toBe(false);
-    }
+    // A failed cleanup of an accepted delivery retires the row once the Send
+    // lets go, as the cleanup would have, without sending it again.
+    await vi.waitFor(() => expect(restarted.queue.snapshot()).toEqual([]));
+    expect(followUpStorage(scope).has(id)).toBe(false);
+    expect(recover).toHaveBeenCalledTimes(failure ? 2 : 1);
     expect(restarted.send).toHaveBeenCalledOnce();
   },
 );

@@ -6,6 +6,13 @@
   gap: var(--space-4);
 }
 
+/* The note fills the dialog's width, aligned with the preview below. */
+.note > [data-composer-dock] {
+  width: auto;
+  margin: 0;
+  inset-inline-start: 0;
+}
+
 .privacy {
   display: flex;
   align-items: flex-start;

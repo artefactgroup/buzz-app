@@ -24,11 +24,15 @@ export function usePluginNavigation({
   pages,
   selected,
   onSelect,
+  managePlugins,
+  managingPlugins,
 }: {
   plugins: PluginManager;
   pages: readonly RegisteredPage[];
   selected: string;
   onSelect: (key: string) => void;
+  managePlugins?: (() => void) | undefined;
+  managingPlugins?: boolean;
 }) {
   const { configuration, activation } = useSyncExternalStore(
     plugins.subscribe,
@@ -120,15 +124,17 @@ export function usePluginNavigation({
   );
   const allPlugins = useMemo(
     () =>
-      pins ? (
+      pins || managePlugins ? (
         <AllPlugins
           plugins={entries}
           onOpen={onSelect}
+          onManage={managePlugins}
+          managing={managingPlugins}
           onPinnedChange={pin}
           onPinnedOrderChange={reorder}
         />
       ) : undefined,
-    [pins, entries, onSelect, pin, reorder],
+    [pins, entries, onSelect, managePlugins, managingPlugins, pin, reorder],
   );
   return { pins, allPlugins };
 }

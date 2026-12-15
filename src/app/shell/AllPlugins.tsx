@@ -20,6 +20,7 @@ import {
 import { createPortal } from "react-dom";
 import type { CollisionDetection, DragMoveEvent } from "@dnd-kit/core";
 import {
+  GearIcon,
   GripVerticalIcon,
   PinFilledIcon,
   PinIcon,
@@ -177,6 +178,8 @@ function moveFocus(event: KeyboardEvent<HTMLElement>) {
 export function AllPlugins({
   plugins,
   onOpen,
+  onManage,
+  managing,
   onPinnedChange,
   onPinnedOrderChange,
 }: AllPluginsProps) {
@@ -357,6 +360,9 @@ export function AllPlugins({
             ? true
             : (searchInput.current ??
               frame.current?.querySelector<HTMLElement>("[data-plugin-row]") ??
+              frame.current?.querySelector<HTMLElement>(
+                `.${styles.manage} button`,
+              ) ??
               true)
         }
         // Opening a plugin hands focus to its page, not back to this row.
@@ -464,6 +470,20 @@ export function AllPlugins({
               </p>
             )}
           </div>
+          {onManage && (
+            <div className={styles.manage}>
+              <NavigationItem
+                label="Manage plugins"
+                icon={<GearIcon size={14} aria-hidden="true" />}
+                aria-current={managing ? "page" : undefined}
+                onClick={() => {
+                  opened.current = true;
+                  setOpen(false);
+                  onManage();
+                }}
+              />
+            </div>
+          )}
         </div>
       </PopoverPopup>
     </PopoverRoot>

@@ -313,6 +313,51 @@ it("keeps drafts safe from stale Canvas, unresolved writes and access loss", asy
     content: "New",
   });
 });
+it.each([false, true])(
+  "restores Canvas without approving inherited instructions when confirmation is lost: %s",
+  async (lostConfirmation) => {
+    const f = fixture();
+    const previous = signed(keypair(), {
+      kind: 40100,
+      tags: [["h", channel]],
+      content: "Earlier Canvas",
+      created_at: 100,
+    });
+    const current = signed(viewer, {
+      kind: 40100,
+      tags: [["h", channel]],
+      content: "Current Canvas",
+      created_at: 101,
+    });
+    f.events.push(previous, current);
+    if (lostConfirmation) {
+      const read = vi.mocked(f.reader.read).getMockImplementation();
+      if (!read) throw new Error("Missing fixture reader");
+      vi.mocked(f.reader.read).mockImplementation((filters, signal) =>
+        filters.some((filter) => filter.ids?.length)
+          ? Promise.reject(new Error("Confirmation unavailable"))
+          : read(filters, signal),
+      );
+    }
+
+    const saved = await f.canvas.save(channel, previous.content, current.id, {
+      restoredFrom: previous,
+    });
+
+    expect(saved.pubkey).toBe(viewer.pubkey);
+    expect(saved.content).toBe(previous.content);
+    // A restore may still be queued when Stable opens the same outbox.
+    expect(saved.tags).toEqual([
+      ["h", channel],
+      ["expected-revision", current.id],
+      ["canvas-instructions", "unapproved"],
+    ]);
+    expect(
+      (await f.canvas.history(channel)).revisions.map(({ id }) => id),
+    ).toEqual([saved.id, current.id, previous.id]);
+    expect(f.outbox.send).toHaveBeenCalledOnce();
+  },
+);
 it.each(["Canvas", "recipe"] as const)(
   "refuses a %s save in another window that loaded before this save began",
   async (target) => {

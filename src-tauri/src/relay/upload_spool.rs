@@ -276,7 +276,7 @@ impl Spools {
             return Err("Incomplete upload".into());
         }
         entry.file.flush().map_err(storage_error)?;
-        entry.spool.hash = format!("{:x}", entry.hash.finalize());
+        entry.spool.hash = hex::encode(entry.hash.finalize());
         drop(entry.file);
         Ok((entry.spool, entry.cancelled))
     }
@@ -354,7 +354,7 @@ pub(super) fn hash_file(path: &Path) -> Result<(usize, String)> {
         hash.update(&buffer[..read]);
     }
     validate_upload_size(size)?;
-    Ok((size, format!("{:x}", hash.finalize())))
+    Ok((size, hex::encode(hash.finalize())))
 }
 
 #[cfg(test)]
@@ -393,7 +393,7 @@ mod tests {
         let (b, _) = spools.take("b").unwrap();
         let path = a.directory.path().to_owned();
         assert_eq!(std::fs::read(a.source()).unwrap(), b"abc");
-        assert_eq!(a.hash, format!("{:x}", Sha256::digest(b"abc")));
+        assert_eq!(a.hash, hex::encode(Sha256::digest(b"abc")));
         assert_eq!(std::fs::read(b.source()).unwrap(), b"xyz");
         assert!(spools.begin(&uploads, "extra", 3).is_err());
         drop(a);
@@ -599,7 +599,7 @@ mod tests {
         spools.append("recovered", 0, b"abc").unwrap();
         let (spool, _) = spools.take("recovered").unwrap();
         assert_eq!(std::fs::read(spool.source()).unwrap(), b"abc");
-        assert_eq!(spool.hash, format!("{:x}", Sha256::digest(b"abc")));
+        assert_eq!(spool.hash, hex::encode(Sha256::digest(b"abc")));
         assert_eq!(spools.slots.available_permits(), SLOTS - 1);
         drop(spool);
         uploads.finish("recovered");

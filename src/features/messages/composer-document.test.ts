@@ -727,6 +727,19 @@ describe("inline formatting batch", () => {
       serialize(marked("hi ", "italic"), chip("italic"), schema.text(" there")),
     ).toBe("*hi @Honey* there");
     expect(serialize(chip("bold", "italic"))).toBe("***@Honey***");
+    // Strong stays on ** beside another * span, where __ would not bind.
+    const output = serialize(
+      marked("x", "italic"),
+      chip("bold"),
+      schema.text(" ok"),
+    );
+    expect(output).toBe("*x***@Honey** ok");
+    expect(
+      profileMentionParts(
+        { content: output, mentions: [honey.pubkey] },
+        new Map([[honey.pubkey, { name: honey.name }]]),
+      ).filter((part) => "target" in part),
+    ).toEqual([{ text: "@Honey", target: profileTarget(honey.pubkey) }]);
     // Only the span holding the recipient changes marker.
     expect(
       serialize(marked("x", "italic"), schema.text(" "), chip("italic")),

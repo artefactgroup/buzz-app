@@ -18,7 +18,10 @@ pub(super) fn watch() -> Result<Option<File>> {
         return Err("Attention commands need a live host and their own process group".into());
     }
     let directory = private_directory("attention-commands")?;
-    let name = format!("{:x}.lock", Sha256::digest(key.as_encoded_bytes()));
+    let name = format!(
+        "{}.lock",
+        hex::encode(Sha256::digest(key.as_encoded_bytes()))
+    );
     let lease = OpenOptions::new()
         .read(true)
         .write(true)

@@ -62,6 +62,9 @@ export interface NavigationHistory {
   replace(target: OpenTarget): void;
   /** Explicit dismissal retires visits; traversal alone never retires one. */
   dismiss(visits: DismissedVisits, fallback: OpenTarget): void;
+  /** The retained visit a dismissal of `visits` would leave on top: the first
+   * one beneath the current visit that it doesn't retire, when known. */
+  beneath(visits: DismissedVisits): NavigationEntry | undefined;
   back(): void;
   forward(): void;
   returnTo(entryId: string): boolean;
@@ -158,6 +161,14 @@ export function createMemoryHistory(
         else entries[index] = navigationEntry(fallback);
       }
       emit();
+    },
+    beneath(visits) {
+      const closes = dismissalOf(entries, visits);
+      for (let next = index - 1; next >= 0; next--) {
+        const entry = entries[next] as NavigationEntry;
+        if (!dismissed.has(entry.id) && !closes(entry)) return entry;
+      }
+      return undefined;
     },
     back() {
       const next = adjacent(-1);

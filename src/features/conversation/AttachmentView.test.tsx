@@ -91,3 +91,32 @@ it("keeps the host card when nothing matches", () => {
   view([renderer("a.pdf/file", { matches: () => false })]);
   expect(screen.getByText("host card")).toBeInTheDocument();
 });
+
+it("tells only a renderer that sets rail, drawn in a rail, which slot it gets", () => {
+  const sized = (key: string, rail: boolean) =>
+    Object.freeze({
+      ...renderer(key),
+      ...(rail ? { rail: true as const } : {}),
+      component: ({ size }: { size?: "small" | undefined }) => (
+        <span>
+          {key} {size ?? "own size"}
+        </span>
+      ),
+    });
+  const draw = (entry: Contribution<AttachmentRenderer>, rail: boolean) =>
+    render(
+      <AttachmentView
+        rail={rail}
+        registry={reader([entry])}
+        attachment={markdown}
+        source="https://relay.test/media/notes.md"
+        fallback={<span>host card</span>}
+      />,
+    );
+  draw(sized("a.slotted/file", true), true);
+  draw(sized("b.listed/file", true), false);
+  draw(sized("c.free/file", false), true);
+  expect(screen.getByText("a.slotted/file small")).toBeInTheDocument();
+  expect(screen.getByText("b.listed/file own size")).toBeInTheDocument();
+  expect(screen.getByText("c.free/file own size")).toBeInTheDocument();
+});

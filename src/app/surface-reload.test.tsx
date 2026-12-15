@@ -15,6 +15,7 @@ const state = vi.hoisted(() => ({
   secondConsumes: true,
   crashReloads: 0,
   crashNow: false,
+  observations: 0,
 }));
 
 function FirstPage({ navigation }: PageProps) {
@@ -76,8 +77,11 @@ vi.mock("../bundled", () => ({
     {
       manifest: { id: "test.surface-a", name: "Surface A", apiVersion: 1 },
       module: {
-        inject: ["pages", "panels"],
+        inject: ["pages", "panels", "shortcuts"],
         apply(ctx: Context) {
+          ctx.shortcuts.onReload?.(() => {
+            state.observations++;
+          });
           ctx.pages.register({
             id: "first",
             title: "First surface",
@@ -137,6 +141,7 @@ beforeEach(() => {
   state.secondConsumes = true;
   state.crashReloads = 0;
   state.crashNow = false;
+  state.observations = 0;
   vi.spyOn(navigator, "platform", "get").mockReturnValue("Win32");
   vi.stubGlobal("matchMedia", (media: string) => ({
     media,
@@ -223,6 +228,8 @@ it("routes Reload Buzz only to the visible eligible surface, preserves drafts, a
   expect(state.secondReloads).toBe(0);
   expect(communityReloads).not.toHaveBeenCalled();
   expect(input).toHaveValue("Keep draft");
+  expect(state.observations).toBe(0);
+  await waitFor(() => expect(state.observations).toBe(1));
 
   // Repeat, IME composition, and local editor preventDefault keep ordinary shortcut rules.
   press(input, { repeat: true });
@@ -257,6 +264,7 @@ it("routes Reload Buzz only to the visible eligible surface, preserves drafts, a
   press();
   expect(state.secondReloads).toBe(1);
   expect(communityReloads).toHaveBeenCalledTimes(1);
+  await waitFor(() => expect(state.observations).toBe(3));
 
   // Navigating to a plain surface without onReload runs ordinary community reload.
   act(() => {
@@ -274,6 +282,11 @@ it("routes Reload Buzz only to the visible eligible surface, preserves drafts, a
   expect(state.firstReloads).toBe(1);
   expect(state.secondReloads).toBe(1);
   expect(communityReloads).toHaveBeenCalledTimes(2);
+  await waitFor(() => expect(state.observations).toBe(4));
+
+  act(() => expect(current.shortcuts.runHost("app-reload")).toBe(true));
+  expect(communityReloads).toHaveBeenCalledTimes(3);
+  await waitFor(() => expect(state.observations).toBe(5));
 });
 
 it("falls back to ordinary Reload behind Settings, modals, shadow modals, and error boundaries, and resumes after Settings", async () => {
@@ -557,6 +570,8 @@ it("honors Reload Buzz remaps, plugin disable, and leaves Restart untouched", as
     expect(restart).toHaveBeenCalledTimes(1);
     expect(state.firstReloads).toBe(2);
     expect(communityReloads).not.toHaveBeenCalled();
+    await act(async () => {});
+    expect(state.observations).toBe(2);
   } finally {
     Object.defineProperty(window, "location", {
       configurable: true,
@@ -571,4 +586,6 @@ it("honors Reload Buzz remaps, plugin disable, and leaves Restart untouched", as
   press();
   expect(state.firstReloads).toBe(2);
   expect(communityReloads).toHaveBeenCalledTimes(1);
+  await act(async () => {});
+  expect(state.observations).toBe(2);
 });

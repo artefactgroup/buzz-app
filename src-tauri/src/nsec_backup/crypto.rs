@@ -7,7 +7,7 @@ use rustls::crypto::{
     aws_lc_rs::hpke::DH_KEM_P256_HKDF_SHA256_AES_256,
     hpke::{Hpke, HpkePublicKey},
 };
-use secp256k1::{PublicKey, Secp256k1, SecretKey, XOnlyPublicKey};
+use secp256k1::{PublicKey, SecretKey, XOnlyPublicKey};
 use uuid::Uuid;
 
 const INFO: &[u8] = b"buzz/nsec-backup/v1";
@@ -40,11 +40,11 @@ pub(super) fn seal(
     secret: &[u8; 32],
 ) -> Result<Vec<u8>, String> {
     let context = validate(enrollment, namespace, owner, pubkey)?;
-    let mut key = SecretKey::from_byte_array(*secret).map_err(|_| INVALID)?;
-    let derived = PublicKey::from_secret_key(&Secp256k1::signing_only(), &key)
+    let mut key = SecretKey::from_secret_bytes(*secret).map_err(|_| INVALID)?;
+    let derived = PublicKey::from_secret_key(&key)
         .x_only_public_key()
         .0
-        .serialize();
+        .to_byte_array();
     key.non_secure_erase();
     if derived != context.pubkey {
         return Err(INVALID.into());
@@ -123,7 +123,7 @@ fn validate(
     Ok(Validated {
         recipient,
         backup_id,
-        pubkey: pubkey.serialize(),
+        pubkey: pubkey.to_byte_array(),
     })
 }
 

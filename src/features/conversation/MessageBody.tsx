@@ -18,6 +18,14 @@ export function useMessageRenderer(
     reader.snapshot,
     reader.snapshot,
   );
+  return findMessageRenderer(renderers, message);
+}
+
+/** The same first-match rule serves rows and timeline grouping. */
+export function findMessageRenderer<T extends MessageRenderer>(
+  renderers: readonly T[],
+  message: ChannelMessage,
+) {
   return renderers.find((entry) => {
     try {
       return entry.matches(message);

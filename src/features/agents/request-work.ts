@@ -60,6 +60,44 @@ function channelAgents(records: Snapshot["records"], channelId: string) {
   return byChannel.get(channelId) ?? [];
 }
 
+// Local work arrays are published whole and replaced on change, and a busy
+// channel asks about the same array once per activity run and participant:
+// index each array by triggering message once it is asked about again. A
+// single ask is cheaper as a plain filter than as an index build.
+type LocalWorkEntry = NonNullable<Snapshot["local"]>[number];
+type LocalHit = { entry: LocalWorkEntry; index: number };
+const localByMessage = new WeakMap<object, Map<string, LocalHit[]> | null>();
+function localRequests(
+  local: NonNullable<Snapshot["local"]>,
+  channelId: string,
+  ids: ReadonlySet<string>,
+) {
+  let byMessage = localByMessage.get(local);
+  if (byMessage === undefined) {
+    if (isStableArray(local)) localByMessage.set(local, null);
+    return local.filter(
+      (request) =>
+        request.channelId === channelId && ids.has(request.messageId),
+    );
+  }
+  if (byMessage === null) {
+    byMessage = new Map();
+    for (const [index, entry] of local.entries()) {
+      const hits = byMessage.get(entry.messageId);
+      if (hits) hits.push({ entry, index });
+      else byMessage.set(entry.messageId, [{ entry, index }]);
+    }
+    localByMessage.set(local, byMessage);
+  }
+  const hits: LocalHit[] = [];
+  for (const id of ids)
+    for (const hit of byMessage.get(id) ?? [])
+      if (hit.entry.channelId === channelId) hits.push(hit);
+  // Several IDs can match: keep the snapshot's own order.
+  if (ids.size > 1) hits.sort((a, b) => a.index - b.index);
+  return hits.map((hit) => hit.entry);
+}
+
 /** Only explicit triggering IDs associate work with a message. Typing is not
  * message evidence, and a sibling request must never inherit the same bubble. */
 export function requestWork(
@@ -69,9 +107,7 @@ export function requestWork(
 ) {
   const { records } = snapshot;
   const ids = new Set(typeof messageId === "string" ? [messageId] : messageId);
-  const requests = (snapshot.local ?? []).filter(
-    (request) => request.channelId === channelId && ids.has(request.messageId),
-  );
+  const requests = localRequests(snapshot.local ?? [], channelId, ids);
   const agents = new Set([
     ...channelAgents(records, channelId),
     ...requests.map((request) => request.agent),

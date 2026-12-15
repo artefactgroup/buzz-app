@@ -3,7 +3,7 @@ import { useState } from "react";
 import type { ChannelMessage } from "../../features/relay/contracts";
 import type { RelaySession } from "../../features/relay/session";
 import type { Navigation } from "../../features/navigation/controller";
-import { messageCopyLink } from "../../features/messages/message-copy";
+import { messageBuzzLink } from "../../features/messages/message-copy";
 import {
   linkedDraftId,
   linkedDraftKey,
@@ -55,7 +55,7 @@ export function StartLinkedChat({
     const current = () => navigation.snapshot().attempt.id === owned;
     try {
       const link = message
-        ? messageCopyLink(message, session.scope)
+        ? messageBuzzLink(message, session.scope)
         : `buzz://channel/${encodeURIComponent(channelId)}`;
       if (!link || (message && message.channelId !== channelId))
         throw new Error("This source is unavailable. Reopen it and try again.");

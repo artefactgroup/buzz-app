@@ -1,5 +1,6 @@
 import { useSyncExternalStore } from "react";
 import type { SearchSort } from "../../app/shell/useSearchMessages";
+import type { DeviceSetting } from "../../shared/device-settings";
 
 const preferenceKey = "buzz-search-message-sort.v1";
 const changedEvent = "buzz-search-message-sort-changed";
@@ -48,3 +49,21 @@ export function setMessageSortPreference(value: SearchSort): void {
   }
   window.dispatchEvent(new Event(changedEvent));
 }
+
+/** Default search message sort order as a device setting. */
+export const messageSortSetting = {
+  key: "search.message_sort",
+  description:
+    "Default order for new searches of a single conversation: most relevant or most recent.",
+  schema: { type: "string", enum: ["relevance", "newest"] },
+  applies: "New searches only, where the relay supports sorting.",
+  read: () => ({
+    value: messageSortPreference(),
+    unsaved:
+      unsavedPreference === undefined
+        ? null
+        : "This choice is active, but could not be saved on this device.",
+  }),
+  write: (value) => setMessageSortPreference(value as SearchSort),
+  subscribe,
+} as const satisfies DeviceSetting;

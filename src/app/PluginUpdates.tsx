@@ -59,6 +59,7 @@ import { IconButton } from "../shared/design-system/ui/IconButton";
 import styles from "./PluginUpdates.module.css";
 import { RecommendationCount } from "./RecommendationCount";
 import { PluginImport } from "./PluginImport";
+import { PluginUpdateBatchReview } from "./PluginUpdateBatchReview";
 import { pluginAccessIncreases } from "./PluginAccessReview";
 import { PluginMenu } from "./PluginMenu";
 
@@ -486,11 +487,20 @@ export function PluginUpdates({
     // Folder reads stay out of the shared status, but a check isn't done for
     // notices until its folder results are in.
     const checking = status === "checking" || store.folderReading();
+    const configured =
+      plugins.snapshot().configuration.status === "ready" &&
+      status !== "unavailable";
     const next = new Map<string, PluginUpdate>();
     for (const [id, shown] of admitted) {
       const current = updates.find((update) => update.id === id);
+      // While configuration recovers in place, the store lists no updates.
+      // A shown notice stays admitted, unseen, until the target can be
+      // checked again.
+      if (!configured) {
+        if (!store.hidden(shown)) next.set(id, shown);
+      }
       // A notice the person acts on follows the candidate its refresh found.
-      if (
+      else if (
         current?.candidate &&
         !store.hidden(current) &&
         (pendingUpdate?.id === id || action?.id === id)
@@ -511,9 +521,6 @@ export function PluginUpdates({
     // until then. The same rules end a saved notice: a changed target, or a
     // check that finds no release.
     const saved = shownUpdateTargets();
-    const configured =
-      plugins.snapshot().configuration.status === "ready" &&
-      status !== "unavailable";
     const shown: Record<string, string> = {};
     for (const [id, key] of Object.entries(saved)) {
       const target = configured ? installedTarget(plugins, id) : undefined;
@@ -642,6 +649,15 @@ export function PluginUpdates({
                 section: "plugins",
               }),
           }}
+        />
+      )}
+      {plugins.imports && (
+        <PluginUpdateBatchReview
+          batch={installRequests.urlUpdates}
+          state={state}
+          onUpdated={(updated) =>
+            setRecovering((ids) => [...new Set([...ids, ...updated])])
+          }
         />
       )}
       {validAction && catalog && (

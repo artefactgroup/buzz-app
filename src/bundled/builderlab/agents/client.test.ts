@@ -618,6 +618,30 @@ it("asks Builderlab to cancel the agent's turn in one conversation by its commun
     }),
   );
 });
+it("reads an agent's attention by its community host, and shows none when Builderlab refuses the account", async () => {
+  const h = await fixture();
+  vi.mocked(h.host.request).mockResolvedValue(
+    response({ shown: true, objects: [] }),
+  );
+  await expect(
+    h.client.attention(remoteAgent, turn.community, h.signal),
+  ).resolves.toEqual({ shown: true, attention: {}, skipped: {}, timers: {} });
+  expect(h.host.request).toHaveBeenCalledWith(
+    expect.objectContaining({
+      url: "https://builderlab.example/api/goose/v3/beekeeper/get-agent-attention",
+      body: JSON.stringify({
+        agent_id: row.agent_id,
+        community: "agent.example:4443",
+      }),
+    }),
+  );
+  for (const status of [401, 403, 404]) {
+    vi.mocked(h.host.request).mockResolvedValue(response({}, status));
+    await expect(
+      h.client.attention(remoteAgent, turn.community, h.signal),
+    ).resolves.toEqual({ shown: false });
+  }
+});
 it.each([
   [1, true],
   ["CANCEL_AGENT_TURN_STATUS_CANCELLING", true],
@@ -971,11 +995,16 @@ it.each([
   ],
 ])("refuses to attest when %s", async (_, replies, message) => {
   const h = await fixture();
+  const settled = vi.fn();
+  const client = createAgentClient(h.session, h.owner, { settled });
   for (const reply of replies)
     vi.mocked(h.host.request).mockResolvedValueOnce(reply);
-  await expect(
-    h.client.activate(row.agent_pubkey, proof, undefined, h.signal),
-  ).rejects.toThrow(message);
+  const attempt = client.activate(row.agent_pubkey, proof, undefined, h.signal);
+  await expect(attempt).rejects.toThrow(message);
+  // Settings offers its action only for the very error it recorded.
+  const [credential, recorded] = settled.mock.calls.at(-1) ?? [];
+  expect(credential).toBe(h.session.credential());
+  await expect(attempt).rejects.toBe(recorded);
   expect(
     vi
       .mocked(h.host.request)

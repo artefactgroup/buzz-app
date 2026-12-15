@@ -105,6 +105,10 @@ export const test = base.extend({
   readState: [false, { option: true }],
   // Pending NIP-SL scheduled messages the viewer has in channels[0].
   scheduledSends: [0, { option: true }],
+  // How many of those, from the first, the relay reports as failed.
+  scheduledFailed: [0, { option: true }],
+  // One more, a reply in the thread of channels[0]'s newest message.
+  scheduledThreadReply: [false, { option: true }],
   threadUnread: [false, { option: true }],
   presenceThreadAuthors: [0, { option: true }],
   threadUnreadMentions: [false, { option: true }],
@@ -171,6 +175,9 @@ export const test = base.extend({
   firstSeenHistory: [false, { option: true }],
   // Opt-in perf workload: let modeled HTTP pages arrive during wheel input.
   olderPageDelayMs: [null, { option: true }],
+  // Opt-in perf workload: every production-broker read takes this long, and
+  // older pages are served instead of held.
+  relayLatencyMs: [0, { option: true }],
   holdThreadPages: [false, { option: true }],
   membershipActivity: [false, { option: true }],
   // Joins newer than all alpha history, by distinct new members.
@@ -222,6 +229,8 @@ export const test = base.extend({
       profileTimeZone,
       readState,
       scheduledSends,
+      scheduledFailed,
+      scheduledThreadReply,
       threadUnread,
       presenceThreadAuthors,
       threadUnreadMentions,
@@ -272,6 +281,7 @@ export const test = base.extend({
       shortMessages,
       firstSeenHistory,
       olderPageDelayMs,
+      relayLatencyMs,
       holdThreadPages,
       membershipActivity,
       membershipBurst,
@@ -349,7 +359,7 @@ export const test = base.extend({
     let identityArchives = sign(13535, [["-"]]);
     const scheduleTime = Math.floor(Date.now() / 1000);
     const scheduledInstructions = Array.from(
-      { length: scheduledSends },
+      { length: typeof scheduledSends === "number" ? scheduledSends : 0 },
       (_, index) => {
         const notBefore = scheduleTime + 3600 * (index + 1);
         // Files only, as the composer writes uploads.
@@ -405,6 +415,26 @@ export const test = base.extend({
         );
       },
     );
+    // Relay-signed NIP-SL statuses: the conversation was archived.
+    const scheduledStatuses = scheduledInstructions
+      .slice(0, scheduledFailed)
+      .map((instruction) => {
+        const d = instruction.tags.find(([key]) => key === "d")?.[1];
+        return sign(
+          30361,
+          [
+            ["d", `${instruction.pubkey}:${d}`],
+            ["p", instruction.pubkey],
+            ["status", "failed"],
+            ["generation", "1"],
+            ["reason", "archived"],
+            ["expiration", String(scheduleTime + 2_592_000)],
+          ],
+          "",
+          relayKey,
+          scheduleTime,
+        );
+      });
     const profiles = new Map(
       ["primary", "secondary"].map((community) => [
         community,
@@ -730,6 +760,36 @@ export const test = base.extend({
           }),
         );
       }
+    if (scheduledThreadReply) {
+      const root = histories.get(`primary/${channels[0]}`)?.at(-1);
+      if (!root)
+        throw new Error("scheduledThreadReply needs a message to reply to");
+      const notBefore =
+        scheduleTime + 3600 * (scheduledInstructions.length + 1);
+      const inner = sign(
+        9,
+        [
+          ["h", channels[0]],
+          ["e", root.id, "", "root"],
+        ],
+        "Scheduled thread reply",
+        userKey,
+        notBefore,
+      );
+      scheduledInstructions.push(
+        sign(
+          30360,
+          [
+            ["d", "f".repeat(32)],
+            ["generation", "1"],
+            ["not_before", String(notBefore)],
+          ],
+          JSON.stringify(inner),
+          userKey,
+          scheduleTime,
+        ),
+      );
+    }
     // The app's unread read takes the newest 500 events across joined channels.
     if (firstSeenHistory)
       histories.set(
@@ -1279,7 +1339,11 @@ export const test = base.extend({
     const answer = (community, filter) => {
       if (filter.kinds?.includes(30360))
         return filter.authors?.includes(viewer) ? scheduledInstructions : [];
-      if (filter.kinds?.includes(30361)) return [];
+      if (filter.kinds?.includes(30361))
+        return scheduledStatuses.filter(
+          (status) =>
+            !filter["#d"] || filter["#d"].includes(status.tags[0]?.[1] ?? ""),
+        );
       if (
         (openingAdminSetup || newChatCreation) &&
         (filter.ids || filter.kinds?.includes(9007))
@@ -1978,6 +2042,13 @@ export const test = base.extend({
           ),
         ];
       }
+      // A thread's catch-up read: its replies since a time.
+      if (filter.since !== undefined && filter["#e"]?.length === 1)
+        return (
+          community === "primary"
+            ? (threadReplies.get(filter["#e"][0]) ?? [])
+            : []
+        ).filter((event) => event.created_at >= filter.since);
       // Unread conversation lookup: the viewer's replies to undecided parents.
       if (
         filter.kinds?.includes(9) &&
@@ -2142,13 +2213,17 @@ export const test = base.extend({
         return;
       }
       if (scheduledSends && event.kind === 30360) {
-        // A changed instruction replaces the one with its address.
+        // A changed instruction replaces the one with its address; boolean
+        // fixtures also accept newly scheduled messages.
         const d = event.tags.find(([key]) => key === "d")?.[1];
         const index = scheduledInstructions.findIndex((item) =>
           item.tags.some(([key, value]) => key === "d" && value === d),
         );
-        expect(index).toBeGreaterThanOrEqual(0);
-        scheduledInstructions[index] = event;
+        if (index >= 0) scheduledInstructions[index] = event;
+        else {
+          expect(scheduledSends).toBe(true);
+          scheduledInstructions.push(event);
+        }
         report.scheduledPublications ??= [];
         report.scheduledPublications.push(event);
         relay?.publish(community, event, { requireSubscriber: false });
@@ -2490,6 +2565,9 @@ export const test = base.extend({
                   // and finite-read reconciliation without echo cancellation.
                 },
               }
+            : {}),
+          ...(relayLatencyMs
+            ? { latencyMs: relayLatencyMs, holdOlder: false }
             : {}),
           discovery: (community) => ({
             self: getPublicKey(relayKey),
@@ -3126,6 +3204,7 @@ export const test = base.extend({
         pending,
         served,
         histories,
+        targetEvents,
         // Signed device-cache input for the startup scale journey; same modeled
         // wire responses as a real roster/head read, without visiting every row.
         startupCache() {

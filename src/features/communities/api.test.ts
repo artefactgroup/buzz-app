@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { communityRequest } from "./api";
+import { communityRequest, publishProfile } from "./api";
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -99,6 +99,34 @@ it.each([408, 429, 500, 502, 503])(
       kind: "unavailable",
       status,
       message: "Relay unavailable",
+    });
+  },
+);
+
+it.each([
+  [401, "ReadError"],
+  [429, "ReadError"],
+  [400, "RefusalError"],
+])(
+  "classifies a browser profile write answered %s as %s",
+  async (status, name) => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string) =>
+        url.endsWith("/register")
+          ? Response.json({})
+          : Response.json({ error: "No" }, { status }),
+      ),
+    );
+    await expect(
+      publishProfile(
+        "https://unvisited.example",
+        { name: "Ada", picture: "" },
+        {},
+      ),
+    ).rejects.toMatchObject({
+      name,
+      ...(name === "ReadError" ? { kind: "unavailable", status } : {}),
     });
   },
 );

@@ -29,6 +29,7 @@ export type Reply = {
   error?: ApiError;
   correlation_id?: string;
   identity?: Identity;
+  capabilities?: { can_repair_identity?: boolean };
   communities?: Community[];
   community?: Community;
   available?: boolean;

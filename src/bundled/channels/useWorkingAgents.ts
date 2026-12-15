@@ -5,6 +5,10 @@ import type { Profile } from "../../features/relay/contracts";
 import { selectProfiles } from "../../features/relay/profile-selection";
 import type { RelaySession } from "../../features/relay/session";
 import { workingAgents } from "./working-agents";
+import {
+  channelTyping,
+  useChannelTypingSubscription,
+} from "../../features/relay/use-channel-typing";
 
 const noSubscribe = () => () => {};
 const noAgents: readonly string[] = [];
@@ -45,15 +49,14 @@ export function useWorkingAgents(
   // App-managed agents publish no observer telemetry, so typing in this channel
   // or any of its threads is their working signal. Only the viewer's own agents
   // count: the library, not other people's self-declared profile hints.
-  const typingKeys = useSyncExternalStore(session.typing.subscribe, () =>
-    [
-      ...new Set(
-        session.typing
-          .snapshot()
-          .filter((entry) => entry.channelId === channelId)
-          .map((entry) => entry.pubkey),
-      ),
-    ].join(","),
+  const typingKeys = useSyncExternalStore(
+    useChannelTypingSubscription(session.typing, channelId),
+    () =>
+      [
+        ...new Set(
+          channelTyping(session.typing, channelId).map((entry) => entry.pubkey),
+        ),
+      ].join(","),
   );
   const observed = [
     ...new Set([

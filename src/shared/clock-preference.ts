@@ -147,10 +147,13 @@ export function setClockPreference(change: Partial<ClockPreference>): void {
   notify();
 }
 
-const clockSetting = <K extends keyof ClockPreference>(
+const clockSetting = <
+  K extends keyof ClockPreference,
+  const Key extends string,
+>(
   field: K,
-  definition: Pick<DeviceSetting, "key" | "description" | "schema">,
-): DeviceSetting => ({
+  definition: Pick<DeviceSetting<Key>, "key" | "description" | "schema">,
+): DeviceSetting<Key> => ({
   ...definition,
   read: () => ({
     value: clockPreference()[field] as SettingValue,
@@ -164,7 +167,7 @@ const clockSetting = <K extends keyof ClockPreference>(
 });
 
 /** The clock settings as device settings. */
-export const clockSettings: DeviceSetting[] = [
+export const clockSettings = [
   clockSetting("hourCycle", {
     key: "clock.hour_cycle",
     description: "12- or 24-hour times; system uses the device’s format.",
@@ -187,4 +190,4 @@ export const clockSettings: DeviceSetting[] = [
       "With someone’s local time on a profile, shows how far ahead or behind you they are and their time zone.",
     schema: { type: "boolean" },
   }),
-];
+] as const satisfies readonly DeviceSetting[];

@@ -8,6 +8,7 @@ export const GripHorizontalIcon = defineIcon(
 );
 export type { DefinedIcon } from "./createDecorativeIcon";
 import { BestieMarkArtwork } from "./BestieMark";
+import { CircleCheckBigArtwork } from "./CircleCheckBig";
 import { GitHubIssueArtwork } from "./GitHubIssue";
 import { GitPullRequestApprovedArtwork } from "./GitPullRequestApproved";
 import { OneDriveLogoArtwork } from "./OneDriveLogo";
@@ -133,6 +134,13 @@ import TablerAlarmIcon from "@tabler/icons-react/dist/esm/icons/IconAlarm.mjs";
 export const AlarmIcon = defineIcon("tabler", TablerAlarmIcon);
 import TablerAtIcon from "@tabler/icons-react/dist/esm/icons/IconAt.mjs";
 export const AtIcon = defineIcon("tabler", TablerAtIcon);
+import TablerBookmarkIcon from "@tabler/icons-react/dist/esm/icons/IconBookmark.mjs";
+export const BookmarkIcon = defineIcon("tabler", TablerBookmarkIcon);
+import TablerBookmarkFilledIcon from "@tabler/icons-react/dist/esm/icons/IconBookmarkFilled.mjs";
+export const BookmarkFilledIcon = defineIcon(
+  "tabler",
+  TablerBookmarkFilledIcon,
+);
 import TablerBellIcon from "@tabler/icons-react/dist/esm/icons/IconBell.mjs";
 export const BellIcon = defineIcon("tabler", TablerBellIcon);
 import TablerBellSlashIcon from "@tabler/icons-react/dist/esm/icons/IconBellOff.mjs";
@@ -207,6 +215,8 @@ import TablerFolderSimpleIcon from "@tabler/icons-react/dist/esm/icons/IconFolde
 export const FolderSimpleIcon = defineIcon("tabler", TablerFolderSimpleIcon);
 import TablerGearIcon from "@tabler/icons-react/dist/esm/icons/IconSettings.mjs";
 export const GearIcon = defineIcon("tabler", TablerGearIcon);
+import TablerGitBranchIcon from "@tabler/icons-react/dist/esm/icons/IconGitBranch.mjs";
+export const GitBranchIcon = defineIcon("tabler", TablerGitBranchIcon);
 import TablerGitCommitIcon from "@tabler/icons-react/dist/esm/icons/IconGitCommit.mjs";
 export const GitCommitIcon = defineIcon("tabler", TablerGitCommitIcon);
 import TablerCircleDashedIcon from "@tabler/icons-react/dist/esm/icons/IconCircleDashed.mjs";
@@ -349,6 +359,9 @@ import TablerTimerIcon from "@tabler/icons-react/dist/esm/icons/IconStopwatch.mj
 export const TimerIcon = defineIcon("tabler", TablerTimerIcon);
 import TablerClockIcon from "@tabler/icons-react/dist/esm/icons/IconClockHour4.mjs";
 export const ClockIcon = defineIcon("tabler", TablerClockIcon);
+
+import TablerClockUpIcon from "@tabler/icons-react/dist/esm/icons/IconClockUp.mjs";
+export const ClockUpIcon = defineIcon("tabler", TablerClockUpIcon);
 import TablerBulbIcon from "@tabler/icons-react/dist/esm/icons/IconBulb.mjs";
 export const BulbIcon = defineIcon("tabler", TablerBulbIcon);
 import TablerTerminalWindowIcon from "@tabler/icons-react/dist/esm/icons/IconTerminal2.mjs";
@@ -395,6 +408,13 @@ export const OneDriveLogoIcon = defineIcon("custom", OneDriveLogoArtwork, {
   provenance:
     "Custom current-color outline recreation of the Microsoft OneDrive cloud mark.",
   intendedSizes: [{ width: 14, height: 14 }],
+});
+export const CircleCheckBigIcon = defineIcon("custom", CircleCheckBigArtwork, {
+  meaning: "Mark done",
+  category: "Action",
+  provenance:
+    "Buzz-owned artwork after Lucide's circle-check-big, on Tabler's grid and circle radius; chosen by explicit design request to pair with Restore's circular arrow",
+  intendedSizes: [{ width: 24, height: 24 }],
 });
 export const GitHubIssueIcon = defineIcon("custom", GitHubIssueArtwork, {
   meaning: "Open GitHub issue",
@@ -602,3 +622,6 @@ export const FoldIcon = defineIcon("tabler", TablerFoldIcon);
 
 import TablerCircleDottedIcon from "@tabler/icons-react/dist/esm/icons/IconCircleDotted.mjs";
 export const CircleDottedIcon = defineIcon("tabler", TablerCircleDottedIcon);
+
+import TablerSubtaskIcon from "@tabler/icons-react/dist/esm/icons/IconSubtask.mjs";
+export const SubtaskIcon = defineIcon("tabler", TablerSubtaskIcon);

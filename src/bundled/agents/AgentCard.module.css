@@ -213,6 +213,13 @@ html[data-keyboard-navigation] .card:focus-visible {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.sharer {
+  max-width: 100%;
+  overflow: hidden;
+  color: var(--text-secondary);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .actions {
   --interaction-fill: var(--interaction-selected);
   --interaction-hover: var(--interaction-pressed);

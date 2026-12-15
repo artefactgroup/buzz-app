@@ -5,6 +5,7 @@ import { Button } from "../../../shared/design-system/ui/Button";
 import { InfoIcon } from "../../../shared/design-system/icons";
 import { brokerBuilderlab } from "../dev-session";
 import { nativeBuilderlab, type BuilderlabSession } from "../session";
+import { LINK_REFUSAL_GUIDANCE } from "../link-outcomes";
 
 const kept = () =>
   brokerBuilderlab()
@@ -20,8 +21,12 @@ export function Login({
   unavailableReason = "Open the Buzz desktop app to sign in with Builderlab.",
   openIdentity,
   notice = false,
+  linkRefusal,
 }: {
   session: BuilderlabSession;
+  /** Builderlab's standing refusal to link this device's key to this
+   * sign-in: its guidance and sign-out replace the signed-in summary. */
+  linkRefusal?: Error | undefined;
   available: boolean;
   active(): boolean;
   showHeading?: boolean;
@@ -49,7 +54,14 @@ export function Login({
   // Identity link; focus follows only if the button still had it.
   const action = useRef(false);
   const identityLink = useRef<HTMLButtonElement>(null);
-  const showsIdentity = nativeBuilderlab() && state.status === "signed-in";
+  const linkRefused = state.status === "signed-in" && !!linkRefusal;
+  // A refusal's recovery is another account, so its action names the sign-out
+  // rather than account management. The shared native sign-in ends in
+  // Identity, so there the label says so; elsewhere it signs out directly.
+  const showsIdentity =
+    nativeBuilderlab() &&
+    state.status === "signed-in" &&
+    !(linkRefused && openIdentity);
   const provider = session.providerName ?? "Builderlab";
   const actionBesideEmail =
     !showHeading && state.status === "signed-in" && !showsIdentity;
@@ -63,8 +75,8 @@ export function Login({
       ? kept()
       : `Connect your Builderlab account. ${kept()}`;
   const accountAction = showsIdentity ? (
-    // The native session is shared with community sign-in, so it
-    // ends only where that sign-in is managed.
+    // The native session is shared with community sign-in, so Identity
+    // manages it.
     <p className="m-0 flex flex-wrap items-baseline gap-2 text-body-sm text-secondary">
       <span>Uses your {provider} sign-in.</span>
       {openIdentity ? (
@@ -103,8 +115,11 @@ export function Login({
       onClick={() => {
         if (!active()) return;
         if (state.status === "pending") session.cancel();
-        else if (state.status === "signed-in") session.signOut();
-        else void session.signIn();
+        else if (state.status !== "signed-in") void session.signIn();
+        // The shared native sign-in ends in Identity, which confirms what
+        // signing out disconnects and reports a sign-out that fails.
+        else if (nativeBuilderlab()) openIdentity?.();
+        else session.signOut();
       }}
     >
       {state.checking
@@ -112,7 +127,9 @@ export function Login({
         : state.status === "pending"
           ? "Cancel sign-in"
           : state.status === "signed-in"
-            ? "Sign out"
+            ? nativeBuilderlab()
+              ? "Sign out in Identity"
+              : "Sign out"
             : `Sign in with ${provider}`}
     </Button>
   );
@@ -130,7 +147,9 @@ export function Login({
             accountAction
           ) : (
             <span>
-              {state.status === "signed-in" && "Signed in to Builderlab. "}
+              {state.status === "signed-in" &&
+                !linkRefused &&
+                "Signed in to Builderlab. "}
               {accountAction}
             </span>
           )}
@@ -140,9 +159,9 @@ export function Login({
             Finish sign-in in your browser, then return to Buzz.
           </p>
         )}
-        {available && state.error && (
+        {available && (state.error || linkRefused) && (
           <p role="alert" className="m-0 text-body-sm text-danger">
-            {state.error}
+            {linkRefused ? LINK_REFUSAL_GUIDANCE : state.error}
           </p>
         )}
       </div>
@@ -182,9 +201,9 @@ export function Login({
                     : "Sign in securely in your browser."}
             </p>
           )}
-          {state.error && (
+          {(state.error || linkRefused) && (
             <p role="alert" className="text-body-sm text-danger">
-              {state.error}
+              {linkRefused ? LINK_REFUSAL_GUIDANCE : state.error}
             </p>
           )}
           {!actionBesideEmail && accountAction}

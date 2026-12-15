@@ -1,7 +1,14 @@
 import { useChannelActivitySubscription } from "../agents/use-channel-agent-activity";
+import {
+  channelTyping,
+  useChannelTyping,
+  useChannelTypingSubscription,
+} from "../relay/use-channel-typing";
+import { selectProfiles } from "../relay/profile-selection";
 import { useActivityFocusHandoff } from "./use-activity-focus-handoff";
 import messageStyles from "./Messages.module.css";
 import {
+  useEndCue,
   useNamedLatestMessage,
   usePresentedAgents,
   usePresentedRequests,
@@ -108,6 +115,36 @@ function knownAgentsOf(
     if (profiles.get(entry.pubkey)?.isAgent) known.add(entry.pubkey);
   return known;
 }
+/** The owner's agents, and which of these typers say they are agents. Reads
+ * only these typers' profiles. */
+function useKnownAgents(
+  session: AgentSession,
+  entries: ReturnType<AgentSession["typing"]["snapshot"]>,
+) {
+  const choices = useSyncExternalStore(
+    session.agentChoices.subscribe,
+    session.agentChoices.snapshot,
+  );
+  const readAgentTypers = () => {
+    const profiles = session.profiles.snapshot();
+    return entries
+      .filter((entry) => profiles.get(entry.pubkey)?.isAgent)
+      .map((entry) => entry.pubkey)
+      .join(",");
+  };
+  const agentTypers = useSyncExternalStore(
+    session.profiles.subscribe,
+    readAgentTypers,
+    readAgentTypers,
+  );
+  const knownAgents = useMemo(() => {
+    const known = new Set(choices.identities.map(({ pubkey }) => pubkey));
+    for (const pubkey of agentTypers ? agentTypers.split(",") : [])
+      known.add(pubkey);
+    return known;
+  }, [choices, agentTypers]);
+  return { choices, knownAgents };
+}
 const threadRootsByRows = new WeakMap<readonly object[], ReadonlySet<string>>();
 /** Store snapshots call this on every notification; rows only change by identity. */
 const threadRootsOf = (rows: readonly { id: string; replyCount: number }[]) => {
@@ -152,10 +189,14 @@ export function useLiveConversationAgents(
     latestMessageId,
   );
   const watchChannel = !threadRootId && !includeThreads;
+  const subscribeTyping = useChannelTypingSubscription(
+    session.typing,
+    channelId,
+  );
   const subscribe = useCallback(
     (listener: () => void) => {
       const stops = [
-        session.typing.subscribe(listener),
+        subscribeTyping(listener),
         session.agentChoices.subscribe(listener),
         session.profiles.subscribe(listener),
         session.agentActivity?.subscribe(listener, channelId),
@@ -167,10 +208,10 @@ export function useLiveConversationAgents(
         for (const stop of stops) stop?.();
       };
     },
-    [session, channelId, watchChannel],
+    [session, channelId, watchChannel, subscribeTyping],
   );
   const getKey = () => {
-    const entries = session.typing.snapshot();
+    const entries = channelTyping(session.typing, channelId);
     const activity = session.agentActivity?.snapshot(channelId);
     const details = currentActivity(
       activity,
@@ -231,18 +272,9 @@ export function useConversationAgents(
     threadRootId,
     latestMessageId,
   );
-  const entries = useSyncExternalStore(
-    session.typing.subscribe,
-    session.typing.snapshot,
-  );
-  const choices = useSyncExternalStore(
-    session.agentChoices.subscribe,
-    session.agentChoices.snapshot,
-  );
-  const profiles = useSyncExternalStore(
-    session.profiles.subscribe,
-    session.profiles.snapshot,
-  );
+  // Typing and profiles elsewhere leave the open conversation alone.
+  const entries = useChannelTyping(session.typing, channelId);
+  const { choices, knownAgents } = useKnownAgents(session, entries);
   const watchChannel = !threadRootId && !includeThreads;
   const subscribeChannel = useCallback(
     (listener: () => void) =>
@@ -258,10 +290,6 @@ export function useConversationAgents(
   const channelThreadRoots = useMemo(
     () => threadRootsOf(channelRows),
     [channelRows],
-  );
-  const knownAgents = useMemo(
-    () => knownAgentsOf(choices, entries, profiles),
-    [choices, entries, profiles],
   );
   // Subscribe to what this indicator shows, not every observer frame.
   const subscribeActivity = useChannelActivitySubscription(
@@ -406,6 +434,9 @@ export const TypingIndicator = memo(function TypingIndicator({
   };
   useSyncExternalStore(subscribeActivity, getLocal, getLocal);
   const agents = audience === "humans" ? [] : activeAgents;
+  // The cue in flow shows these agents working below the conversation's
+  // messages, so a request they have since replied to leaves them to it.
+  useEndCue(session, channelId, threadRootId, inFlow ? agents : noRows);
   const hostedAgents = useContext(AgentsContext);
   useAgentsSnapshot(hostedAgents);
   const controls = new Map(
@@ -443,9 +474,24 @@ export const TypingIndicator = memo(function TypingIndicator({
     [...controls.values()].flatMap((rows) => rows.map((row) => row.control)),
   );
   const resolveName = useChannelIdentityNames(session, channelId);
+  // Only the profiles of the people this cue can name.
+  const nameable = [
+    ...new Set([
+      ...entries.map((entry) => entry.pubkey),
+      ...details.keys(),
+      ...activeAgents,
+    ]),
+  ]
+    .sort()
+    .join(",");
+  const selection = useMemo(
+    () => selectProfiles(session.profiles, nameable ? nameable.split(",") : []),
+    [session.profiles, nameable],
+  );
   const profiles = useSyncExternalStore(
-    session.profiles.subscribe,
-    session.profiles.snapshot,
+    selection.subscribe,
+    selection.snapshot,
+    selection.snapshot,
   );
   // Read only the already-loaded channel window to name threads. No ensure/read.
   const needsRows = agents.length > 0 && !threadRootId;

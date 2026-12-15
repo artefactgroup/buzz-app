@@ -7,7 +7,7 @@ const remainders = new WeakMap<HTMLElement, number>();
 /**
  * Applies an automatic scroll correction. Mac WebKit can leave the corrected
  * viewport unpainted while native momentum continues, so stop the momentum the
- * same way the Virtua patch does (patches/virtua@0.54.2.patch): hide vertical overflow for
+ * same way the Virtua patch does (patches/virtua@0.56.0.patch): hide vertical overflow for
  * one task. The scroller must keep its inline size (`scrollbar-gutter: stable`).
  *
  * A scroller keeps whole offsets (WebKit truncates scrollTop), so a caller

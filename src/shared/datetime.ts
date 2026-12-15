@@ -25,6 +25,8 @@ let formats:
       shortMonthDayYear: Intl.DateTimeFormat;
       time: Intl.DateTimeFormat;
       full: Intl.DateTimeFormat;
+      usMonthDay: Intl.DateTimeFormat;
+      usMonthDayYear: Intl.DateTimeFormat;
     }
   | undefined;
 function dateFormats() {
@@ -76,6 +78,15 @@ function dateFormats() {
         ...clock,
       }),
       full: format({ dateStyle: "full", timeStyle: "long", ...clock }),
+      usMonthDay: new Intl.DateTimeFormat("en-US", {
+        month: "short",
+        day: "numeric",
+      }),
+      usMonthDayYear: new Intl.DateTimeFormat("en-US", {
+        month: "short",
+        day: "numeric",
+        year: "numeric",
+      }),
     };
   }
   defaultsChecked = true;
@@ -84,6 +95,14 @@ function dateFormats() {
   });
   return formats;
 }
+
+/** `date` as "Dec 9", or "Dec 9, 2025" with `year`, in US English. */
+export const formatUsMonthDay = (date: Date, year: boolean) =>
+  Number.isNaN(date.getTime())
+    ? "Invalid Date"
+    : (year ? dateFormats().usMonthDayYear : dateFormats().usMonthDay).format(
+        date,
+      );
 
 const days = new Map<number, string>();
 let daysZone: string | undefined;

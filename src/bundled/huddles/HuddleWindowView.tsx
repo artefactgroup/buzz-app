@@ -1,5 +1,5 @@
 import { HuddleMinimizeIcon } from "./HuddleMinimizeIcon";
-import { isBuzzLink } from "../../features/navigation/buzz-links";
+import { canonicalBuzzLink } from "../../features/navigation/buzz-links";
 import { useHuddleRequestFocus } from "./useHuddleRequestFocus";
 import { HuddleAudioSettings } from "./HuddleAudioSettings";
 import { LayoutGroup } from "motion/react";
@@ -229,8 +229,12 @@ function HuddleWindowContent({ view, act, error }: WindowProps) {
                 allowImageCopy={false}
                 discussion={view.discussion}
                 openLink={(url) => {
-                  if (!isBuzzLink(url)) return false;
-                  act("openLink", url);
+                  const canonical = canonicalBuzzLink(
+                    url,
+                    view.discussion?.communityOrigin,
+                  );
+                  if (!canonical) return false;
+                  act("openLink", canonical);
                   return true;
                 }}
                 composer={composer}

@@ -20,6 +20,7 @@ import { selectNewestMessage } from "./message-selection";
 import type { MessageRowProps } from "./MessageRow";
 import type { MessageComposerProps } from "./MessageComposer";
 import { createAgentLibrary } from "../agents/library";
+import { readyAgentChoices } from "../agents/test-fakes";
 import { createRelaySession, type RelaySession } from "../relay/session";
 import type { RelayEvent } from "../relay/events";
 import type { ReadStateSigning } from "../relay/read-state-host";
@@ -98,6 +99,7 @@ vi.mock("./MessageComposer", () => ({
       aria-label="Composer"
       data-root={threadRootId}
       data-seed={threadSeed?.mentions.join(",")}
+      data-seed-id={threadSeed?.id}
       data-channel={channelId}
       data-scope={scope}
       data-own-solo={ownSoloConversation}
@@ -206,11 +208,15 @@ function messagesHarness(
     .mockImplementation(makeView);
   const ensure = vi.fn(async () => {});
   const profiles = new Map();
+  const agents = { snapshot: readyAgentChoices([]) };
   const session = {
     viewer,
     thread,
     profiles: { ensure, snapshot: () => profiles, subscribe: () => () => {} },
-    agentChoices: createAgentLibrary(undefined).queries,
+    agentChoices: {
+      ...createAgentLibrary(undefined).queries,
+      snapshot: () => agents.snapshot,
+    },
     messages: { retry: vi.fn() },
     media: () => undefined,
     unread: {
@@ -278,6 +284,7 @@ function messagesHarness(
   return {
     snapshot,
     session,
+    agents,
     views,
     thread,
     ensure,
@@ -1993,6 +2000,105 @@ it.each([
     h.snapshot.root = { ...root, mentions: ["d".repeat(64)] };
     h.snapshot.replies = [
       { ...row, id: "r1", createdAt: 2, mentions: ["e".repeat(64)] },
+    ];
+    h.render();
+    expect(composerSeed()).toBeNull();
+  },
+);
+it("seeds with the viewer's own agent in a thread only that agent wrote in, keyed by its root", () => {
+  const agent = row.authorId;
+  const h = messagesHarness();
+  h.agents.snapshot = readyAgentChoices([{ pubkey: agent, name: "Agent" }]);
+  h.snapshot.replies = [{ ...row, id: "r1", createdAt: 2 }];
+  h.render();
+  const composer = screen.getByRole("region", { name: "Composer" });
+  expect(composerSeed()).toBe(agent);
+  expect(composer).toHaveAttribute("data-seed-id", row.id);
+  // The agent's next reply must not reseed a tag the viewer removed.
+  h.snapshot.replies = [
+    ...h.snapshot.replies,
+    { ...row, id: "r2", createdAt: 3 },
+  ];
+  h.render();
+  expect(composer).toHaveAttribute("data-seed-id", row.id);
+});
+it.each([
+  { case: "another author", author: "e".repeat(64) },
+  { case: "the viewer", author: viewer },
+])(
+  "keeps the agent seed when $case replied only under a reply, a level down",
+  ({ author }) => {
+    const h = messagesHarness();
+    h.agents.snapshot = readyAgentChoices([
+      { pubkey: row.authorId, name: "Agent" },
+    ]);
+    h.snapshot.replies = [
+      { ...row, id: "r1", createdAt: 2, replyParentId: row.id },
+      {
+        ...row,
+        id: "r2",
+        createdAt: 3,
+        authorId: author,
+        mentions: ["f".repeat(64)],
+        replyParentId: "r1",
+      },
+    ];
+    h.render();
+    expect(composerSeed()).toBe(row.authorId);
+    expect(screen.getByRole("region", { name: "Composer" })).toHaveAttribute(
+      "data-seed-id",
+      row.id,
+    );
+  },
+);
+it("never seeds from the viewer's nested reply, even before its parent loads", () => {
+  const h = messagesHarness();
+  const nested = {
+    ...row,
+    id: "r2",
+    createdAt: 3,
+    authorId: viewer,
+    mentions: ["f".repeat(64)],
+    replyParentId: "r1",
+  };
+  // The first page lands without the parent, so the reply sits at the top.
+  h.snapshot.seeking = true;
+  h.snapshot.canLoadMore = true;
+  h.snapshot.replies = [nested];
+  h.render();
+  expect(composerSeed()).toBeNull();
+  h.snapshot.seeking = undefined;
+  h.snapshot.canLoadMore = false;
+  h.snapshot.replies = [
+    { ...row, id: "r1", createdAt: 2, replyParentId: row.id },
+    nested,
+  ];
+  h.render();
+  expect(composerSeed()).toBeNull();
+});
+it.each([
+  { case: "another author has replied", other: "e".repeat(64), mine: true },
+  { case: "the agent is someone else's", mine: false },
+  { case: "older replies are not loaded", mine: true, more: true },
+  { case: "the thread hit its page cap", mine: true, limited: true },
+  {
+    case: "the rows are resumed from a closed view",
+    mine: true,
+    resumed: true,
+  },
+])(
+  "passes no agent seed when $case",
+  ({ other, mine, more, limited, resumed }) => {
+    const h = messagesHarness();
+    if (mine)
+      h.agents.snapshot = readyAgentChoices([
+        { pubkey: row.authorId, name: "Agent" },
+      ]);
+    h.snapshot.canLoadMore = !!more;
+    h.snapshot.limited = !!limited;
+    if (resumed) h.snapshot.resumed = true;
+    h.snapshot.replies = [
+      { ...row, id: "r1", createdAt: 2, authorId: other ?? row.authorId },
     ];
     h.render();
     expect(composerSeed()).toBeNull();

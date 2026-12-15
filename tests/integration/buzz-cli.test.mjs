@@ -4,6 +4,7 @@ import { mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { parse } from "yaml";
 import {
   buzzPin,
   cliBuildDir,
@@ -99,4 +100,15 @@ test("every release job checks that its packaged buzz exists and runs", () => {
     release,
     /codesign --verify --strict --verbose=2 \\\n[^\n]*"\$cli"/,
   );
+});
+
+test("stable and beta tag releases never restore a cached buzz CLI", () => {
+  const { jobs } = parse(read(".github/workflows/desktop-build.yml"));
+  for (const name of ["build", "windows", "linux"]) {
+    const step = jobs[name].steps.find(
+      (entry) => entry.uses === "$/.github/actions/buzz-cli-cache",
+    );
+    assert.ok(step, `${name} must configure buzz-cli-cache`);
+    assert.equal(step.if, "inputs.release_version == ''", name);
+  }
 });

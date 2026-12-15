@@ -6,6 +6,7 @@ import { act, render } from "@testing-library/react";
 import { vi } from "vitest";
 import { createRelaySession } from "../../features/relay/session";
 import type { RelaySession } from "../../features/relay/session";
+import { channelTyping } from "../../features/relay/use-channel-typing";
 import type { ReadTransport } from "../../features/relay/transport";
 import type { FederatedIdentity } from "../../features/federated-identity/service";
 import type { RelayData, RelaySnapshot } from "../../features/relay/service";
@@ -167,7 +168,16 @@ export function fixture(
       snapshot: () => preferences,
       ensure: async () => {},
     },
-    typing: { ...base.typing, snapshot: () => typing, subscribe },
+    typing: {
+      ...base.typing,
+      snapshot: () => typing,
+      subscribe,
+      // Per-conversation readers see the same fake typing as snapshot readers.
+      channel: (channelId: string) =>
+        channelTyping({ snapshot: () => typing, subscribe }, channelId),
+      subscribeChannel: (_channelId: string, listener: () => void) =>
+        subscribe(listener),
+    },
     agentActivity: {
       ...base.agentActivity,
       snapshot: () => activity,

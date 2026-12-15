@@ -109,8 +109,10 @@
 .inlineControls[data-stopping] .inlineContent {
   mask-image: none;
 }
-/* Pointers reveal Stop on hover. Focus reveals it only during keyboard
-   navigation, so focus a click or a focus handoff leaves behind stays quiet. */
+/* Pointers reveal Stop on hover. Focus on the bubble reveals it only during
+   keyboard navigation, so focus a click or a focus handoff leaves behind stays
+   quiet. Focus on Stop itself always reveals it, so Enter never acts on a
+   hidden Stop (a canceled press can clear keyboard navigation and leave it). */
 @media (hover: hover) and (pointer: fine) {
   /* At rest the bubble hugs its content. */
   .inlineControls:has(> .inlineStop) {
@@ -124,21 +126,26 @@
   }
   /* Not :focus-within: inside :is() or :not() before a descendant, WebKit
      restyles the whole document on every focus change. */
-  .inlineControls:not(:hover, :has(:focus-visible)):not([data-stopping])
-  .inlineContent,
+  .inlineControls:not(
+    :hover,
+    :has(:focus-visible),
+    :has(> .inlineStop :focus)
+  ):not([data-stopping]) .inlineContent,
   html:not([data-keyboard-navigation])
-    .inlineControls:not(:hover):not([data-stopping])
+    .inlineControls:not(:hover, :has(> .inlineStop :focus)):not([data-stopping])
     .inlineContent {
     mask-image: none;
   }
   .inlineControls:hover:has(> .inlineStop),
   .inlineControls[data-stopping]:has(> .inlineStop),
+  .inlineControls:has(> .inlineStop :focus),
   html[data-keyboard-navigation]
     .inlineControls:has(> .inlineStop):has(:focus-visible) {
     min-width: var(--inline-stop-room);
   }
   .inlineControls:hover > .inlineStop,
   .inlineControls[data-stopping] > .inlineStop,
+  .inlineControls > .inlineStop:has(:focus),
   html[data-keyboard-navigation]
     .inlineControls:has(:focus-visible)
     > .inlineStop {
@@ -146,6 +153,7 @@
   }
   .inlineControls:hover > .inlineStop > button,
   .inlineControls[data-stopping] > .inlineStop > button,
+  .inlineControls > .inlineStop:has(:focus) > button,
   html[data-keyboard-navigation]
     .inlineControls:has(:focus-visible)
     > .inlineStop

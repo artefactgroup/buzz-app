@@ -44,6 +44,7 @@ const EMPTY = {
 
 function hosted(
   reply: Awaited<ReturnType<Connect>> = { outcome: "answered", sdp: "answer" },
+  extra: Partial<ListenOptions> = {},
 ) {
   const channel = Object.assign(new EventTarget(), {
     readyState: "open",
@@ -109,7 +110,7 @@ function hosted(
       );
     },
     async start() {
-      const listening = listenHosted(c.options, connect);
+      const listening = listenHosted({ ...c.options, ...extra }, connect);
       await vi.advanceTimersByTimeAsync(0);
       channel.dispatchEvent(new Event("open"));
       return listening;
@@ -172,6 +173,28 @@ it("answers through the provider, commits at each pause, and reports the settled
   expect(r.onState).toHaveBeenLastCalledWith("idle");
   r.receive({ type: DELTA, item_id: "b", delta: " late" });
   expect(r.onText).toHaveBeenCalledTimes(3);
+});
+
+it("waits longer for a pause with a high or xhigh delay", async () => {
+  for (const delay of ["high", "xhigh"] as const) {
+    const r = hosted(undefined, { delay });
+    await r.start();
+    r.receive({ type: DELTA, item_id: "a", delta: "Open" });
+    // A gap in the words this long is not a pause yet.
+    vi.advanceTimersByTime(1_599);
+    expect(r.onPause).not.toHaveBeenCalled();
+    expect(r.commits()).toBe(0);
+    vi.advanceTimersByTime(1);
+    expect(r.onPause.mock.calls).toEqual([["Open"]]);
+    expect(r.commits()).toBe(1);
+  }
+
+  // A shorter delay keeps the short pause.
+  const r = hosted(undefined, { delay: "medium" });
+  await r.start();
+  r.receive({ type: DELTA, item_id: "a", delta: "Open" });
+  vi.advanceTimersByTime(800);
+  expect(r.commits()).toBe(1);
 });
 
 it("commits on stop, stops the microphone, and waits for the last words", async () => {

@@ -1,18 +1,30 @@
 // @vitest-environment jsdom
 import "@testing-library/jest-dom/vitest";
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { useState } from "react";
 import { afterEach, expect, it, vi } from "vitest";
 import { Context } from "@deepseek-ai/cordis";
 import { PluginRuntime } from "../../plugins/runtime";
+import {
+  ConversationHost,
+  type ConversationHostServices,
+} from "../conversation/ConversationHost";
+import { TargetOpenerProvider } from "../conversation/opener";
 import { ConversationService } from "../conversation/service";
+import { PanelsService } from "../panels/service";
+import { flush } from "../relay/testing";
 import {
   MAX_MARKDOWN_DEPTH,
   MAX_MARKDOWN_LENGTH,
 } from "../relay/message-content";
 import type { RelaySession } from "../relay/session";
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
 function fixture() {
   const root = new Context();
   const runtime = new PluginRuntime(root, async () => ({ apply() {} }));
@@ -193,6 +205,128 @@ it("uses shared code and table components without optional code actions", async 
     expect(
       screen.queryByRole("button", { name: "Copy code block" }),
     ).toBeNull();
+  } finally {
+    cleanup();
+    await runtime.dispose();
+    await root.fiber.dispose();
+  }
+});
+
+it("opens matching links in the conversation host panel on plain clicks and opens modified clicks in the desktop browser", async () => {
+  const root = new Context();
+  const runtime = new PluginRuntime(root, async () => ({
+    apply(ctx: Context) {
+      ctx.panels.register({
+        id: "pulls",
+        title: "Pull request",
+        matches: (url) => url.startsWith("https://example.org/pulls/"),
+        component: ({ target }) => <p>Pull panel: {target}</p>,
+      });
+    },
+  }));
+  const panels = new PanelsService(root);
+  const { Markdown } = new ConversationService(root).ui;
+  runtime.reconcile([
+    {
+      manifest: { id: "example.pulls", name: "Pulls", apiVersion: 1 },
+      enabled: true,
+      source: "bundled",
+      revision: "1",
+      previous: null,
+      reloadable: false,
+      error: null,
+    },
+  ]);
+  await flush();
+  const invoke = vi.fn().mockResolvedValue(undefined);
+  vi.stubGlobal("isTauri", true);
+  vi.stubGlobal("__TAURI_INTERNALS__", { invoke });
+  vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel");
+  const viewer = "a".repeat(64);
+  const scope = `https://community.example:${viewer}`;
+  const session = {
+    unread: undefined,
+    viewer,
+    scope,
+    channels: {
+      list: () => ({ status: "ready", channels: [] }),
+      describe: () => ({ state: "found", name: "Release", joined: true }),
+      refer: () => () => {},
+      subscribeList: () => () => {},
+    },
+  } as unknown as RelaySession;
+  const host: ConversationHostServices = {
+    panels,
+    relay: {
+      snapshot: () => ({ status: "ready", session, scope }),
+    } as unknown as ConversationHostServices["relay"],
+    navigation: {
+      open: async () => ({ status: "opened" as const }),
+    } as unknown as ConversationHostServices["navigation"],
+  };
+  function LocalOverrideHarness() {
+    const [localTarget, setLocalTarget] = useState<string>();
+    return (
+      <ConversationHost
+        host={host}
+        session={session}
+        scope={scope}
+        channelId="release"
+        channelName="Release"
+      >
+        {({ onOpenLink, canOpenLink }) => (
+          <TargetOpenerProvider canOpen={canOpenLink} open={onOpenLink}>
+            {localTarget && <output>Local: {localTarget}</output>}
+            <Markdown
+              session={session}
+              openLink={(url) => {
+                if (!url.endsWith("/local")) return false;
+                setLocalTarget(url);
+                return true;
+              }}
+              content="[PR #1](https://example.org/pulls/1) [PR #2](https://example.org/pulls/2) [Local PR](https://example.org/pulls/local)"
+            />
+          </TargetOpenerProvider>
+        )}
+      </ConversationHost>
+    );
+  }
+  try {
+    render(<LocalOverrideHarness />);
+
+    // Plain click opens the matching conversation panel.
+    fireEvent.click(screen.getByRole("link", { name: "PR #1" }));
+    expect(
+      await screen.findByText("Pull panel: https://example.org/pulls/1"),
+    ).toBeVisible();
+    expect(invoke).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Close" }));
+
+    // Primary-modified click on desktop bypasses the host panel and opens in browser.
+    const modified = new MouseEvent("click", {
+      bubbles: true,
+      cancelable: true,
+      metaKey: true,
+    });
+    fireEvent(screen.getByRole("link", { name: "PR #2" }), modified);
+    expect(modified.defaultPrevented).toBe(true);
+    expect(
+      screen.queryByText("Pull panel: https://example.org/pulls/2"),
+    ).not.toBeInTheDocument();
+    expect(invoke).toHaveBeenCalledExactlyOnceWith(
+      "plugin:opener|open_url",
+      { url: "https://example.org/pulls/2" },
+      undefined,
+    );
+
+    // Explicit openLink override handles its link before the conversation host panel.
+    fireEvent.click(screen.getByRole("link", { name: "Local PR" }));
+    expect(
+      await screen.findByText("Local: https://example.org/pulls/local"),
+    ).toBeVisible();
+    expect(
+      screen.queryByText("Pull panel: https://example.org/pulls/local"),
+    ).not.toBeInTheDocument();
   } finally {
     cleanup();
     await runtime.dispose();

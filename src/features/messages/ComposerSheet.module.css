@@ -127,6 +127,12 @@
   overscroll-behavior: contain;
   padding: var(--space-4) var(--dialog-padding) var(--dialog-padding);
 }
+/* A list's rows reach past the title by their own inset, so their text
+   lines up with it; the list ends closer to the composer below. */
+.sheet[data-list] > .content > .body {
+  padding: var(--space-4)
+    calc(var(--dialog-padding) - var(--space-control-inset));
+}
 .reader {
   display: flex;
   flex: 1;
@@ -422,6 +428,14 @@ html[data-keyboard-navigation] .sheet[data-contained-composer] {
 .sheet .sheet {
   --sheet-top: calc(var(--view-top) + var(--space-4));
   height: var(--sheet-max-height);
+}
+
+/* A list hugs its rows, over a thread too. */
+.sheet .sheet[data-list] {
+  height: auto;
+}
+.sheet .sheet[data-list] > .content {
+  flex: 0 1 auto;
 }
 
 /* It opens straight to its full height; a short thread leaves space. */

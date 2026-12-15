@@ -53,7 +53,7 @@ export function setNamePreference(value: NamePreference): void {
 }
 
 /** How verified people appear, as a device setting. */
-export const namePreferenceSetting: DeviceSetting = {
+export const namePreferenceSetting = {
   key: "people.show_by",
   description:
     "How people with verified names appear: their username or their full name.",
@@ -68,7 +68,7 @@ export const namePreferenceSetting: DeviceSetting = {
   }),
   write: (value) => setNamePreference(value as NamePreference),
   subscribe: subscribeNamePreference,
-};
+} as const satisfies DeviceSetting;
 
 /** The name a verified person goes by on this device. */
 export function verifiedLabel(

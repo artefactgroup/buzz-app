@@ -2,9 +2,10 @@ import { useLayoutEffect, type RefObject } from "react";
 
 /**
  * Preserve keyboard position when an activity owner retires or is replaced.
- * Controls marked `data-focus-handoff-skip` (an inline Stop that shows only on
- * hover or keyboard focus) never take focus, so Enter or Space can't act on a
- * hidden control.
+ * Controls marked `data-focus-handoff-skip` never take focus: an inline Stop
+ * that shows only on hover or keyboard focus, so Enter or Space can't act on a
+ * hidden control, and a working agent's profile buttons, which sit nearer than
+ * the activity bubble the keyboard should reach.
  */
 export function useActivityFocusHandoff(owner: RefObject<HTMLElement | null>) {
   useLayoutEffect(() => {

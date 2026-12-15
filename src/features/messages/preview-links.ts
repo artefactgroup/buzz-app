@@ -1,3 +1,4 @@
+import { parseBuzzLink } from "../navigation/buzz-links";
 import { scanMarkdown } from "../relay/message-content";
 import { labeledAddress } from "./link-forms";
 import { preparedMarkdown, recentResults } from "./markdown-preparation";
@@ -47,17 +48,23 @@ export type PreviewLink = Readonly<{
 export function previewLinks(
   content: string,
   exclude: readonly string[] = [],
+  communityOrigin?: string,
 ): readonly string[] {
-  return previewCards(content, exclude).map((link) => link.url);
+  return previewCards(content, exclude, communityOrigin).map(
+    (link) => link.url,
+  );
 }
 
 export function previewCards(
   content: string,
   exclude: readonly string[] = [],
+  communityOrigin?: string,
 ): readonly PreviewLink[] {
   if (!/https:\/\//i.test(content)) return [];
-  const key = JSON.stringify([content, exclude]);
-  return recentLinks(key, () => findPreviewLinks(content, exclude));
+  const key = JSON.stringify([content, exclude, communityOrigin ?? ""]);
+  return recentLinks(key, () =>
+    findPreviewLinks(content, exclude, communityOrigin),
+  );
 }
 
 // Rows remount on every channel switch and scroll; a revisit reuses its links.
@@ -70,6 +77,7 @@ const recentLinks = recentResults<readonly PreviewLink[]>(
 function findPreviewLinks(
   content: string,
   exclude: readonly string[],
+  communityOrigin?: string,
 ): readonly PreviewLink[] {
   // A fresh preparation hands over its scan, so the body is parsed once.
   let made: ReturnType<typeof scanMarkdown> | undefined;
@@ -85,7 +93,12 @@ function findPreviewLinks(
   const found: PreviewLink[] = [];
   const add = (raw: string | undefined, at?: number) => {
     const url = raw && httpsUrl(raw);
-    if (url && !excluded.has(url) && !found.some((link) => link.url === url))
+    if (
+      url &&
+      !excluded.has(url) &&
+      !parseBuzzLink(url, communityOrigin) &&
+      !found.some((link) => link.url === url)
+    )
       found.push({ url, at: source === content ? at : undefined });
   };
   const span = (node: Node) => [

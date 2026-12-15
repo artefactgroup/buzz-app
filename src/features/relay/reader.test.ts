@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { ACTIVE_READS, createRelayReader } from "./reader";
+import { createRelayReader } from "./reader";
 import { flush, scriptedTransport } from "./testing";
 
 const owners: ReturnType<typeof createRelayReader>[] = [];
@@ -39,21 +39,38 @@ it("shares equivalent concurrent filters but keeps each consumer's cancellation 
   next().respond([]);
   await again;
 });
-it("reserves foreground capacity and promotes an existing queued background read", async () => {
-  const { read, pending, next } = setup();
-  const a = read(filter("a"), { priority: "background" });
-  const b = read(filter("b"), { priority: "background" });
-  expect(pending).toHaveLength(1);
-  const promoted = read(filter("b"));
-  const c = read(filter("c"));
-  expect(pending).toHaveLength(3);
-  next().respond([]);
-  next().respond([]);
-  next().respond([]);
-  await Promise.all([a, b, c, promoted]);
+const background = (h: ReturnType<typeof setup>, ids: string[]) =>
+  ids.map((id) => h.read(filter(id), { priority: "background" }));
+
+it("runs a few background reads at once, foreground reads at once, and promotes a queued one", async () => {
+  const h = setup();
+  const reads = background(h, ["a", "b", "c", "d", "e", "f"]);
+  expect(h.pending).toHaveLength(4);
+  const promoted = h.read(filter("f"));
+  const shown = h.read(filter("shown"));
+  expect(h.pending).toHaveLength(6);
+  // One slow answer holds its own place only: the rest keep moving.
+  const [slow, ...rest] = h.pending.splice(0);
+  for (const wire of rest) wire.respond([]);
+  await flush();
+  expect(h.pending.map((wire) => wire.filters[0]?.["#h"])).toEqual([["e"]]);
+  h.next().respond([]);
+  slow?.respond([]);
+  await Promise.all([...reads, promoted, shown]);
+});
+it("an access change cancels every running and queued background read", async () => {
+  const h = setup();
+  const lost = background(h, ["a", "b", "c", "d", "e", "f"]).map((read) =>
+    expect(read).rejects.toMatchObject({ name: "AbortError" }),
+  );
+  const wires = h.pending.splice(0);
+  h.invalidate();
+  await Promise.all(lost);
+  expect(wires.every((wire) => wire.signal?.aborted)).toBe(true);
+  expect(h.pending).toHaveLength(0);
 });
 it("removes cancelled queued work and rejects late results after invalidation", async () => {
-  const { read, next, pending, invalidate } = setup();
+  const { read, next, pending, invalidate } = setup({ backgroundReads: 1 });
   const old = read(filter("a"), { priority: "background" });
   const wire = next();
   const controller = new AbortController();
@@ -74,24 +91,39 @@ it("removes cancelled queued work and rejects late results after invalidation", 
   next().respond([]);
   await fresh;
 });
-it("bounds stalled and queued reads and permits explicit retry", async () => {
+it("gives a queued read its whole deadline once sent, bounds its wait and permits explicit retry", async () => {
   vi.useFakeTimers();
-  const { read, next, pending } = setup({ timeoutMs: 100, maxPending: 2 });
-  const a = read(filter("a"), { priority: "background" });
-  const b = read(filter("b"), { priority: "background" });
-  const failures = Promise.all([
-    expect(a).rejects.toThrow("timed out"),
-    expect(b).rejects.toThrow("timed out"),
-  ]);
-  await expect(read(filter("c"))).rejects.toThrow("Too many");
-  const wire = next();
+  const h = setup({ timeoutMs: 100, queueMs: 250, maxPending: 6 });
+  const [a, b, c, d, e, f] = background(h, ["a", "b", "c", "d", "e", "f"]);
+  const stalled = Promise.all(
+    [a, b, c, d].map((read) => expect(read).rejects.toThrow("timed out")),
+  );
+  await expect(h.read(filter("g"))).rejects.toThrow("Too many");
+  const wires = h.pending.splice(0);
   await vi.advanceTimersByTimeAsync(101);
-  await failures;
-  expect(wire.signal?.aborted).toBe(true);
-  // A queued job can start at the deadline of an earlier job; it still expires at its own deadline.
-  pending.splice(0);
-  const retry = read(filter("a"));
-  next().respond([]);
+  await stalled;
+  expect(wires.every((wire) => wire.signal?.aborted)).toBe(true);
+  // The two that waited are sent now, each with a deadline of its own.
+  expect(h.pending).toHaveLength(2);
+  const late = expect(f).rejects.toThrow("timed out");
+  await vi.advanceTimersByTimeAsync(98);
+  h.next().respond([]);
+  await expect(e).resolves.toEqual([]);
+  await vi.advanceTimersByTimeAsync(2);
+  await late;
+  // A read that is never sent fails when its wait ends.
+  for (const id of ["h", "i", "j", "k"])
+    h.read(filter(id), { priority: "background", deadlineMs: 1000 }).catch(
+      () => {},
+    );
+  const unsent = h.read(filter("l"), { priority: "background" });
+  const expired = expect(unsent).rejects.toThrow("timed out");
+  h.pending.splice(0);
+  await vi.advanceTimersByTimeAsync(251);
+  await expired;
+  expect(h.pending).toHaveLength(0);
+  const retry = h.read(filter("a"));
+  h.next().respond([]);
   await retry;
 });
 it("propagates failures, isolates sessions, and settles all work on disposal", async () => {
@@ -169,16 +201,13 @@ it("preserves ordered bridge extensions and distinguishes their request identity
   await Promise.all([first, second]);
 });
 
-it("fresh reads retain scheduler bounds but never join older or simultaneous equal work", async () => {
+it("fresh reads never join older or simultaneous equal work", async () => {
   const h = setup();
   const old = h.read(filter("c"));
-  const fresh = Array.from({ length: ACTIVE_READS }, () =>
+  const fresh = Array.from({ length: 3 }, () =>
     h.read(filter("c"), { fresh: true }),
   );
-  expect(h.pending).toHaveLength(ACTIVE_READS);
-  h.next().respond([]);
-  await flush();
-  expect(h.pending).toHaveLength(ACTIVE_READS);
+  expect(h.pending).toHaveLength(4);
   while (h.pending.length) {
     h.next().respond([]);
     await flush();
@@ -215,7 +244,7 @@ it.each(["success", "failure", "cancellation"] as const)(
   "navigation fences %s completion, new reads and promotion until a resumed render",
   async (outcome) => {
     const page = documentLife();
-    const h = setup();
+    const h = setup({ backgroundReads: 1 });
     const controller = new AbortController();
     const running = h.read(filter("running"), {
       priority: "background",
@@ -266,7 +295,7 @@ it("pagehide cancels render resumption and pageshow resumes the same reader", as
 it("paused work retains deadlines and cancellation without dispatching on expiry", async () => {
   vi.useFakeTimers();
   const page = documentLife();
-  const h = setup({ timeoutMs: 100 });
+  const h = setup({ timeoutMs: 100, queueMs: 100 });
   const first = h.read(filter("first"));
   const wire = h.next();
   page.emit("beforeunload");
@@ -288,7 +317,7 @@ it("paused work retains deadlines and cancellation without dispatching on expiry
 
 it("disposal settles paused work and removes lifecycle callbacks and pending renders", async () => {
   const page = documentLife();
-  const h = setup();
+  const h = setup({ backgroundReads: 1 });
   const running = h.read(filter("running"), { priority: "background" });
   const wire = h.next();
   const queued = h.read(filter("queued"), { priority: "background" });
@@ -348,7 +377,7 @@ it.each(["caller", "deadline", "dispose"] as const)(
     const local = vi.fn(async () => ({ definitions: [], identities: [] }));
     const owner = createRelayReader(
       { ...scripted.transport, readAgentLibrary: local },
-      { timeoutMs: 100 },
+      { timeoutMs: 100, queueMs: 100 },
     );
     owners.push(owner);
     page.emit("beforeunload");

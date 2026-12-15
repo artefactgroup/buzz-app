@@ -1,0 +1,50 @@
+name: Cache staged buzz CLI
+description: Cache target/buzz-cli outside Swatinem/rust-cache target cleanup so unchanged block/buzz pins skip cargo install.
+inputs:
+  target:
+    description: Target triple passed to build-buzz-cli.mjs, or host for native builds
+    default: "host"
+  profile:
+    description: Build profile directory (debug or release)
+    default: "release"
+  save-if:
+    description: Whether to save the cache after the job
+    default: "false"
+runs:
+  using: composite
+  steps:
+    - name: Resolve pinned buzz revision and Rust channel
+      id: pin
+      shell: bash
+      run: |
+        set -euo pipefail
+        manifest=$(< src-tauri/Cargo.toml)
+        if [[ "$manifest" =~ buzz-audio-client[[:space:]]*=[[:space:]]*\{[^}]*git[[:space:]]*=[[:space:]]*\"https://github\.com/block/buzz\.git\"[^}]*rev[[:space:]]*=[[:space:]]*\"([0-9a-f]{40})\" ]]; then
+          rev="${BASH_REMATCH[1]}"
+        else
+          echo "::error::Could not resolve pinned buzz-audio-client revision from src-tauri/Cargo.toml"
+          exit 1
+        fi
+        toolchain=$(< rust-toolchain.toml)
+        if [[ "$toolchain" =~ channel[[:space:]]*=[[:space:]]*\"([^\"[:space:]]+)\" ]]; then
+          rust="${BASH_REMATCH[1]}"
+        else
+          echo "::error::Could not resolve Rust channel from rust-toolchain.toml"
+          exit 1
+        fi
+        echo "rev=$rev" >> "$GITHUB_OUTPUT"
+        echo "rust=$rust" >> "$GITHUB_OUTPUT"
+    # Runs after Swatinem/rust-cache so post-job save captures target/buzz-cli
+    # before rust-cache cleans non-profile subdirectories under target/.
+    - name: Cache staged buzz CLI
+      if: inputs.save-if == 'true'
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: target/buzz-cli/${{ steps.pin.outputs.rev }}/${{ inputs.target }}/${{ inputs.profile }}
+        key: buzz-cli-${{ runner.os }}-${{ runner.arch }}-${{ inputs.target }}-${{ inputs.profile }}-${{ steps.pin.outputs.rev }}-${{ steps.pin.outputs.rust }}-${{ hashFiles('scripts/build-buzz-cli.mjs', 'src-tauri/tauri.conf.json') }}
+    - name: Restore staged buzz CLI
+      if: inputs.save-if != 'true'
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: target/buzz-cli/${{ steps.pin.outputs.rev }}/${{ inputs.target }}/${{ inputs.profile }}
+        key: buzz-cli-${{ runner.os }}-${{ runner.arch }}-${{ inputs.target }}-${{ inputs.profile }}-${{ steps.pin.outputs.rev }}-${{ steps.pin.outputs.rust }}-${{ hashFiles('scripts/build-buzz-cli.mjs', 'src-tauri/tauri.conf.json') }}

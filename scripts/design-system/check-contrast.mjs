@@ -374,6 +374,7 @@ function declarationsByMode(
 const SITS_ON = new Map([
   ["--affordance-mention", "--surface-message"],
   ["--affordance-mention-hover", "--surface-message"],
+  ["--affordance-mention-pressed", "--surface-message"],
   ["--affordance-mention-own", "--surface-message-own"],
   ["--affordance-mention-own-hover", "--surface-message-own"],
   ["--affordance-message-own-hover", "--surface-message-own"],
@@ -562,6 +563,7 @@ const ACCENT_PAIRS = [
   ["--text-sidebar-selected", "--surface-sidebar-selected"],
   ["--text-sidebar-hover", "--affordance-sidebar-hover"],
   ["--text-message-link", "--surface-message"],
+  ["--text-unread-divider", "--surface-panel"],
   ["--text-standard", "--surface-message"],
   ["--text-navigation-selected", "--surface-navigation-selected"],
   ["--text-navigation-selected", "--bg-chrome-selected"],

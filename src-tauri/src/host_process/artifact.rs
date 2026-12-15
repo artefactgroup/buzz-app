@@ -19,10 +19,9 @@ pub(super) fn verify_artifact(artifact: &ProcessArtifact) -> Result<PathBuf, Str
 
 pub(super) fn snapshot(artifact: &ProcessArtifact, store: &Path) -> Result<PathBuf, String> {
     let files = files(artifact)?;
-    let key = format!(
-        "{:x}",
-        Sha256::digest(serde_json::to_vec(artifact).map_err(|_| "Invalid artifact")?)
-    );
+    let key = hex::encode(Sha256::digest(
+        serde_json::to_vec(artifact).map_err(|_| "Invalid artifact")?,
+    ));
     fs::create_dir_all(store).map_err(|_| "Artifact storage is unavailable")?;
     canonical_path(store)?;
     let generation = store.join(key);
@@ -188,7 +187,7 @@ fn verified_file(
         }
         hash.update(&buffer[..count]);
     }
-    if format!("{:x}", hash.finalize()) != expected {
+    if hex::encode(hash.finalize()) != expected {
         return Err("Artifact checksum does not match".into());
     }
     #[cfg(unix)]
@@ -218,7 +217,7 @@ mod tests {
         fs::set_permissions(&executable, fs::Permissions::from_mode(0o755)).unwrap();
         let descriptor = ProcessArtifact {
             path: executable.to_str().unwrap().into(),
-            sha256: format!("{:x}", Sha256::digest(b"original native bytes")),
+            sha256: hex::encode(Sha256::digest(b"original native bytes")),
             siblings: vec![],
         };
         (directory, descriptor)
@@ -248,7 +247,7 @@ mod tests {
         fs::write(root.join("companion"), b"companion").unwrap();
         descriptor.siblings.push(ProcessArtifactSibling {
             name: "companion".into(),
-            sha256: format!("{:x}", Sha256::digest(b"companion")),
+            sha256: hex::encode(Sha256::digest(b"companion")),
         });
         #[cfg(unix)]
         fs::set_permissions(root.join("companion"), fs::Permissions::from_mode(0o755)).unwrap();

@@ -119,8 +119,9 @@ function settleWhenStill(row: HTMLElement) {
 }
 
 /** Handlers for a `ScrollRow` so a mouse can drag it sideways, as touch
- * and trackpads scroll it natively. A press that barely moves stays a click;
- * one that drags never opens or selects the tile under it. */
+ * and trackpads scroll it natively, and keyboard focus brings each tile into
+ * view. A press that barely moves stays a click; one that drags never opens
+ * or selects the tile under it. */
 export function useDragScroll() {
   const press = useRef<Press | undefined>(undefined);
   const dragged = useRef(false);
@@ -201,7 +202,18 @@ export function useDragScroll() {
       startSnapping(event.currentTarget);
     },
     onFocus(event: FocusEvent<HTMLElement>) {
-      if (keyboardFocus(event)) startSnapping(event.currentTarget);
+      if (!keyboardFocus(event)) return;
+      const row = event.currentTarget;
+      startSnapping(row);
+      // Browsers leave a focused tile that is partly in view cut off at the
+      // edge. Aligned to its start, it rests where the row snaps.
+      const tile = [...row.children].find((child) =>
+        child.contains(event.target),
+      );
+      const box = tile?.getBoundingClientRect();
+      const bounds = row.getBoundingClientRect();
+      if (box && (box.left < bounds.left || box.right > bounds.right))
+        tile?.scrollIntoView({ block: "nearest", inline: "start" });
     },
     onPointerUp: release,
     onPointerCancel: release,

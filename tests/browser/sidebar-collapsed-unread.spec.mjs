@@ -50,6 +50,14 @@ test("collapsed headings follow unread, confirmed mute and read changes", async 
     await expect(title).toHaveCSS("color", await ink("text-standard"));
     await expect(title).not.toHaveCSS("font-weight", "600");
   };
+  // A renamable heading's click waits out the double-click window before it
+  // toggles, and a quiet or dark-mode unread title looks the same either way,
+  // so wait for the rows before the next click.
+  const disclose = async (open) => {
+    await summary.click();
+    if (open) await expect(beta).toBeVisible();
+    else await expect(beta).toBeHidden();
+  };
   await expect(badge).toHaveCount(1);
   await expectQuiet();
   await summary.click();
@@ -100,19 +108,20 @@ test("collapsed headings follow unread, confirmed mute and read changes", async 
   await expect(
     beta.getByRole("img", { name: "Muted", exact: true }),
   ).toBeVisible();
-  await summary.click();
+  await disclose(false);
   await expectQuiet();
-  await summary.click();
+  await disclose(true);
   await action("Unmute");
   await expect(
     beta.getByRole("img", { name: "Muted", exact: true }),
   ).toHaveCount(0);
-  await summary.click();
+  await disclose(false);
   await expect(title).toHaveCSS("color", await ink("text-navigation-unread"));
-  await summary.click();
+  await expect(title).toHaveCSS("font-weight", "600");
+  await disclose(true);
   await action("Mark as read");
   await expect(badge).toHaveCount(0);
-  await summary.click();
+  await disclose(false);
   await expectQuiet();
   // New evidence must update the heading without reopening its hidden rows.
   await expect.poll(() => app.relay.hasRoute("primary", "beta")).toBe(true);

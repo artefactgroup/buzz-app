@@ -144,3 +144,52 @@ test("video preparation shrinks Retina screen recordings into the relay envelope
     await rm(directory, { recursive: true, force: true });
   }
 }, 60_000);
+
+test("audio preparation ends with its audio", async () => {
+  if (mediaToolVersion("ffmpeg") === null) return;
+  if (mediaToolVersion("ffprobe") === null) return;
+  const directory = await mkdtemp(join(tmpdir(), "buzz-audio-"));
+  try {
+    const input = join(directory, "clip.wav");
+    execFileSync("ffmpeg", [
+      "-y",
+      "-nostdin",
+      "-loglevel",
+      "error",
+      "-f",
+      "lavfi",
+      "-i",
+      "sine=frequency=300:duration=25.4:sample_rate=16000",
+      input,
+    ]);
+    const req = Readable.from([await readFile(input)]);
+    req.headers = { "x-attachment-name": "clip.wav" };
+    await prepareMedia(
+      req,
+      new AbortController().signal,
+      async (path, type) => {
+        expect(type).toBe("video/mp4");
+        // The blank video track used to run ~35 s past the audio.
+        const seconds = Number(
+          execFileSync(
+            "ffprobe",
+            [
+              "-v",
+              "error",
+              "-show_entries",
+              "format=duration",
+              "-of",
+              "csv=p=0",
+              path,
+            ],
+            { encoding: "utf8" },
+          ),
+        );
+        expect(seconds).toBeGreaterThan(25.3);
+        expect(seconds).toBeLessThanOrEqual(26.5);
+      },
+    );
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+}, 60_000);

@@ -516,6 +516,7 @@ function ConnectedAppContent({ services }: { services: AppServices }) {
           services.communities.reload();
         },
         services.shortcutBindings,
+        services.commands,
       ),
     [services, launcher.panelRef],
   );
@@ -596,11 +597,31 @@ function ConnectedAppContent({ services }: { services: AppServices }) {
         ]
       : []),
   ];
+  const openSettingsSection = useCallback(
+    (section: string, pluginId?: string) => {
+      void services.navigation.open({
+        version: 1,
+        kind: "settings",
+        section,
+        ...(pluginId ? { pluginId } : {}),
+        scope: selectedSettingsScope(services),
+      });
+    },
+    [services],
+  );
+  const managePlugins = useCallback(
+    () => openSettingsSection("plugins"),
+    [openSettingsSection],
+  );
   const pluginNavigation = usePluginNavigation({
     plugins,
     pages: startup === "ready" ? route.pages : noPages,
     selected: workspace.selected,
     onSelect: select,
+    managePlugins:
+      startup === "ready" || startup === "recovery" ? managePlugins : undefined,
+    managingPlugins:
+      route.target.kind === "settings" && route.target.section === "plugins",
   });
   const presentation = workspace.page
     ? pagePresentation(workspace.page)
@@ -795,15 +816,6 @@ function ConnectedAppContent({ services }: { services: AppServices }) {
         }
       />
     );
-  const openSettingsSection = (section: string, pluginId?: string) => {
-    void services.navigation.open({
-      version: 1,
-      kind: "settings",
-      section,
-      ...(pluginId ? { pluginId } : {}),
-      scope: selectedSettingsScope(services),
-    });
-  };
   // As for pages, a timed-out reopen of the shown section keeps its editor.
   const settingsUnavailable =
     (!route.state.ingress && !!route.failure) || failedPage;
@@ -1014,6 +1026,7 @@ function ConnectedAppContent({ services }: { services: AppServices }) {
               relay={services.relay}
               navigator={services.navigation}
               agents={services.agents}
+              commands={services.commands}
             />
           )}
           workspaceRef={setWorkspaceElement}
@@ -1238,6 +1251,7 @@ function ConnectedAppContent({ services }: { services: AppServices }) {
                       shortcutBindings={services.shortcutBindings}
                       notifications={services.notifications}
                       updates={services.updates}
+                      installSchedule={services.installSchedule}
                       navigation={request}
                       installRequests={services.pluginInstallRequests}
                       navigationPane

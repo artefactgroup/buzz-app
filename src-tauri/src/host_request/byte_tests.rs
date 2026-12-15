@@ -405,6 +405,8 @@ fn post_bytes_ipc_enforces_raw_body_declared_origins_bounds_and_headers() {
         serde_json::json!({"url": "https://example.test/", "headers": {"Content-Length": "10"}}),
         serde_json::json!({"url": "https://example.test/", "method": "GET"}),
         serde_json::json!({"url": "https://example.test/", "body": "text"}),
+        // Byte POSTs carry no credential, so a slot is refused, not ignored.
+        serde_json::json!({"url": "https://example.test/", "secretSlot": "api"}),
     ] {
         assert!(
             post(vec![1], meta(&f.revision, request.clone())).is_err(),

@@ -28,9 +28,11 @@ export function AttachmentImage({
   attachment,
   session,
   source,
+  preview,
   thumbnail,
   cached = false,
   compact = false,
+  fill = false,
   overlayCount = 0,
   onOpenReview,
   onOpenLink,
@@ -41,10 +43,15 @@ export function AttachmentImage({
   attachment: Attachment;
   session?: RelaySession | undefined;
   source: string | undefined;
+  /** The copy sized for the timeline; menus, links and viewers keep `source`. */
+  preview?: string | undefined;
   thumbnail?: string | undefined;
   cached?: boolean;
   /** Square thumbnail geometry for a condensed image group. */
   compact?: boolean;
+  /** With `compact`, fills its box's height too, cropped to the box's shape:
+   * a masonry tile sets the shape. */
+  fill?: boolean;
   /** Includes the covered image, matching the gallery's remaining count. */
   overlayCount?: number;
   onOpenReview?: (attachment: Attachment, seconds: number) => void;
@@ -79,6 +86,10 @@ export function AttachmentImage({
     },
     [source, session],
   );
+  // A timeline copy that fails to load falls back to the original.
+  const [failedPreview, setFailedPreview] = useState<string>();
+  const pixels = preview && preview !== failedPreview ? preview : source;
+  const previewFailed = useCallback(() => setFailedPreview(preview), [preview]);
   const decodedDimensions =
     decoded.source === source && decoded.session === session
       ? decoded.dimensions
@@ -100,7 +111,9 @@ export function AttachmentImage({
   const style = compact
     ? // Percentage padding reserves square tracks in WebKit too, including when
       // this grid is measured inside the virtualized, right-aligned message row.
-      { width: "100%", height: 0, paddingBottom: "100%", aspectRatio: "auto" }
+      fill
+      ? { width: "100%", height: "100%", aspectRatio: "auto" }
+      : { width: "100%", height: 0, paddingBottom: "100%", aspectRatio: "auto" }
     : dimensions &&
         Number.isFinite(previewWidth) &&
         Number.isFinite(previewHeight) &&
@@ -168,9 +181,10 @@ export function AttachmentImage({
           <span className={styles.attachmentImagePixels}>
             {source && (
               <ImagePixels
-                key={JSON.stringify([source, attachment.blurhash])}
+                key={JSON.stringify([pixels, attachment.blurhash])}
                 session={session}
-                source={source}
+                source={pixels ?? source}
+                onFailed={pixels === source ? undefined : previewFailed}
                 thumbnail={thumbnail}
                 blurhash={attachment.blurhash}
                 onDecoded={onDecoded}
@@ -223,12 +237,14 @@ function ImagePixels({
   thumbnail,
   blurhash,
   onDecoded,
+  onFailed,
 }: {
   session: RelaySession | undefined;
   source: string;
   thumbnail: string | undefined;
   blurhash: string | undefined;
   onDecoded: (dimensions: NonNullable<Attachment["dimensions"]>) => void;
+  onFailed?: (() => void) | undefined;
 }) {
   const image = useRef<HTMLImageElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
@@ -280,7 +296,9 @@ function ImagePixels({
             height: original.naturalHeight,
           });
       } catch {
-        // Keep the blur preview on original failure, including decode rejection.
+        // Keep the blur preview on original failure, including decode
+        // rejection; a timeline copy falls back to the original.
+        if (active) onFailed?.();
       } finally {
         decoding = false;
       }
@@ -320,7 +338,7 @@ function ImagePixels({
         retainDecodedImage(session, source, original, capture);
       }
     };
-  }, [retained, session, source, hash, onDecoded]);
+  }, [retained, session, source, hash, onDecoded, onFailed]);
   if (retained) return <span ref={host} />;
   return (
     <>
@@ -339,9 +357,12 @@ function ImagePixels({
         alt=""
         loading="lazy"
         style={{ visibility: ready ? "visible" : "hidden" }}
+        onError={onFailed}
       />
-      {/* After the original, so preview queries still find the original first. */}
-      {thumbnail && !ready && (
+      {/* After the original, so preview queries still find the original first.
+          A blurhash already covers the wait, so the thumbnail would only add
+          a request. */}
+      {thumbnail && !hash && !ready && (
         <img
           src={thumbnail}
           alt=""

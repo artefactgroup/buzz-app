@@ -277,6 +277,10 @@ describe("communityListing", () => {
       [{ publicPages: true }, "Read link previews from any public website"],
       [{ publicImages: true }, "Load images from any public website"],
       [{ managedFiles: true }, "Save temporary files"],
+      [
+        { secrets: [{ id: "api" }] },
+        "Use saved credentials for network requests",
+      ],
       [{ deviceSettingWrites: true }, "Change Buzz settings on this device"],
       [
         { webhookGateway: true },

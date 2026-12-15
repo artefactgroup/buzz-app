@@ -20,6 +20,9 @@
   height: 100%;
   min-height: 0;
   overflow: auto;
+  /* A list that filters down to fit, as a search does, keeps its place
+     rather than recentering as the scrollbar goes. */
+  scrollbar-gutter: stable;
 }
 .side {
   position: relative;
@@ -263,6 +266,17 @@
 }
 .portraitEdit > * {
   margin-inline: 0;
+}
+
+/* Beside the tabs while it fits, else on a line of its own below them. */
+.marketplaceSearch {
+  flex: 0 1 18rem;
+  min-width: 12rem;
+}
+@media (max-width: 560px) {
+  .marketplaceSearch {
+    flex-basis: 100%;
+  }
 }
 
 /* Each tab's content, centered in the inventory column. */

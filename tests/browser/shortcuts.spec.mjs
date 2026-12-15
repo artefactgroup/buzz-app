@@ -811,6 +811,13 @@ test.describe("surface reload", () => {
     let generation = await sessionGeneration();
     expect(generation).toBeGreaterThan(0);
 
+    const observed = () => page.evaluate(() => window.fixtureReload);
+    await expect.poll(observed).toEqual({ commands: 0, mounts: 0 });
+    // Activation owns the observer: no plugin page has ever mounted in this chat.
+    await page.keyboard.press(`${modifier}+r`);
+    generation = await waitForCommunityReload(generation);
+    await expect.poll(observed).toEqual({ commands: 1, mounts: 0 });
+
     // On Reload surface A, real Mod+R refreshes only surface A and keeps its draft.
     await openPage(page, "Reload surface A");
     const status = page.getByRole("main").getByRole("status");
@@ -821,6 +828,7 @@ test.describe("surface reload", () => {
     await draftA.fill("Draft A");
     await page.keyboard.press(`${modifier}+r`);
     await expect(status).toHaveText("First reloads: 1; Second reloads: 0");
+    await expect.poll(async () => (await observed()).commands).toBe(2);
     await expect(draftA).toHaveValue("Draft A");
     expect(await sessionGeneration()).toBe(generation);
 
@@ -833,6 +841,7 @@ test.describe("surface reload", () => {
     await draftB.fill("Draft B");
     await page.keyboard.press(`${modifier}+r`);
     await expect(status).toHaveText("First reloads: 1; Second reloads: 1");
+    await expect.poll(async () => (await observed()).commands).toBe(3);
     await expect(draftB).toHaveValue("Draft B");
     expect(await sessionGeneration()).toBe(generation);
 
@@ -842,6 +851,7 @@ test.describe("surface reload", () => {
     await page.keyboard.press(`${modifier}+r`);
     generation = await waitForCommunityReload(generation);
     await expect(status).toHaveText("First reloads: 1; Second reloads: 1");
+    await expect.poll(async () => (await observed()).commands).toBe(4);
     await handleReload.check();
 
     // Behind Search Buzz modal, the covered page does not handle Mod+R; community reload runs.
@@ -986,13 +996,18 @@ test.describe("surface reload", () => {
     await closeSettings(page);
 
     // Returning from Settings preserves the retained page's draft and resumed handler.
+    const beforeRemap = (await observed()).commands;
     await expect(draftB).toHaveValue("Draft B");
     await page.keyboard.press(`${modifier}+r`);
     await expect(status).toHaveText("First reloads: 1; Second reloads: 5");
     expect(await sessionGeneration()).toBe(generation);
+    expect((await observed()).commands).toBe(beforeRemap);
     await page.keyboard.press(`${modifier}+Shift+u`);
     await expect(status).toHaveText("First reloads: 1; Second reloads: 6");
     expect(await sessionGeneration()).toBe(generation);
+    await expect
+      .poll(async () => (await observed()).commands)
+      .toBe(beforeRemap + 1);
 
     // On Messages (ordinary conversation), the remapped Reload Buzz runs community reload
     // while keeping the composer draft.
@@ -1021,8 +1036,10 @@ test.describe("surface reload", () => {
     await expect(
       page.getByRole("heading", { name: "Reload fixture is turned off" }),
     ).toBeVisible();
+    const beforeDisabled = (await observed()).commands;
     await page.keyboard.press(`${modifier}+r`);
     generation = await waitForCommunityReload(generation);
+    expect((await observed()).commands).toBe(beforeDisabled);
     expect(generation).toBeGreaterThan(1);
   });
 });

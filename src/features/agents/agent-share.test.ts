@@ -13,7 +13,9 @@ import {
   snapshotPng,
   unshare,
 } from "./agent-share";
+import type { AttentionObject } from "./attention";
 import { validCatalogEnvelope } from "./catalog-envelope";
+import { snapshotAttention } from "./snapshot-attention";
 import type { Agent, RegisteredAgentType } from "./service";
 import { sharedAgents } from "./shared-agents";
 
@@ -269,6 +271,164 @@ it("reads back what it exports", async () => {
   expect(await readSnapshot(new Blob([snapshotJson(definition)]))).toEqual(
     definition,
   );
+});
+
+it("exports its attention in a JSON file and imports it armed at the time of import", async () => {
+  const interest = {
+    type: "interest",
+    title: "Reviews",
+    instructions: "Review the change.",
+  } as const;
+  const timer = {
+    type: "timer",
+    interest_id: "reviews",
+    prompt: "Sweep for reviews.",
+    enabled: true,
+    schedule: {
+      time: "10:30",
+      days: ["mon", "fri"],
+      time_zone: "Europe/Stockholm",
+    },
+    armed_at: 1_700_000_000,
+    max_occurrences: null,
+    expires_at: null,
+  } as const;
+  const watch = {
+    type: "event",
+    interest_id: "reviews",
+    enabled: true,
+    since: 1_700_000_000,
+    channels: "all",
+    kinds: [9],
+  } as const;
+  const objects = {
+    "watch/sweep": timer,
+    "watch/asks": watch,
+    "interest/reviews": interest,
+  };
+  const attention = Object.fromEntries(
+    Object.entries(objects).map(([slug, value]) => [
+      slug,
+      { slug, value, modifiedAt: 1 },
+    ]),
+  );
+  const definition = shareable(agent(saved), echo);
+  const json = snapshotJson(definition, snapshotAttention(attention));
+  // Runtime state stays behind.
+  expect(JSON.parse(json).attention.watches.sweep).not.toHaveProperty(
+    "armed_at",
+  );
+  expect(JSON.parse(json).attention.watches.asks).not.toHaveProperty("since");
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(new Date(1_800_000_000_000));
+  const read = await readSnapshot(new Blob([json]));
+  vi.useRealTimers();
+  expect(read).toEqual({
+    ...definition,
+    attention: {
+      "interest/reviews": interest,
+      "watch/sweep": { ...timer, armed_at: 1_800_000_000 },
+      "watch/asks": { ...watch, since: 1_800_000_000 },
+    },
+  });
+  // Interests come first, so no watch is saved before its Interest.
+  expect(Object.keys(read.attention ?? {})[0]).toBe("interest/reviews");
+  // A card carries none of it.
+  expect(await readSnapshot(snapshotPng(definition))).not.toHaveProperty(
+    "attention",
+  );
+});
+
+it("refuses a snapshot whose attention this app could not save, naming the object", async () => {
+  const file = (attention: unknown) =>
+    new Blob([
+      JSON.stringify({
+        ...JSON.parse(snapshotJson(shareable(agent(saved), echo))),
+        attention,
+      }),
+    ]);
+  await expect(
+    readSnapshot(file({ interests: { reviews: { type: "interest" } } })),
+  ).rejects.toThrow("Attention interest/reviews:");
+  await expect(
+    readSnapshot(
+      file({
+        interests: {},
+        watches: {
+          sweep: {
+            type: "timer",
+            interest_id: "missing",
+            prompt: "Sweep.",
+            enabled: true,
+            interval_secs: 60,
+            max_occurrences: null,
+            expires_at: null,
+          },
+        },
+      }),
+    ),
+  ).rejects.toThrow("uses Interest missing");
+  // v2 takes only IANA names, so a file with an offset zone is refused whole.
+  await expect(
+    readSnapshot(
+      file({
+        interests: {
+          reviews: {
+            type: "interest",
+            title: "Reviews",
+            instructions: "Review.",
+          },
+        },
+        watches: {
+          sweep: {
+            type: "timer",
+            interest_id: "reviews",
+            prompt: "Sweep.",
+            enabled: true,
+            schedule: { time: "09:00", time_zone: "+05:30" },
+            max_occurrences: null,
+            expires_at: null,
+          },
+        },
+      }),
+    ),
+  ).rejects.toThrow(
+    "Attention watch/sweep: schedule.time_zone must be an IANA",
+  );
+});
+
+it("exports only attention another client can import", () => {
+  const timer = (time_zone: string, interest_id = "reviews") => ({
+    type: "timer",
+    interest_id,
+    prompt: "Sweep.",
+    enabled: true,
+    schedule: { time: "09:00", time_zone },
+    armed_at: 1_700_000_000,
+    max_occurrences: null,
+    expires_at: null,
+  });
+  const objects = {
+    "interest/reviews": {
+      type: "interest",
+      title: "Reviews",
+      instructions: "Review.",
+    },
+    "watch/kept": timer("Asia/Kolkata"),
+    // What Stable saved locally but v2 finds invalid stays behind.
+    "watch/offset": timer("+05:30"),
+    // As does a watch whose Interest is not exported.
+    "watch/orphan": timer("Asia/Kolkata", "gone"),
+  };
+  const attention = Object.fromEntries(
+    Object.entries(objects).map(([slug, value]) => [
+      slug,
+      { slug, value, modifiedAt: 1 } as AttentionObject,
+    ]),
+  );
+  expect(Object.keys(snapshotAttention(attention)?.watches ?? {})).toEqual([
+    "kept",
+  ]);
 });
 
 /** A PNG holding `text` in a tEXt chunk, as block/buzz writes `.agent.png`. */

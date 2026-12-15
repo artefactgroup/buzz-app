@@ -9,7 +9,7 @@ import {
   waitFor,
 } from "@testing-library/react";
 import { useState } from "react";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { AvatarEditor } from "./AvatarEditor";
 import {
   emojiAvatar,
@@ -20,6 +20,16 @@ import {
 import { stubAvatarBrowserApis } from "../agents/avatar-testing";
 
 stubAvatarBrowserApis();
+beforeEach(() => {
+  vi.stubGlobal(
+    "IntersectionObserver",
+    class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    },
+  );
+});
 
 vi.mock("./avatar-upload", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./avatar-upload")>()),
@@ -29,6 +39,7 @@ vi.mock("./avatar-upload", async (importOriginal) => ({
 }));
 afterEach(() => {
   cleanup();
+  vi.unstubAllGlobals();
   vi.resetAllMocks();
 });
 const community = "https://a.example";

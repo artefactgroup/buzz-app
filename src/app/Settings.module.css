@@ -329,6 +329,11 @@
   --plugin-icon-gradient: var(--art-plugin-communication-gradient);
 }
 
+:where(.publisherMediaCarousel) .pluginMediaImage > img {
+  aspect-ratio: 16 / 10;
+  object-fit: contain;
+}
+
 .pluginIcon[data-branded][data-category="communication"] img {
   filter: hue-rotate(-35deg);
 }
@@ -447,6 +452,29 @@
     max-width: 100%;
     align-self: flex-start;
   }
+}
+
+.publisherMediaCarousel .pluginMediaImage {
+  --media-preview-radius: var(--radius-row);
+  --media-controls-inset: var(--space-2);
+  isolation: isolate;
+  border-radius: var(--media-preview-radius);
+  background: var(--bg-media-canvas);
+  container: media-preview / inline-size;
+}
+
+.publisherMediaCaption {
+  --bg-media-glass: var(--bg-media-caption);
+  @apply text-caption;
+  display: flex;
+  align-items: center;
+  text-align: start;
+  color: var(--text-on-media);
+}
+
+.publisherMediaCaption > span {
+  align-content: center;
+  min-height: var(--size-control-sm);
 }
 
 .pluginAside {

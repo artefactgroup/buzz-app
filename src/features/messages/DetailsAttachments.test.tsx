@@ -9,6 +9,9 @@ import {
   within,
 } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { ConversationChannel } from "../conversation/Conversation";
+import type { RelaySession } from "../relay/session";
+import { DetailsReader } from "./DetailsReader";
 import type { ChannelMessage } from "../relay/contracts";
 import { MediaAttachment } from "./MediaAttachment";
 import { MessageRow } from "./MessageRow";
@@ -102,6 +105,81 @@ it("keeps a details message's attachments under it as it expands in place", () =
   expect(document.querySelectorAll('img[src*="one.png"]')).toHaveLength(1);
 });
 
+it("opens and plays a hidden row's video in the details reader without reopening the row", () => {
+  const brief = row([video], { scope: "hidden-details-video" });
+  const message = brief.props.row as ChannelMessage;
+  const none = () => () => {};
+  const profiles = new Map();
+  const history = { rows: [message] };
+  const channels = { channels: [] };
+  const session = {
+    channels: {
+      ensure: none,
+      list: () => channels,
+      subscribeList: none,
+      subscribeWindow: none,
+      window: () => history,
+    },
+    profiles: {
+      ensure: async () => {},
+      snapshot: () => profiles,
+      subscribe: none,
+    },
+    unread: {
+      attention: () => ({ unread: false }),
+      revision: () => 0,
+      subscribe: none,
+    },
+    media,
+  } as unknown as RelaySession;
+  const tree = (open: boolean) => (
+    <ConversationChannel
+      session={session}
+      scope="hidden-details-video"
+      extensions={undefined}
+      channel={{ id: message.channelId, name: "Channel" }}
+      interactions={{
+        onOpenLink: () => false,
+        canOpenLink: () => false,
+        onOpenMediaReview() {},
+      }}
+    >
+      <section aria-label="Timeline">{brief}</section>
+      {open && (
+        <DetailsReader channelId={message.channelId} messageId={message.id}>
+          {({ body }) => <section aria-label="Reader">{body}</section>}
+        </DetailsReader>
+      )}
+    </ConversationChannel>
+  );
+  const view = render(tree(false));
+  const timeline = screen.getByRole("region", { name: "Timeline" });
+  const toggle = within(timeline).getByRole("button", {
+    name: "Hide video",
+  });
+  fireEvent.click(toggle);
+  expect(timeline.querySelector("video")).toBeNull();
+
+  view.rerender(tree(true));
+  const reader = screen.getByRole("region", { name: "Reader" });
+  expect(
+    within(reader).queryByRole("button", { name: /^(Hide video|Video)$/ }),
+  ).toBeNull();
+  const player = reader.querySelector("video");
+  if (!player) throw new Error("Missing reader video");
+  fireEvent.click(within(reader).getByRole("button", { name: "Play video" }));
+  expect(player.paused).toBe(false);
+  expect(timeline.querySelector("video")).toBeNull();
+
+  view.rerender(tree(false));
+  expect(toggle).toHaveAttribute("aria-expanded", "false");
+  expect(timeline.querySelector("video")).toBeNull();
+  fireEvent.click(toggle);
+  const reopened = timeline.querySelector("video");
+  if (!reopened) throw new Error("Missing reopened row video");
+  expect(reopened.paused).toBe(true);
+});
+
 it("keeps a row mounted while a reader plays its video, to take it back", async () => {
   const release = vi.fn();
   const keepMounted = vi.fn(() => release);
@@ -193,4 +271,57 @@ it("opens the reader's media menu on a right-click of the video it borrows", () 
   expect(
     screen.getByRole("menuitem", { name: "Copy video URL" }),
   ).toBeInTheDocument();
+});
+
+it("keeps a borrowed postered video covered while buffering in the reader, and uncovers an already-decoded one", () => {
+  const postered = {
+    ...video,
+    previewUrl: "https://files.test/poster.jpg",
+  };
+  render(row([postered]));
+  const brief = document.querySelector("video");
+  if (!brief) throw new Error("Missing brief video");
+  Object.defineProperty(brief, "readyState", {
+    configurable: true,
+    value: HTMLMediaElement.HAVE_METADATA,
+  });
+
+  const reader = render(
+    <MediaAttachment
+      attachment={postered}
+      media={media}
+      handoff={{ messageId: "root", reader: true }}
+    />,
+  );
+  expect(
+    reader.container.querySelector('img[src*="poster.jpg"]'),
+  ).toBeInTheDocument();
+
+  fireEvent.click(
+    within(reader.container).getByRole("button", { name: "Play video" }),
+  );
+  expect(
+    reader.container.querySelector('img[src*="poster.jpg"]'),
+  ).toBeInTheDocument();
+
+  Object.defineProperty(brief, "readyState", {
+    configurable: true,
+    value: HTMLMediaElement.HAVE_CURRENT_DATA,
+  });
+  fireEvent.loadedData(brief);
+  expect(
+    reader.container.querySelector('img[src*="poster.jpg"]'),
+  ).not.toBeInTheDocument();
+  reader.unmount();
+
+  const secondReader = render(
+    <MediaAttachment
+      attachment={postered}
+      media={media}
+      handoff={{ messageId: "root", reader: true }}
+    />,
+  );
+  expect(
+    secondReader.container.querySelector('img[src*="poster.jpg"]'),
+  ).not.toBeInTheDocument();
 });

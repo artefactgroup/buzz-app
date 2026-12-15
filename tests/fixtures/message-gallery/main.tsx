@@ -4,8 +4,12 @@ import "@fontsource-variable/inter/wght.css";
 import "@fontsource/jetbrains-mono/400.css";
 import { StrictMode, useState } from "react";
 import { createRoot } from "react-dom/client";
-import { continuesMessageGroup } from "../../../src/features/messages/message-grouping";
+import {
+  continuesMessageGroup,
+  ownsSurface,
+} from "../../../src/features/messages/message-grouping";
 import { MessageRow } from "../../../src/features/messages/MessageRow";
+import { findMessageRenderer } from "../../../src/features/conversation/MessageBody";
 import { MembershipRow } from "../../../src/features/messages/MembershipRow";
 import { Button } from "../../../src/shared/design-system/ui/Button";
 import { LinkLabel, linkKind } from "../../../src/bundled/links/InlineLink";
@@ -88,6 +92,21 @@ const messages: readonly Contribution<MessageRenderer>[] = [
     matches: (row) => !!row.diff,
     component: DiffMessage,
   },
+  {
+    id: "card",
+    key: "gallery/card",
+    pluginId: "gallery",
+    revision: "1",
+    title: "Framed card",
+    matches: (row) => row.id.startsWith("card-") && row.content.endsWith("?"),
+    ownsSurface: true,
+    component: ({ message }) => (
+      <section className="message-gallery-card" aria-label="Card">
+        <span className="text-label">{message.content}</span>
+        <span className="text-body-sm text-tertiary">Answered</span>
+      </section>
+    ),
+  },
 ];
 const codeBlocks: readonly Contribution<CodeBlockRenderer>[] = [
   {
@@ -139,7 +158,9 @@ function Specimen({ example }: { example: Example }) {
       </header>
       <div className="message-gallery-frame">
         {rows.map((row, index) => {
+          const previousRow = rows[index - 1];
           const nextRow = rows[index + 1];
+          const stackPrevious = continuesMessageGroup(previousRow, row);
           return row.membership ? (
             <MembershipRow
               key={row.id}
@@ -155,7 +176,15 @@ function Specimen({ example }: { example: Example }) {
               key={row.id}
               row={row}
               viewer={reader}
-              stackPrevious={continuesMessageGroup(rows[index - 1], row)}
+              stackPrevious={stackPrevious}
+              previousOwnsSurface={
+                stackPrevious &&
+                !!previousRow &&
+                ownsSurface(
+                  previousRow,
+                  findMessageRenderer(messages, previousRow),
+                )
+              }
               stackNext={nextRow ? continuesMessageGroup(row, nextRow) : false}
               profile={profiles.get(row.authorId)}
               participantProfiles={profiles}

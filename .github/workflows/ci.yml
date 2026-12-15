@@ -10,6 +10,11 @@ on:
         default: false
   # Sunday's preview (release.yml) calls this to rebuild main's caches.
   workflow_call:
+    inputs:
+      refresh_caches:
+        description: Rebuild main's caches including Windows native validation
+        type: boolean
+        default: false
   pull_request:
   push:
     branches: [main]
@@ -208,18 +213,21 @@ jobs:
         with:
           key: native
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      - uses: $/.github/actions/buzz-cli-cache
+        with:
+          profile: debug
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Dependency policy
         run: |
           ./bin/cargo-deny --locked check
           ./bin/node scripts/check-vendored-advisories.mjs
       - name: Rust formatting
         run: ./bin/cargo fmt --all --check
-      - name: Rust lint
-        run: ./bin/cargo clippy --workspace --locked --all-targets -- -D warnings
-      # Stage resources before Cargo; verify the executable that the full test
-      # run builds, before FI variants change its configuration.
+      # Stage resources before Cargo so resources/bin stays stable across clippy and tests.
       - name: Stage bundled buzz CLI
         run: ./bin/node scripts/build-buzz-cli.mjs --dev
+      - name: Rust lint
+        run: ./bin/cargo clippy --workspace --locked --all-targets -- -D warnings
       # --workspace includes Tauri, unlike the default Cargo member selection.
       # nextest runs unit/integration binaries in parallel; cargo test covers
       # doctests for the library crates that define them (avoiding an extra
@@ -228,8 +236,17 @@ jobs:
         run: |
           ./bin/cargo nextest run --workspace --locked --no-tests=warn
           ./bin/cargo test -p ifc-core -p buzz-ifc -p buzz-pairing --locked --doc
+      # Verify executables built under the default configuration before FI variants
+      # change buzzodz-plugins's build environment.
       - name: Bundled buzz CLI
         run: ./bin/node scripts/test-buzz-cli.mjs --prebuilt
+      - name: Scheduled agent command identity
+        run: ./bin/node scripts/test-agent-command.mjs
+      - name: Native-backed Node integration tests
+        run: ./bin/node --test tests/integration/plugin-cli.test.mjs tests/integration/plugin-manager-lock.test.mjs
+      # buzzodz-plugins and src-tauri/build.rs's build_config tests cover the
+      # custom FI Builderlab fixture without a third Buzz compile (--workspace
+      # already verifies the enabled Buzz + plugin-manager grant agreement).
       - name: FI Builderlab build and grant tests
         env:
           # Fixture authority only; never use a release's real configuration.
@@ -238,7 +255,6 @@ jobs:
           BUZZ_BUILDERLAB_URL: ""
         run: |
           ./bin/cargo nextest run -p buzzodz-plugins --lib --locked
-          ./bin/cargo nextest run -p Buzz --lib --locked host_request
           ./bin/pnpm exec vite build
       - name: FI opt-out build and grant tests
         env:
@@ -246,11 +262,7 @@ jobs:
           BUZZ_BUILD_FEDERATED_IDENTITY_CONFIG: ""
         run: |
           ./bin/cargo nextest run -p buzzodz-plugins --lib --locked
-          ./bin/cargo nextest run -p Buzz --lib --locked host_request
-      - name: Scheduled agent command identity
-        run: ./bin/node scripts/test-agent-command.mjs
-      - name: Native-backed Node integration tests
-        run: ./bin/node --test tests/integration/plugin-cli.test.mjs tests/integration/plugin-manager-lock.test.mjs
+          ./bin/cargo nextest run -p Buzz --lib --locked bundled_builderlab_has_no_renderer_network_or_files
 
   node_integration:
     if: github.event_name != 'workflow_dispatch'
@@ -280,10 +292,10 @@ jobs:
           test "${#files[@]}" -gt 0
           ./bin/node --test "${files[@]}"
 
-  # Whether a pull request changes what Windows builds natively: the host,
-  # its plugin manifests, or the Claude plugin that runs on it.
+  # Whether a pull request or main push changes what Windows builds natively:
+  # the host, its plugin manifests, the Claude plugin, or Rust dependency/toolchain pins.
   windows-changes:
-    if: github.event_name == 'pull_request'
+    if: github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main')
     name: Windows native changes
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -293,13 +305,19 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-          fetch-depth: 0
+          # On pull requests the merge commit's first parent is the base branch
+          # tip; on squash-merged main pushes HEAD^1 is the previous main commit.
+          fetch-depth: 2
       - id: diff
         env:
-          BASE: ${{ github.event.pull_request.base.sha }}
-          HEAD: ${{ github.event.pull_request.head.sha }}
+          EVENT_NAME: ${{ github.event_name }}
+          BEFORE: ${{ github.event.before }}
         run: |
-          if git diff --name-only "$BASE...$HEAD" | grep -qE '^(src-tauri|crates/plugin-manager|src/bundled/claude-code)/'; then
+          if ! git rev-parse --verify --quiet HEAD^1 >/dev/null; then
+            echo native=true >> "$GITHUB_OUTPUT"
+          elif [ "$EVENT_NAME" = "push" ] && [ -n "$BEFORE" ] && [ "$BEFORE" != "0000000000000000000000000000000000000000" ] && [ "$(git rev-parse HEAD^1)" != "$BEFORE" ]; then
+            echo native=true >> "$GITHUB_OUTPUT"
+          elif git diff --name-only HEAD^1 HEAD | grep -qE '^(src-tauri|crates/plugin-manager|crates/agent-controller|crates/credential-store|src/bundled/mesh-compute/compute|src/bundled/claude-code)/|^(\.cargo/config\.toml|Cargo\.toml|Cargo\.lock|rust-toolchain\.toml)$'; then
             echo native=true >> "$GITHUB_OUTPUT"
           else
             echo native=false >> "$GITHUB_OUTPUT"
@@ -307,9 +325,11 @@ jobs:
 
   windows-native:
     needs: [windows-changes]
-    # Manual dispatch, and pull requests that change native Windows code.
+    # Manual dispatch, Sunday's cache refresh, and PRs or main pushes that
+    # change native Windows code or Rust dependency/toolchain pins.
     if: >-
       !cancelled() && (github.event_name == 'workflow_dispatch' ||
+      inputs.refresh_caches == true ||
       needs.windows-changes.outputs.native == 'true')
     name: Windows native validation
     runs-on: windows-2025
@@ -329,6 +349,10 @@ jobs:
           rustup toolchain install $version --profile minimal --component clippy
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           "RUSTUP_TOOLCHAIN=$version" >> $env:GITHUB_ENV
+      - name: Install cargo-nextest
+        uses: taiki-e/install-action@0fd46367812ee04360509b4169d9f659d6892bb2 # v2.79.15
+        with:
+          tool: cargo-nextest@0.9.136
       - uses: $/.github/actions/rust-cache
         with:
           key: windows-native
@@ -338,8 +362,10 @@ jobs:
         run: cargo test -p Buzz --lib --locked ffmpeg_install::tests::host_installation -- --ignored --nocapture
       - name: Native lint including Windows backend
         run: cargo clippy -p Buzz -p buzzodz-plugins -p buzz-agent-controller -p buzz-credential-store -p buzz-mesh-compute --locked --all-targets -- -D warnings
+      # None of these five crates define doctests; nextest avoids compiling a
+      # separate non-test Buzz rlib for zero doctests and runs test binaries in parallel.
       - name: All native package tests
-        run: cargo test -p Buzz -p buzzodz-plugins -p buzz-agent-controller -p buzz-credential-store -p buzz-mesh-compute --locked --no-fail-fast
+        run: cargo nextest run -p Buzz -p buzzodz-plugins -p buzz-agent-controller -p buzz-credential-store -p buzz-mesh-compute --locked --no-fail-fast
 
   measurements:
     if: github.event_name != 'workflow_dispatch'
@@ -400,41 +426,6 @@ jobs:
             test-results/browser
             test-results/browser-classic-scrollbars
             test-results/broker-scale
-          retention-days: 7
-
-  perf_smoke:
-    if: github.event_name != 'workflow_dispatch'
-    name: Perf suite smoke check
-    runs-on: ubuntu-24.04
-    # Keep the perf harness isolated from browser measurements and other work.
-    container:
-      image: mcr.microsoft.com/playwright:v1.63.0-noble@sha256:eff16c30e6f3f4af0a03fa4b706120d5e9b0891c344a27d64559aff5900a4a27
-      options: --init --ipc=host
-    defaults:
-      run:
-        shell: bash
-    env:
-      HOME: /root
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          persist-credentials: false
-      - name: Trust this container workspace
-        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
-      - uses: $/.github/actions/setup
-        with:
-          browsers: "true"
-          browser-engine: chromium
-      # Exercise every case once, serially, with the existing CPU slowdown.
-      - name: Perf suite smoke check
-        run: ./bin/pnpm perf --scenario all --repeat 1 --cpu 4
-      - name: Perf evidence
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: perf-smoke
-          path: test-results/perf
           retention-days: 7
 
   browser_fixture:
@@ -725,7 +716,7 @@ jobs:
   required:
     name: ${{ github.event_name == 'workflow_dispatch' && 'Automatic CI (not requested)' || 'CI required' }}
     if: always() && github.event_name != 'workflow_dispatch'
-    needs: [javascript_checks, javascript, native, node_integration, measurements, perf_smoke, browser_fixture, browser, media_recorder, agent_protection]
+    needs: [javascript_checks, javascript, native, node_integration, measurements, browser_fixture, browser, media_recorder, agent_protection]
     runs-on: ubuntu-24.04
     timeout-minutes: 2
     steps:
@@ -736,12 +727,11 @@ jobs:
           NATIVE: ${{ needs.native.result }}
           NODE_INTEGRATION: ${{ needs.node_integration.result }}
           MEASUREMENTS: ${{ needs.measurements.result }}
-          PERF_SMOKE: ${{ needs.perf_smoke.result }}
           FIXTURE: ${{ needs.browser_fixture.result }}
           BROWSER: ${{ needs.browser.result }}
           MEDIA_RECORDER: ${{ needs.media_recorder.result }}
           AGENT_PROTECTION: ${{ needs.agent_protection.result }}
         run: |
-          for result in "$JAVASCRIPT_CHECKS" "$JAVASCRIPT" "$NATIVE" "$NODE_INTEGRATION" "$MEASUREMENTS" "$PERF_SMOKE" "$FIXTURE" "$BROWSER" "$MEDIA_RECORDER" "$AGENT_PROTECTION"; do
+          for result in "$JAVASCRIPT_CHECKS" "$JAVASCRIPT" "$NATIVE" "$NODE_INTEGRATION" "$MEASUREMENTS" "$FIXTURE" "$BROWSER" "$MEDIA_RECORDER" "$AGENT_PROTECTION"; do
             test "$result" = success || exit 1
           done

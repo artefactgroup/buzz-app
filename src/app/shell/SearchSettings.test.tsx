@@ -542,16 +542,15 @@ it("leads plugin switches with Manage plugins and notification switches with the
 });
 
 it("lists only Personal space and app sections without a selected community", () => {
-  const cards = [
-    { key: "buzz.emoji/custom-emoji", title: "Custom emoji" },
-    { key: "buzz.pairing/mobile", title: "Pair mobile", personal: true },
-  ].map((card) => ({
-    ...card,
-    id: card.key.split("/")[1] ?? "",
-    pluginId: card.key.split("/")[0] ?? "",
-    revision: "one",
-    component: () => null,
-  }));
+  const cards = [{ key: "buzz.emoji/custom-emoji", title: "Custom emoji" }].map(
+    (card) => ({
+      ...card,
+      id: card.key.split("/")[1] ?? "",
+      pluginId: card.key.split("/")[0] ?? "",
+      revision: "one",
+      component: () => null,
+    }),
+  );
   const settingsCards = {
     subscribe: () => () => {},
     snapshot: () => cards,

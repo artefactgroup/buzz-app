@@ -57,7 +57,8 @@ export function useDocsCollection(workspace: DocsWorkspace) {
   }, []);
   const remove = useCallback(
     (channels: readonly string[]) => {
-      if (current.current.docs.some((doc) => channels.includes(doc.channel)))
+      const lost = new Set(channels);
+      if (current.current.docs.some((doc) => lost.has(doc.channel)))
         cancelLoad();
       for (const channel of channels) {
         revoked.current.add(channel);
@@ -65,25 +66,48 @@ export function useDocsCollection(workspace: DocsWorkspace) {
       }
       setCollection((old) => ({
         ...old,
-        docs: old.docs.filter((doc) => !channels.includes(doc.channel)),
+        docs: old.docs.filter((doc) => !lost.has(doc.channel)),
+      }));
+    },
+    [cancelLoad, setCollection],
+  );
+  // Heads of distinct channels touch disjoint cards, so one pass and one
+  // publish equal applying them in turn: each newest head leads the list.
+  const changedAll = useCallback(
+    (docs: readonly DocCard[]) => {
+      const heads = new Map<string, DocCard>();
+      for (const doc of docs)
+        if (!revoked.current.has(doc.channel)) heads.set(doc.channel, doc);
+      if (!heads.size) return;
+      const previous = new Map<string, DocCard>();
+      for (const item of current.current.docs)
+        if (
+          heads.get(item.channel)?.id === item.id &&
+          !previous.has(item.channel)
+        )
+          previous.set(item.channel, item);
+      const fresh: DocCard[] = [];
+      for (const doc of heads.values()) {
+        const old = previous.get(doc.channel);
+        if (old?.revision === doc.revision) continue;
+        if (old) cancelLoad();
+        fresh.push(doc);
+      }
+      if (!fresh.length) return;
+      const replaced = new Map(fresh.map((doc) => [doc.channel, doc.id]));
+      setCollection((old) => ({
+        ...old,
+        docs: [
+          ...fresh.reverse(),
+          ...old.docs.filter((item) => replaced.get(item.channel) !== item.id),
+        ],
       }));
     },
     [cancelLoad, setCollection],
   );
   const changed = useCallback(
-    (doc: DocCard) => {
-      if (revoked.current.has(doc.channel)) return;
-      const previous = current.current.docs.find(
-        (item) => docKey(item) === docKey(doc),
-      );
-      if (previous?.revision === doc.revision) return;
-      if (previous) cancelLoad();
-      setCollection((old) => ({
-        ...old,
-        docs: [doc, ...old.docs.filter((item) => docKey(item) !== docKey(doc))],
-      }));
-    },
-    [cancelLoad, setCollection],
+    (doc: DocCard) => changedAll([doc]),
+    [changedAll],
   );
   const load = useCallback(
     async (more = false) => {
@@ -177,14 +201,21 @@ export function useDocsCollection(workspace: DocsWorkspace) {
       while (!signal.aborted && queued.current.size) {
         const batch = [...queued.current.values()].slice(0, 32);
         for (const doc of batch) queued.current.delete(doc.channel);
-        const isCurrent = (before: DocCard) =>
-          !revoked.current.has(before.channel) &&
-          !queued.current.has(before.channel) &&
-          current.current.docs.some(
-            (doc) =>
-              docKey(doc) === docKey(before) &&
-              doc.revision === before.revision,
-          );
+        // One pass over the loaded cards answers whether each queued card is
+        // still the one loaded, for this whole batch.
+        const loaded = () => {
+          const asked = new Map(batch.map((doc) => [doc.channel, doc]));
+          const same = new Set<string>();
+          for (const doc of current.current.docs) {
+            const before = asked.get(doc.channel);
+            if (before?.id === doc.id && doc.revision === before.revision)
+              same.add(doc.channel);
+          }
+          return (before: DocCard) =>
+            !revoked.current.has(before.channel) &&
+            !queued.current.has(before.channel) &&
+            same.has(before.channel);
+        };
         try {
           const heads = new Map(
             (await workspace.reconcile(batch, signal)).map((head) => [
@@ -193,14 +224,21 @@ export function useDocsCollection(workspace: DocsWorkspace) {
             ]),
           );
           signal.throwIfAborted();
+          const isCurrent = loaded();
+          const changes: DocCard[] = [];
+          const gone: string[] = [];
           for (const before of batch) {
             if (!isCurrent(before)) continue;
             const head = heads.get(docKey(before));
-            if (head) changed(head);
-            else remove([before.channel]);
+            if (head) changes.push(head);
+            else gone.push(before.channel);
           }
+          changedAll(changes);
+          if (gone.length) remove(gone);
         } catch (error) {
           if (signal.aborted) return;
+          const isCurrent = loaded();
+          const gone: string[] = [];
           for (const before of batch) {
             if (!isCurrent(before)) continue;
             if (
@@ -208,14 +246,15 @@ export function useDocsCollection(workspace: DocsWorkspace) {
               workspace.session.channels.get?.(before.channel)
             )
               setNeedsRefresh(true);
-            else remove([before.channel]);
+            else gone.push(before.channel);
           }
+          if (gone.length) remove(gone);
         }
       }
     } finally {
       if (reading.current === request) reading.current = null;
     }
-  }, [workspace, changed, remove]);
+  }, [workspace, changedAll, remove]);
   useLayoutEffect(() => {
     if (!channels) return;
     const stop = workspace.session.artifacts.follow(

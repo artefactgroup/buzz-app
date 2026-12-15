@@ -33,6 +33,15 @@ const attachmentSources = new Map<string, string>();
 const uploadProgress = new Map<string, (sent: number, total: number) => void>();
 const attachmentOrigin = "https://attachments.invalid";
 const params = new URLSearchParams(location.search);
+/** An image's `WIDTHxHEIGHT`, as the relay reports it on upload. */
+const measured = (source: string) =>
+  new Promise<string | undefined>((resolve) => {
+    const image = new Image();
+    image.onload = () =>
+      resolve(`${image.naturalWidth}x${image.naturalHeight}`);
+    image.onerror = () => resolve(undefined);
+    image.src = source;
+  });
 const root = new Context();
 root.provide("pluginStatus", {
   isActive: () => true,
@@ -85,12 +94,18 @@ const owner = createRelaySession(
                 ? URL.createObjectURL(file)
                 : `/api/relay/media?url=${encodeURIComponent(url)}`,
             );
+            // `?dimensions` reports an image's size, as the relay does.
+            const dim =
+              params.has("dimensions") && file.type.startsWith("image/")
+                ? await measured(attachmentSources.get(url) ?? "")
+                : undefined;
             return {
               name: file.name,
               url,
               size: file.size,
               type: file.type || "application/octet-stream",
               sha256,
+              ...(dim ? { dim } : {}),
             };
           },
         }

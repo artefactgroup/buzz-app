@@ -18,6 +18,17 @@ export function dmNamedParticipants(
   return people.length ? people : participants;
 }
 
+/** The agents a DM's name leaves out: its agents, when a person is in it too.
+ * A sidebar row lists them after the name, so DMs with the same people and
+ * different agents read differently. */
+export function dmUnnamedAgents(
+  participants: readonly string[],
+  profiles: ReadonlyMap<string, { isAgent?: true | undefined }>,
+): readonly string[] {
+  const agents = participants.filter((key) => profiles.get(key)?.isAgent);
+  return agents.length < participants.length ? agents : [];
+}
+
 /** What a DM shows as its avatar: its one other member's face, or how many
  * members it has, agents included, so a 1:1 never looks like a DM with that
  * person and their agent. Undefined for notes to self. */

@@ -1,5 +1,5 @@
 import { messageListOf } from "./message-selection";
-import { messageCopyLink } from "./message-copy";
+import { messageBuzzLink } from "./message-copy";
 import {
   messageSelection,
   serializeSelection,
@@ -51,7 +51,7 @@ export function captureSelectedQuote() {
       continue;
     const row = target.list.row(element.dataset.messageId ?? "");
     if (row) messageIds.add(row.id);
-    const link = row && messageCopyLink(row, target.list.scope);
+    const link = row && messageBuzzLink(row, target.list.scope);
     if (link) sourceLinks.add(link);
   }
   return {

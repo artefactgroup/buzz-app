@@ -401,9 +401,10 @@ it.each(["bottom", "side"] as const)(
   },
 );
 
-it("keeps the huddle last, with the linked PR just before it, regardless of registration order", () => {
+it("keeps Canvas last and the linked PR beside the huddle regardless of registration order", () => {
   const available = [
     "buzz.huddles/huddles",
+    "buzz.channels/canvas",
     "other/tool",
     "buzz.github/object",
   ].map((key) => ({
@@ -429,13 +430,18 @@ it("keeps the huddle last, with the linked PR just before it, regardless of regi
     return useChannelPanels(panels, {
       scope: "scope",
       viewer: "viewer",
-      channelId: "solo",
-      channelName: "Solo",
+      channelId: "alpha",
+      channelName: "Alpha",
       relayUrl: "wss://example.com",
     }).launchers;
   }
   render(<Harness />);
   expect(
     screen.getAllByRole("button").map((button) => button.textContent),
-  ).toEqual(["other/tool", "buzz.github/object", "buzz.huddles/huddles"]);
+  ).toEqual([
+    "other/tool",
+    "buzz.github/object",
+    "buzz.huddles/huddles",
+    "buzz.channels/canvas",
+  ]);
 });

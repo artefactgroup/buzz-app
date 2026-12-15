@@ -1,8 +1,13 @@
 import { expect, it } from "vitest";
 import type { ChannelMessage } from "../relay/contracts";
+import { buzzLinkTarget } from "../navigation/buzz-links";
 import { deepLinkStep } from "../navigation/deep-links";
 import { profileTarget } from "../profiles/target";
-import { messageCopyText, messageCopyLink } from "./message-copy";
+import {
+  messageBuzzLink,
+  messageCopyText,
+  messageCopyLink,
+} from "./message-copy";
 const person = "a".repeat(64);
 const row: ChannelMessage = {
   id: "b".repeat(64),
@@ -88,17 +93,40 @@ it("binds a name from a signed reference alone", () => {
     ),
   ).toBe(`Hello [@Morgan](${profileTarget(person)})`);
 });
-it("copies an original-Buzz message link that opens with the recipient's community and thread hint", () => {
-  const link = messageCopyLink(
-    { ...row, threadRootId: "d".repeat(64) },
-    `https://relay.test:${person}`,
-  );
+it("copies an HTTPS /open/ message link for the community and keeps buzz:// for internal references", () => {
+  const threadRow = { ...row, threadRootId: "d".repeat(64) };
+  const scope = `https://relay.test:${person}`;
+  const link = messageCopyLink(threadRow, scope);
   if (!link) throw new Error("Expected a message link");
   expect(link).toBe(
+    `https://relay.test/open/message?channel=general&id=${row.id}&thread=${"d".repeat(64)}`,
+  );
+  expect(
+    buzzLinkTarget(link, {
+      viewer: person,
+      communityOrigin: "https://relay.test",
+    }),
+  ).toEqual({
+    version: 1,
+    kind: "conversation",
+    scope: { communityOrigin: "https://relay.test", viewer: person },
+    channelId: "general",
+    messageId: row.id,
+    threadRootId: "d".repeat(64),
+    messageLink: true,
+  });
+  expect(link).not.toContain(person);
+
+  const internal = messageBuzzLink(threadRow, scope);
+  if (!internal) throw new Error("Expected an internal message link");
+  expect(internal).toBe(
     `buzz://message?channel=general&id=${row.id}&thread=${"d".repeat(64)}`,
   );
   expect(
-    deepLinkStep(link, { viewer: person, selected: "https://recipient.test" }),
+    deepLinkStep(internal, {
+      viewer: person,
+      selected: "https://recipient.test",
+    }),
   ).toEqual({
     open: {
       version: 1,
@@ -110,8 +138,8 @@ it("copies an original-Buzz message link that opens with the recipient's communi
       messageLink: true,
     },
   });
-  expect(link).not.toContain(person);
-  expect(link).not.toContain("relay.test");
+  expect(internal).not.toContain(person);
+  expect(internal).not.toContain("relay.test");
 });
 it("does not create links for pending, failed, unavailable or malformed targets", () => {
   for (const delivery of ["unknown", "failed", "sending"] as const)

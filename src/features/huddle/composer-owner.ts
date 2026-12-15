@@ -124,7 +124,10 @@ export function createHuddleComposerOwner(
     };
     const profiles = session.profiles.snapshot();
     for (const profile of profiles.values()) remember(profile.picture);
-    for (const emoji of session.emoji.snapshot().entries) remember(emoji.url);
+    for (const { url } of session.emoji.snapshot().entries) {
+      remember(url);
+      media.set(`${url}:emoji`, session.media(url, "emoji"));
+    }
     for (const { file } of uploaded.values()) remember(file.url);
     for (const url of gifUrls) remember(url);
     let writable = true;

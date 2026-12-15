@@ -1,6 +1,10 @@
 import { useSyncExternalStore, type ReactNode } from "react";
 import { useChannelIdentityNames } from "../../features/identity-names/react";
 import type { RelaySession } from "../../features/relay/session";
+import {
+  channelTyping,
+  useChannelTypingSubscription,
+} from "../../features/relay/use-channel-typing";
 import styles from "./Channels.module.css";
 
 const noAgents: readonly string[] = [];
@@ -32,12 +36,15 @@ export function DmTypingBadge({
 }) {
   // Select a per-row primitive so unrelated typing changes do not re-render
   // this row. Pubkeys are hex; a signer typing in several scopes appears once.
-  const typing = useSyncExternalStore(session.typing.subscribe, () => {
-    const pubkeys = new Set<string>();
-    for (const entry of session.typing.snapshot())
-      if (entry.channelId === channelId) pubkeys.add(entry.pubkey);
-    return [...pubkeys].join(",");
-  });
+  const typing = useSyncExternalStore(
+    useChannelTypingSubscription(session.typing, channelId),
+    () =>
+      [
+        ...new Set(
+          channelTyping(session.typing, channelId).map((entry) => entry.pubkey),
+        ),
+      ].join(","),
+  );
   const pubkeys = typing ? typing.split(",") : [];
   // Idle rows read no names or profiles.
   return pubkeys.length ? (

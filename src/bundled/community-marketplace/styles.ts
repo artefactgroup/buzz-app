@@ -7,11 +7,6 @@ export const styles = `
 .bm-title { margin: 0; font-size: var(--text-title); font-weight: var(--text-title--font-weight); letter-spacing: var(--text-title--letter-spacing); line-height: var(--text-title--line-height); }
 .bm-subtitle { margin: var(--space-2) 0 0; color: var(--text-subtle); font-size: var(--text-body-lg); line-height: var(--text-body-lg--line-height); }
 .bm-header > .bm-button { flex: none; }
-.bm-search { display: flex; align-items: center; gap: var(--space-2); height: 40px; padding: 0 var(--space-3);
-  border-radius: var(--radius-pill); background: var(--surface-inset); border: 1px solid var(--border-standard); }
-.bm-search:focus-within { border-color: var(--border-focus); }
-.bm-search input { flex: 1; min-width: 0; border: 0; outline: 0; background: transparent; color: inherit; font: inherit; font-size: var(--text-body); }
-.bm-search svg { flex: none; color: var(--text-metadata); }
 .bm-toolbar { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: var(--space-3); margin: 0 0 var(--space-3); }
 .bm-sort { margin-inline-start: auto; }
 .bm-chips { display: flex; flex-wrap: wrap; gap: var(--space-2); margin: 0; padding: 0; border: 0; min-width: 0; }

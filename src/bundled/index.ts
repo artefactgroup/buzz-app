@@ -3,8 +3,6 @@ import voiceNotesManifest from "./voice-notes/manifest.json";
 import * as voiceNotes from "./voice-notes";
 
 import draftsSentManifest from "./drafts-sent/manifest.json";
-import pairingManifest from "./pairing/manifest.json";
-import * as pairing from "./pairing";
 import huddlesManifest from "./huddles/manifest.json";
 import * as huddles from "./huddles";
 import builderlabManifest from "./builderlab/manifest.json";
@@ -13,6 +11,8 @@ import diffsManifest from "./diffs/manifest.json";
 import * as diffs from "./diffs";
 import mermaidManifest from "./mermaid/manifest.json";
 import * as mermaid from "./mermaid";
+import webhooksManifest from "./webhooks/manifest.json";
+import * as webhooks from "./webhooks";
 import chartsManifest from "./charts/manifest.json";
 import namingManifest from "./identity-naming/manifest.json";
 import * as naming from "./identity-naming";
@@ -128,11 +128,6 @@ export const bundledPlugins: readonly BundledPlugin[] = [
     enabledByDefault: false,
   },
   {
-    manifest: { ...pairingManifest, apiVersion: 1 },
-    module: pairing,
-    enabledByDefault: true,
-  },
-  {
     manifest: { ...feedbackManifest, apiVersion: 1 },
     module: feedback,
     enabledByDefault: true,
@@ -145,6 +140,11 @@ export const bundledPlugins: readonly BundledPlugin[] = [
   {
     manifest: { ...mermaidManifest, apiVersion: 1 },
     module: mermaid,
+    enabledByDefault: true,
+  },
+  {
+    manifest: { ...webhooksManifest, apiVersion: 1 },
+    module: webhooks,
     enabledByDefault: true,
   },
   {

@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { invoke, isTauri } from "@tauri-apps/api/core";
-import { writeClipboardRichText } from "./clipboard";
+import { writeClipboardPendingText, writeClipboardRichText } from "./clipboard";
 
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: vi.fn(),
@@ -51,6 +51,19 @@ it("starts one browser write with both clipboard flavors inside the gesture", as
     "Keep <strong>bold</strong>",
   );
   await copied;
+  expect(navigator.clipboard.writeText).not.toHaveBeenCalled();
+});
+
+it("starts a browser write of text still being read inside the gesture", async () => {
+  let finish: (text: string) => void = () => {};
+  const copied = writeClipboardPendingText(
+    new Promise<string>((resolve) => (finish = resolve)),
+  );
+  expect(navigator.clipboard.write).toHaveBeenCalledOnce();
+  finish("# Notes");
+  await copied;
+  const item = vi.mocked(navigator.clipboard.write).mock.calls[0]?.[0][0];
+  expect(await (await item?.getType("text/plain"))?.text()).toBe("# Notes");
   expect(navigator.clipboard.writeText).not.toHaveBeenCalled();
 });
 

@@ -72,9 +72,11 @@ export function LaunchSignIn({
   if (showing && !asked) setAsked(true);
   // The app mounts once, after launch settles, and then stays mounted (covered
   // and inert) under a later sign-in, so drafts, scroll and navigation survive.
+  // A build whose policy is not yet known, as while native can't be read,
+  // shows the app at once and keeps it mounted if the policy arrives.
   const [opened, setOpened] = useState(false);
   const settled = !showing && state.status !== "restoring";
-  if (required && !opened && settled) setOpened(true);
+  if (!opened && (required ? settled : !unknown)) setOpened(true);
 
   // Start the browser sign-in only when this screen is why it opens: the
   // first settled state of the run, and a session ending. Never after a
@@ -85,9 +87,12 @@ export function LaunchSignIn({
     null,
   );
   if (starting && state.status !== starting) setStarting(null);
+  const known = !!state.authority;
   useLayoutEffect(() => {
     const from = previous.current;
-    if (state.status === "restoring") return;
+    // Without a server there is no policy yet: the first state with one is
+    // still the run's first.
+    if (state.status === "restoring" || !known) return;
     previous.current = state.status;
     if (!required || dismissed) return;
     const launch =
@@ -102,7 +107,7 @@ export function LaunchSignIn({
       .signIn()
       .catch(() => {})
       .finally(() => setStarting(null));
-  }, [identity, required, dismissed, state.status]);
+  }, [identity, required, dismissed, known, state.status]);
 
   // The launch mark covers the window until something is ready to show.
   useEffect(() => {
@@ -126,7 +131,7 @@ export function LaunchSignIn({
   }, [showing]);
 
   if (unknown) return null;
-  if (!required) return children;
+  // One tree shape whatever the policy, so the app never remounts.
   return (
     <>
       {showing &&

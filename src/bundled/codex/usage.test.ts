@@ -395,6 +395,37 @@ it("remembers settled threads across restarts in the usage cache", async () => {
   expect(sessions[0]?.observations).toHaveLength(1);
 });
 
+it("lists the agent's threads by update, stopping at the first page past the period", async () => {
+  const day = 86_400;
+  const recent = (hour + 1000) / 1000;
+  // Newest update first, as Codex sorts them when asked.
+  const threads = [
+    { id: "now", updatedAt: recent },
+    { id: "again", updatedAt: recent - 30 },
+    { id: "yesterday", updatedAt: recent - day },
+    { id: "week", updatedAt: recent - 7 * day },
+  ].map((thread) => ({ ...thread, name: "Buzz #dev · Sol", path: null }));
+  const asked: Record<string, unknown>[] = [];
+  const spawn = processes((params) => {
+    if (params.parentThreadId) return { data: [], nextCursor: null };
+    asked.push(params);
+    const start = Number(params.cursor ?? 0);
+    return {
+      data: threads.slice(start, start + 1),
+      nextCursor: start + 1 < threads.length ? String(start + 1) : null,
+    };
+  });
+  await readUsage(
+    { spawn, readFile: async () => new Uint8Array() },
+    { ...sol, name: "Sol" },
+    hour - HOUR,
+    new AbortController().signal,
+  );
+  // The third page ends before the period; the fourth is never asked for.
+  expect(asked).toHaveLength(3);
+  expect(asked[0]).toMatchObject({ sortKey: "updated_at" });
+});
+
 it("reads at most four rollouts at once, across agents and their subagents", async () => {
   const updatedAt = (hour + 1000) / 1000;
   const threads = [

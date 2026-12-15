@@ -1,23 +1,8 @@
-import { behindModal } from "../../../shared/design-system/overlayLayer";
 import type { ThreadGeometry } from "./geometry";
 import { ownerElement } from "./landmark";
 
 const EDITABLE_SELECTOR =
   'input, textarea, [contenteditable]:not([contenteditable="false"])';
-
-const FOLLOW_PAUSE_ATTRIBUTES = [
-  "aria-modal",
-  "aria-hidden",
-  "inert",
-  "hidden",
-  "open",
-  "aria-expanded",
-  "aria-haspopup",
-  "data-open",
-  "data-closed",
-  "data-popup-open",
-  "data-ending-style",
-];
 
 function isEditable(node: Node | null): boolean {
   const el = node instanceof Element ? node : node?.parentElement;
@@ -177,10 +162,25 @@ type SelectionSpan = {
   endId: string;
 };
 
+export type PortalFocusHold = Readonly<{
+  id: string;
+  element: HTMLElement;
+}>;
+
+export type BrowserHoldCollector = Readonly<{
+  collect: (
+    layout: ThreadGeometry,
+    ownerOf?: ReadonlyMap<string, string>,
+  ) => Set<number>;
+  setPortalFocus: (next: PortalFocusHold | undefined) => void;
+}>;
+
 /**
  * Collects browser-owned offscreen interaction holds as display-unit indices
  * strictly within `[0, layout.count)`:
  * - Native DOM focus inside `list`
+ * - Portaled React-tree focus carrying `[data-message-id]` (such as row
+ *   overflow and context menus whose popups portal to `document.body`)
  * - Uncapped grow-only text selection while a non-collapsed selection is
  *   anchored inside a mounted `[data-owner]` child of `list` (never triggering
  *   an instant full-thread mount on pane-edge overshoot or `Cmd+A`, and
@@ -191,9 +191,10 @@ export function createBrowserHoldCollector(
   list: HTMLElement,
   onChange: () => void,
   signal: AbortSignal,
-): (layout: ThreadGeometry) => Set<number> {
+): BrowserHoldCollector {
   const doc = pane.ownerDocument;
   let selectionSpan: SelectionSpan | undefined;
+  let portalFocus: PortalFocusHold | undefined;
 
   const activeAnchorOwner = (): {
     selection: Selection;
@@ -236,15 +237,40 @@ export function createBrowserHoldCollector(
     },
     { signal },
   );
+  const checkPortalFocus = () => {
+    if (!portalFocus) return;
+    if (
+      !portalFocus.element.isConnected ||
+      !portalFocus.element.contains(doc.activeElement)
+    ) {
+      portalFocus = undefined;
+      onChange();
+    }
+  };
+  doc.addEventListener("focusin", checkPortalFocus, { signal });
+  doc.addEventListener(
+    "focusout",
+    () => {
+      if (!portalFocus) return;
+      queueMicrotask(() => {
+        if (!signal.aborted) checkPortalFocus();
+      });
+    },
+    { signal },
+  );
   signal.addEventListener(
     "abort",
     () => {
       selectionSpan = undefined;
+      portalFocus = undefined;
     },
     { once: true },
   );
 
-  return (layout: ThreadGeometry) => {
+  const collect = (
+    layout: ThreadGeometry,
+    ownerOf?: ReadonlyMap<string, string>,
+  ) => {
     const holds = new Set<number>();
     const count = layout.count;
     if (count === 0) {
@@ -260,7 +286,21 @@ export function createBrowserHoldCollector(
       if (idx !== undefined && idx >= 0 && idx < count) holds.add(idx);
     }
 
-    // 2. Uncapped grow-only text selection hold (anchored inside `list`).
+    // 2. Portaled React-tree focus hold (e.g. row overflow / context menus).
+    if (portalFocus) {
+      if (
+        portalFocus.element.isConnected &&
+        portalFocus.element.contains(doc.activeElement)
+      ) {
+        const ownerId = ownerOf?.get(portalFocus.id) ?? portalFocus.id;
+        const idx = layout.indexOf(ownerId);
+        if (idx !== undefined && idx >= 0 && idx < count) holds.add(idx);
+      } else {
+        portalFocus = undefined;
+      }
+    }
+
+    // 3. Uncapped grow-only text selection hold (anchored inside `list`).
     const active = activeAnchorOwner();
     if (!active) {
       selectionSpan = undefined;
@@ -321,70 +361,18 @@ export function createBrowserHoldCollector(
 
     return holds;
   };
-}
 
-/**
- * Exact zero-false-positive DOM predicate for pausing follow-at-bottom while a
- * row menu, reaction picker, right-click context menu, or modal dialog is open
- * over the thread. Never matches Tooltips, PreviewCards, Collapsibles, or ReplyBranch.
- */
-export function isThreadFollowPaused(
-  pane: HTMLElement,
-  rowsContainer: HTMLElement,
-): boolean {
-  if (behindModal(pane)) return true;
-  if (rowsContainer.querySelector('[aria-haspopup][aria-expanded="true"]')) {
-    return true;
-  }
-  if (rowsContainer.hasAttribute("data-popup-open")) return true;
-  if (
-    pane.ownerDocument.querySelector('[role="menu"][data-open]') &&
-    rowsContainer.querySelector("[data-popup-open]")
-  ) {
-    return true;
-  }
-  return false;
-}
-
-/**
- * Observes `document.body` overlay mutations and invokes `onChange` only when
- * `isThreadFollowPaused(pane, rowsContainer)` transitions between true/false.
- */
-export function watchThreadFollowPause(
-  pane: HTMLElement,
-  rowsContainer: HTMLElement,
-  onChange: (paused: boolean) => void,
-  signal: AbortSignal,
-): () => boolean {
-  let paused = isThreadFollowPaused(pane, rowsContainer);
-  const check = () => {
-    if (signal.aborted) return paused;
-    const next = isThreadFollowPaused(pane, rowsContainer);
-    if (next !== paused) {
-      paused = next;
-      onChange(next);
-    }
-    return paused;
-  };
-
-  const body = pane.ownerDocument.body;
-  if (typeof MutationObserver !== "undefined" && body) {
-    const observer = new MutationObserver(() => {
-      check();
-    });
-    observer.observe(body, {
-      subtree: true,
-      childList: true,
-      attributes: true,
-      attributeFilter: FOLLOW_PAUSE_ATTRIBUTES,
-    });
-    signal.addEventListener("abort", () => observer.disconnect(), {
-      once: true,
-    });
-  }
-
-  return () => {
-    paused = isThreadFollowPaused(pane, rowsContainer);
-    return paused;
+  return {
+    collect,
+    setPortalFocus: (next) => {
+      if (
+        portalFocus?.id === next?.id &&
+        portalFocus?.element === next?.element
+      ) {
+        return;
+      }
+      portalFocus = next;
+      onChange();
+    },
   };
 }

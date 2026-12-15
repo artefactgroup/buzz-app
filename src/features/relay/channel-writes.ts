@@ -413,8 +413,10 @@ export function createChannelWrites(
       );
     return channel;
   }
-  /** Unarchived channel IDs among `candidates` and those whose relay-signed
-   * roster lists `pubkey`, as far as this viewer may read. The relay refuses
+  /** Unarchived channels among `candidates` and those whose relay-signed
+   * roster lists `pubkey`, as far as this viewer may read, with each one's
+   * name and whether its roster lists the viewer too (assumed for a candidate
+   * without a roster here, as the viewer's own loaded channel). The relay refuses
    * membership changes in an archived channel, where a membership is inert.
    * Throws rather than return a possibly truncated set. */
   async function memberChannels(
@@ -443,6 +445,7 @@ export function createChannelWrites(
     if (events.length >= limit)
       throw new Error("Too many channels to confirm. Retry later.");
     const ids = new Set(candidates);
+    const outsiders = new Set<string>();
     for (const event of events) {
       const id = event.tags.find(([name]) => name === "d")?.[1];
       if (
@@ -450,10 +453,18 @@ export function createChannelWrites(
         event.kind === 39002 &&
         event.pubkey === relayAuthor &&
         event.tags.some(([name, value]) => name === "p" && value === pubkey)
-      )
+      ) {
         ids.add(id);
+        const viewer = agents?.viewer;
+        if (
+          viewer &&
+          !event.tags.some(([name, value]) => name === "p" && value === viewer)
+        )
+          outsiders.add(id);
+      }
     }
     if (!ids.size) return [];
+    const names = new Map<string, string>();
     const metadata = await discovery.read(
       [
         {
@@ -472,15 +483,17 @@ export function createChannelWrites(
     );
     for (const event of metadata) {
       const id = event.tags.find(([name]) => name === "d")?.[1];
-      if (
-        id &&
-        event.kind === 39000 &&
-        event.pubkey === relayAuthor &&
-        exactLifecycleTag(event, "archived") === "true"
-      )
-        ids.delete(id);
+      if (id && event.kind === 39000 && event.pubkey === relayAuthor) {
+        if (exactLifecycleTag(event, "archived") === "true") ids.delete(id);
+        const name = event.tags.find(([tag]) => tag === "name")?.[1];
+        if (name) names.set(id, name);
+      }
     }
-    return [...ids];
+    return [...ids].map((id) => ({
+      id,
+      name: names.get(id),
+      viewerMember: !outsiders.has(id),
+    }));
   }
   /** Whether this channel's current relay-signed roster lists `pubkey`. Throws
    * when no roster is readable, so missing evidence never counts as absence. */

@@ -497,27 +497,55 @@ it.each([false, true])(
   },
 );
 
-it("shows a local reaction once a batch its view does not match brings the target", async () => {
+it("shows a restored reaction when its readable target arrives between typing batches", async () => {
   const target = message(alice, "a", "hello", 10);
-  const reaction = signed(viewer, {
-    kind: 7,
-    content: "+",
-    tags: [
-      ["h", "a"],
-      ["e", target.id],
-    ],
-  });
+  const other = message(alice, "b", "other channel", 10);
+  const unknown = message(alice, "a", "never delivered", 10);
+  const reactions = [target, other, unknown].map(({ id }) =>
+    signed(viewer, {
+      kind: 7,
+      content: "+",
+      tags: [
+        ["h", "a"],
+        ["e", id],
+      ],
+    }),
+  );
+  const reaction = reactions[0];
+  assert.exists(reaction);
   const h = setup({
-    outboxStorage: restoring([
-      { event: reaction, signed: reaction, delivery: "seen" },
-    ]),
+    outboxStorage: restoring(
+      reactions.map((event) => ({
+        event,
+        signed: event,
+        delivery: "seen",
+      })),
+    ),
   });
   await flush();
-  h.emit([roster(relay, "a", [viewer.pubkey], 10)]);
+  h.emit([
+    roster(relay, "a", [viewer.pubkey], 10),
+    roster(relay, "b", [viewer.pubkey], 10),
+  ]);
   const view = h.session.observe([{ kinds: [7], limit: 20 }]);
+  const pulse = signed(alice, { kind: 20002, content: "", tags: [["h", "a"]] });
+  h.emit([pulse]);
+  expect(view.snapshot().events).toEqual([]);
+  h.emit([other]);
   expect(view.snapshot().events).toEqual([]);
   h.emit([target]);
-  expect(view.snapshot().events.map((e) => e.id)).toEqual([reaction.id]);
+  expect(view.snapshot()).toEqual({
+    status: "idle",
+    events: [{ ...reaction, delivery: "seen", error: undefined }],
+  });
+  h.emit([pulse]);
+  expect(view.snapshot().events.map((event) => event.id)).toEqual([
+    reaction.id,
+  ]);
+  h.emit([roster(relay, "a", [], 11)]);
+  h.emit([pulse, target]);
+  h.emit([pulse]);
+  expect(view.snapshot().events).toEqual([]);
 });
 
 it("removes an observed reaction as soon as its only target evidence is evicted", () => {

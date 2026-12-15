@@ -5,6 +5,8 @@ import {
   contentFields,
   editedTags,
   quoted,
+  relayedField,
+  relayedSource,
   withNames,
 } from "../../features/agent-harness/turn-records";
 import { attestedOwner } from "../../features/agents/owner-attestation";
@@ -17,6 +19,7 @@ import type {
 } from "../../features/relay/events";
 import { foldMessages, messageAuthor } from "../../features/relay/fold";
 import { compareMessages, eventMs } from "../../features/relay/message-order";
+import { relayedFromClaim } from "../../features/relay/relayed-from";
 import type { Conversation } from "./prompt";
 
 /** Reuse the message owner's edits/deletions projection on verified relay reads. */
@@ -31,6 +34,8 @@ export async function conversationHistory(
    * turn is delivered. Like Claude's, an edit to a message already given is
    * not given again. */
   cursor?: { shown: ReadonlySet<string>; pending: string[] },
+  /** The agent's owner, whose messages may relay another agent's text. */
+  owner?: string,
 ) {
   const { channelId, root } = conversation;
   const filter = {
@@ -95,10 +100,14 @@ export async function conversationHistory(
   const authors = [
     ...new Set(found.map((item) => messageAuthor(item, signingAuthority))),
   ];
+  // The agents messages and their edits name as relayed from, to name them.
+  const sources = [event, ...found, ...changes].flatMap(
+    (item) => relayedFromClaim({ kind: 9, tags: item.tags })?.agent ?? [],
+  );
   if (profiles && found.length)
     // The event's author too, so the turn can name them beside its pubkey.
     await profiles
-      .profiles([...new Set([event.pubkey, ...authors])])
+      .profiles([...new Set([event.pubkey, ...authors, ...sources])])
       .catch(() => {});
   // With no history, only the name is wanted, which a slow read can skip.
   else await readAuthorNames(profiles, [event]);
@@ -138,6 +147,15 @@ export async function conversationHistory(
         {
           id: message.id,
           pubkey: message.authorId,
+          // Who wrote the text shown: its winning edit's claim, else the original's.
+          ...relayedField(
+            relayedSource(
+              owner,
+              message.editId ? raw.get(message.editId) : undefined,
+              raw.get(message.id),
+            ),
+            profiles?.authorNames?.bind(profiles),
+          ),
           created_at: message.createdAt,
           ...contentFields(
             message.sourceContent ?? message.content,

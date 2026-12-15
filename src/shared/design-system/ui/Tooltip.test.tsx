@@ -294,4 +294,26 @@ describe("hover intent", () => {
     await rest(0);
     expect(trigger).toHaveAttribute("data-popup-open");
   });
+
+  it("opens a pointer-action preview on hover and keeps it closed on focus alone", async () => {
+    render(
+      <PreviewCard
+        trigger={<button type="button">View updates</button>}
+        aria-label="Updates preview"
+        pointerActions
+      >
+        <button type="button" tabIndex={-1}>
+          Open update
+        </button>
+      </PreviewCard>,
+    );
+    const trigger = screen.getByRole("button", { name: "View updates" });
+    act(() => trigger.focus());
+    await rest(PREVIEW_REST_MS);
+    expect(screen.queryByText("Open update")).toBeNull();
+    fireEvent.mouseEnter(trigger);
+    fireEvent.mouseMove(trigger);
+    await rest(PREVIEW_REST_MS);
+    expect(screen.getByText("Open update")).toBeInTheDocument();
+  });
 });

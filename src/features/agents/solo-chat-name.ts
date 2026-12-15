@@ -7,6 +7,7 @@ import { profileKey } from "../profiles/target";
 import type { DraftRecipient } from "../messages/mention-draft";
 import { ownSolo, SOLO_NAMED_LABEL } from "../solo/labels";
 import { isStartingChatTitle } from "../solo/chat-title";
+import { splitPartition } from "../relay/partition";
 
 /**
  * Names the owner's Solo chat with an agent harness's own title, once. Only a
@@ -125,8 +126,18 @@ export async function nameSoloChat(
   if (
     base.labels?.includes(SOLO_NAMED_LABEL) ||
     base.name === name ||
-    !isStartingChatTitle(base.name, { text: original.content, recipients })
+    !isStartingChatTitle(
+      base.name,
+      { text: original.content, recipients },
+      splitPartition(session.scope ?? "")?.communityOrigin,
+    )
   )
     return skip("chat already renamed");
-  await details.save(base, { ...base, name });
+  await details.save(
+    base,
+    { ...base, name },
+    undefined,
+    undefined,
+    "automatic",
+  );
 }

@@ -48,7 +48,12 @@ function setup(events: EventData[] = [root, reply], allowed = true) {
 it("signs a fresh top-level message and folds its provenance, emoji, attachment and mention display", async () => {
   const { messages, row, outbox, writer } = setup();
   await outbox.ready();
-  messages.sendToChannel(row);
+  const currentRoot = foldMessages("channel", other.pubkey, [root])[0];
+  assert.exists(currentRoot);
+  messages.sendToChannel(row, {
+    ...currentRoot,
+    content: "<!-- private draft -->",
+  });
   await vi.waitFor(() => expect(writer.publish).toHaveBeenCalledOnce());
   const event = outbox.snapshot()[0]?.event;
   assert.exists(event);
@@ -62,7 +67,7 @@ it("signs a fresh top-level message and folds its provenance, emoji, attachment 
   const shared = foldMessages("channel", other.pubkey, [event])[0];
   assert.exists(shared);
   expect(shared.threadRootId).toBeUndefined();
-  expect(shared.sentFromThread?.rootId).toBe(root.id);
+  expect(shared.sentFromThread).toEqual({ rootId: root.id });
   expect(shared.emoji).toEqual(row.emoji);
   expect(shared.attachments).toEqual(row.attachments);
   expect(shared.mentionReferences).toEqual([other.pubkey]);
@@ -150,17 +155,49 @@ it("shares a compact excerpt from the reconciled root, omitting spoilers and mar
   messages.sendToChannel(row, {
     ...currentRoot,
     content:
-      "**Updated** [layout](https://example.com) ||secret||\n\n" +
+      "**Updated** <!-- private draft --> [layout](https://example.org) [map][route] ![Image](https://example.org/map.png) ||secret |<!-- -->| hidden|| https://example.org/bare\n\n" +
+      '[route]: https://example.org/map "map title"\n[unused]: https://example.org/path "route\nnote"\n\n' +
       "😀".repeat(80),
   });
   const tag = outbox
     .snapshot()[0]
     ?.event.tags.find(([name]) => name === "buzz:sent-from-thread");
-  expect(tag?.[2]).toMatch(/^Updated layout 😀/);
+  expect(tag?.[2]).toBe(`Updated layout map ${"😀".repeat(44)}…`);
   expect(tag?.[2]).not.toContain("secret");
+  expect(tag?.[2]).not.toContain("hidden");
   expect(tag?.[2]).not.toContain("https:");
   expect(Array.from(tag?.[2] ?? "")).toHaveLength(64);
   expect(tag?.[2]?.endsWith("…")).toBe(true);
+});
+
+it.each([
+  ["Use `||` for OR. ||route note|| .", "Use || for OR. ."],
+  ["\\|\\| escaped ||private||", "|| escaped"],
+  [
+    "**Bold** ~~edited~~ ||left\n\nright|| and\n\n||private||",
+    "Bold edited ||left right|| and",
+  ],
+  ["Visible ||open", "Visible ||open"],
+  ["Trail map\n\n[^unused]: route note for later", "Trail map"],
+  ["[^unused]: route note for later", undefined],
+  [
+    "Trail[^used] map\n\n[^used]: visible in the footer ||private||\n[^unused]: hidden",
+    "Trail map visible in the footer",
+  ],
+  [
+    '```\n[example]: https://example.org "visible title"\n[^note]: visible code\n```',
+    '[example]: "visible title" [^note]: visible code',
+  ],
+])("shares only the visible root prose in %s", (content, excerpt) => {
+  const { messages, row, outbox } = setup();
+  const currentRoot = foldMessages("channel", other.pubkey, [root])[0];
+  assert.exists(currentRoot);
+  messages.sendToChannel(row, { ...currentRoot, content });
+  expect(outbox.snapshot()[0]?.event.tags).toContainEqual([
+    "buzz:sent-from-thread",
+    root.id,
+    ...(excerpt ? [excerpt] : []),
+  ]);
 });
 it("omits the excerpt when the supplied root belongs to another conversation", () => {
   const { messages, row, outbox } = setup();

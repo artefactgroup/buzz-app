@@ -566,6 +566,16 @@ describe("the attention tools", () => {
           expected_state: rearmed.expected_state,
         }),
       ).rejects.toThrow(/interval_secs or schedule, not both/);
+    // An agent's tools take IANA names only; an offset or a miscased name,
+    // which a local record may still hold, is refused.
+    for (const time_zone of ["+05:30", "australia/hobart"])
+      await expect(
+        call("watch_update", {
+          id: "nudge",
+          schedule: { ...schedule, time_zone },
+          expected_state: rearmed.expected_state,
+        }),
+      ).rejects.toThrow(/IANA time zone name/);
     const unchanged = await call("watch_show", { id: "nudge" });
     expect(unchanged.expected_state).toBe(rearmed.expected_state);
     expect(unchanged.object).toEqual(rearmed.object);

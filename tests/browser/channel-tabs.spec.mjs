@@ -1,3 +1,4 @@
+import { openCanvasSource, openCanvasHistory } from "./canvas-controls.mjs";
 import { getPublicKey } from "nostr-tools";
 import { hoverMessage } from "./message-actions.mjs";
 import { openChannelDetails } from "./channel-details.mjs";
@@ -466,10 +467,10 @@ test("Canvas opens once beside Thread and retains its channel draft", async ({
   const canvas = workspace.getByRole("tab", { name: "Canvas", exact: true });
   const text = workspace.getByRole("textbox", { name: "Canvas Markdown" });
   const view = workspace.getByRole("article", { name: "Saved Canvas" });
-  const edit = workspace.getByRole("tab", { name: "Edit", exact: true });
+
   await expect(canvas).toHaveAttribute("aria-selected", "true");
   await expect(view).toBeVisible();
-  await edit.click();
+  await openCanvasSource(workspace);
   await expect(text).toBeEnabled();
   await text.fill("Channel-scoped draft");
   await thread.click();
@@ -495,7 +496,7 @@ test("Canvas opens once beside Thread and retains its channel draft", async ({
   await expect(thread).toHaveAttribute("aria-selected", "true");
   await viewCanvas();
   await expect(view).toBeVisible();
-  await edit.click();
+  await openCanvasSource(workspace);
   await expect(text).toHaveValue("Channel-scoped draft");
   // Leaving a channel keeps its Canvas tab open for the return.
   await page.locator('button[data-solo-destination-id="beta"]').click();
@@ -505,7 +506,7 @@ test("Canvas opens once beside Thread and retains its channel draft", async ({
   await expect(canvas).toHaveCount(1);
   await expect(canvas).toHaveAttribute("aria-selected", "true");
   // Returning shows the open Canvas; Edit still holds the channel's draft.
-  await edit.click();
+  await openCanvasSource(workspace);
   await expect(text).toHaveValue("Channel-scoped draft");
 });
 
@@ -556,14 +557,14 @@ test.describe("archived Canvas", () => {
     await expect(
       canvas.getByRole("article", { name: "Saved Canvas" }),
     ).toHaveText("Archived plan");
-    await canvas.getByRole("tab", { name: "Edit", exact: true }).click();
+    await openCanvasSource(canvas);
     const editor = canvas.getByRole("textbox", { name: "Canvas Markdown" });
     await expect(editor).toHaveValue("Archived plan");
     await expect(editor).toHaveAttribute("readonly", "");
     await expect(
       canvas.getByRole("button", { name: "Save Canvas" }),
-    ).toBeDisabled();
-    await canvas.getByRole("tab", { name: "History", exact: true }).click();
+    ).toHaveCount(0);
+    await openCanvasHistory(canvas);
     await expect(canvas.getByText("Same as current version.")).toBeVisible();
     await canvas.getByRole("checkbox", { name: "Show full content" }).click();
     await expect(

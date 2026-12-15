@@ -32,8 +32,14 @@ it("selects a form option with the keyboard and restores trigger focus", async (
   await user.tab();
   expect(trigger).toHaveFocus();
   await user.keyboard("{ArrowDown}");
-  await screen.findByRole("option", { name: "Two" });
-  await user.keyboard("{End}{Enter}");
+  await waitFor(() =>
+    expect(screen.getByRole("option", { name: "One" })).toHaveFocus(),
+  );
+  await user.keyboard("{End}");
+  await waitFor(() =>
+    expect(screen.getByRole("option", { name: "Two" })).toHaveFocus(),
+  );
+  await user.keyboard("{Enter}");
   expect(trigger).toHaveTextContent("Two");
   expect(trigger).toHaveFocus();
   expect(screen.queryByRole("listbox")).not.toBeInTheDocument();

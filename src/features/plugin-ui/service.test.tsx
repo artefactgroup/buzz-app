@@ -1,7 +1,14 @@
 // @vitest-environment jsdom
 import "@testing-library/jest-dom/vitest";
 import { Context } from "@deepseek-ai/cordis";
-import { act, cleanup, render, screen, within } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { createElement as h, useState } from "react";
 import { afterEach, expect, it, vi } from "vitest";
@@ -9,6 +16,7 @@ import { createRelaySession } from "../relay/session";
 import { keypair, scriptedTransport, signed } from "../relay/testing";
 import type { PluginMenuItem, PluginUi } from "./contract";
 import { createPluginUi, pluginUi } from "./service";
+import { ToastProvider } from "../../shared/design-system/ui/Toast";
 
 afterEach(cleanup);
 
@@ -249,6 +257,50 @@ it("lets a plugin offer actions in a host menu that leads to a dialog", async ()
   await vi.waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   expect(screen.queryByRole("menu")).toBeNull();
   expect(trigger).toHaveFocus();
+});
+
+it("lets a plugin set or leave out an icon trigger's tooltip, which describes it", async () => {
+  const loose = pluginUi as unknown as Record<
+    "Menu" | "Popover",
+    (props: Record<string, unknown>) => ReturnType<typeof h>
+  >;
+  // The tooltip a keyboard user sees on the trigger, which keeps its name.
+  const hint = async (
+    control: "Menu" | "Popover",
+    props: Record<string, unknown>,
+  ) => {
+    const { unmount } = render(
+      h(loose[control], { "aria-label": "Snooze", items: [], ...props }),
+    );
+    const trigger = screen.getByRole("button", { name: "Snooze" });
+    act(() => trigger.focus());
+    await act(() => vi.advanceTimersByTimeAsync(0));
+    const text = screen.queryByRole("tooltip")?.textContent ?? null;
+    if (text !== null) expect(trigger).toHaveAccessibleDescription(text);
+    unmount();
+    return text;
+  };
+  vi.useFakeTimers();
+  try {
+    const icon = h("svg");
+    expect(await hint("Menu", {})).toBe("Snooze");
+    expect(await hint("Popover", { icon })).toBe("Snooze");
+    expect(await hint("Menu", { tooltip: "Snooze until later" })).toBe(
+      "Snooze until later",
+    );
+    expect(
+      await hint("Popover", {
+        icon,
+        tooltip: h("span", null, h("strong", null, "Snooze"), " until later"),
+      }),
+    ).toBe("Snooze until later");
+    expect(await hint("Menu", { tooltip: false })).toBeNull();
+    expect(await hint("Popover", { icon, tooltip: false })).toBeNull();
+    // A malformed value keeps the default.
+    expect(await hint("Menu", { tooltip: 5 })).toBe("Snooze");
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 it("lets a plugin offer view choices in a submenu with check marks", async () => {
@@ -962,4 +1014,32 @@ it("shows a person's status from the host's own session, which plugins never pas
   } finally {
     owner.dispose();
   }
+});
+
+it("lets a plugin offer Undo in a host toast", async () => {
+  const ui = createPluginUi();
+  const toast = ui.toast ?? fail("toast is missing");
+  // No host toasts yet: the plugin learns nothing showed.
+  expect(toast({ message: "Shown as one line" })).toBeUndefined();
+  render(h(ToastProvider, null, h("main")));
+  const undo = vi.fn();
+  act(() => {
+    toast({
+      message: "Shown as one line",
+      action: { label: "Undo", onClick: undo },
+    });
+  });
+  fireEvent.click(await screen.findByRole("button", { name: "Undo" }));
+  expect(undo).toHaveBeenCalledOnce();
+  // Plain JS can pass anything; a toast needs words.
+  expect(
+    toast({ message: 7 } as unknown as Parameters<typeof toast>[0]),
+  ).toBeUndefined();
+  let close: (() => void) | undefined;
+  act(() => {
+    close = toast({ message: "Saved" });
+  });
+  expect(await screen.findByText("Saved")).toBeInTheDocument();
+  act(() => close?.());
+  await vi.waitFor(() => expect(screen.queryByText("Saved")).toBeNull());
 });

@@ -1,9 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest";
-import {
-  createBrowserHoldCollector,
-  isThreadFollowPaused,
-} from "./browser-state";
+import { createBrowserHoldCollector } from "./browser-state";
 import { ThreadScrollController } from "./controller";
 import { ThreadGeometry } from "./geometry";
 import { watchThreadMeasurements } from "./measurements";
@@ -58,65 +55,6 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-describe("isThreadFollowPaused", () => {
-  it("pauses for modals, row menus, reaction pickers, and context menus, with zero false positives", () => {
-    const { pane, rowsContainer, list } = makeThreadDom(["m0"]);
-    expect(isThreadFollowPaused(pane, rowsContainer)).toBe(false);
-
-    // Non-blocking UI must NOT pause follow: Tooltip, PreviewCard, Collapsible/ReplyBranch.
-    const tooltip = document.createElement("div");
-    tooltip.setAttribute("role", "tooltip");
-    const previewTrigger = document.createElement("a");
-    previewTrigger.setAttribute("data-preview-card-trigger", "");
-    previewTrigger.setAttribute("data-popup-open", "");
-    const branchToggle = document.createElement("button");
-    branchToggle.setAttribute("aria-expanded", "true");
-    list.firstElementChild?.append(tooltip, previewTrigger, branchToggle);
-    expect(isThreadFollowPaused(pane, rowsContainer)).toBe(false);
-
-    // Row ⋯ menu or reaction picker trigger: [aria-haspopup][aria-expanded="true"].
-    const menuTrigger = document.createElement("button");
-    menuTrigger.setAttribute("aria-haspopup", "menu");
-    menuTrigger.setAttribute("aria-expanded", "true");
-    list.firstElementChild?.append(menuTrigger);
-    expect(isThreadFollowPaused(pane, rowsContainer)).toBe(true);
-    menuTrigger.setAttribute("aria-expanded", "false");
-    expect(isThreadFollowPaused(pane, rowsContainer)).toBe(false);
-
-    const pickerTrigger = document.createElement("button");
-    pickerTrigger.setAttribute("aria-haspopup", "dialog");
-    pickerTrigger.setAttribute("aria-expanded", "true");
-    list.firstElementChild?.append(pickerTrigger);
-    expect(isThreadFollowPaused(pane, rowsContainer)).toBe(true);
-    pickerTrigger.remove();
-    expect(isThreadFollowPaused(pane, rowsContainer)).toBe(false);
-
-    // Right-click ContextMenu directly on rowsContainer.
-    rowsContainer.setAttribute("data-popup-open", "");
-    expect(isThreadFollowPaused(pane, rowsContainer)).toBe(true);
-    rowsContainer.removeAttribute("data-popup-open");
-    expect(isThreadFollowPaused(pane, rowsContainer)).toBe(false);
-
-    // Right-click ContextMenu on nested trigger (only when a [role="menu"][data-open] exists).
-    const menuPopup = document.createElement("div");
-    menuPopup.setAttribute("role", "menu");
-    menuPopup.setAttribute("data-open", "");
-    document.body.append(menuPopup);
-    expect(isThreadFollowPaused(pane, rowsContainer)).toBe(true);
-    menuPopup.remove();
-    expect(isThreadFollowPaused(pane, rowsContainer)).toBe(false);
-
-    // Modal dialog over the thread pauses; closing modal (data-ending-style) does not.
-    const modal = document.createElement("div");
-    modal.setAttribute("aria-modal", "true");
-    document.body.append(modal);
-    expect(isThreadFollowPaused(pane, rowsContainer)).toBe(true);
-    modal.setAttribute("data-ending-style", "");
-    expect(isThreadFollowPaused(pane, rowsContainer)).toBe(false);
-    modal.remove();
-  });
-});
-
 describe("createBrowserHoldCollector", () => {
   it("holds native DOM focus inside the reply list and releases on blur", () => {
     const { pane, list } = makeThreadDom(["m2", "m3"]);
@@ -124,18 +62,55 @@ describe("createBrowserHoldCollector", () => {
     layout.update(500, makeModel(10).items);
     const ac = new AbortController();
     const onChange = vi.fn();
-    const collect = createBrowserHoldCollector(pane, list, onChange, ac.signal);
+    const holds = createBrowserHoldCollector(pane, list, onChange, ac.signal);
 
-    expect([...collect(layout)]).toEqual([]);
+    expect([...holds.collect(layout)]).toEqual([]);
 
     const button = list.querySelector<HTMLButtonElement>(
       '[data-owner="m3"] button',
     );
     button?.focus();
-    expect([...collect(layout)]).toEqual([3]);
+    expect([...holds.collect(layout)]).toEqual([3]);
 
     button?.blur();
-    expect([...collect(layout)]).toEqual([]);
+    expect([...holds.collect(layout)]).toEqual([]);
+    ac.abort();
+  });
+
+  it("holds portaled menu focus mapped through ownerOf and releases when focus leaves", () => {
+    const { pane, list } = makeThreadDom(["m2"]);
+    const layout = new ThreadGeometry();
+    const model = makeModel(10);
+    const ownerOf = new Map(model.ownerOf);
+    ownerOf.set("nested-reply", "m4");
+    layout.update(500, model.items);
+    const ac = new AbortController();
+    const onChange = vi.fn();
+    const holds = createBrowserHoldCollector(pane, list, onChange, ac.signal);
+
+    const portalMenu = document.createElement("div");
+    portalMenu.setAttribute("role", "menu");
+    portalMenu.dataset.messageId = "nested-reply";
+    portalMenu.tabIndex = -1;
+    document.body.append(portalMenu);
+
+    portalMenu.focus();
+    holds.setPortalFocus({ id: "nested-reply", element: portalMenu });
+    expect([...holds.collect(layout, ownerOf)]).toEqual([4]);
+
+    const outside = document.createElement("button");
+    document.body.append(outside);
+    onChange.mockClear();
+    outside.focus();
+    expect(onChange).toHaveBeenCalled();
+    expect([...holds.collect(layout, ownerOf)]).toEqual([]);
+
+    // Disconnecting a focused portal clears the hold on next collect.
+    portalMenu.focus();
+    holds.setPortalFocus({ id: "nested-reply", element: portalMenu });
+    expect([...holds.collect(layout, ownerOf)]).toEqual([4]);
+    portalMenu.remove();
+    expect([...holds.collect(layout, ownerOf)]).toEqual([]);
     ac.abort();
   });
 
@@ -150,7 +125,7 @@ describe("createBrowserHoldCollector", () => {
     layout.update(500, makeModel(50).items);
     const ac = new AbortController();
     const onChange = vi.fn();
-    const collect = createBrowserHoldCollector(pane, list, onChange, ac.signal);
+    const holds = createBrowserHoldCollector(pane, list, onChange, ac.signal);
     const selection = document.getSelection();
     expect(selection).not.toBeNull();
 
@@ -167,7 +142,7 @@ describe("createBrowserHoldCollector", () => {
     selection?.addRange(caret);
     document.dispatchEvent(new Event("selectionchange"));
     expect(onChange).not.toHaveBeenCalled();
-    expect([...collect(layout)]).toEqual([]);
+    expect([...holds.collect(layout)]).toEqual([]);
 
     // Non-collapsed selection anchored in m5..m6 holds [5, 6].
     const r1 = document.createRange();
@@ -175,7 +150,7 @@ describe("createBrowserHoldCollector", () => {
     r1.setEnd(m6Text, 4);
     selection?.removeAllRanges();
     selection?.addRange(r1);
-    expect([...collect(layout)]).toEqual([5, 6]);
+    expect([...holds.collect(layout)]).toEqual([5, 6]);
 
     // Pane-edge overshoot (endContainer outside list) only holds currently mounted intersecting rows,
     // NEVER jumping to 49 (no instant full-thread mount).
@@ -184,7 +159,7 @@ describe("createBrowserHoldCollector", () => {
     overshoot.setEnd(endElement, 0);
     selection?.removeAllRanges();
     selection?.addRange(overshoot);
-    expect([...collect(layout)]).toEqual([5, 6, 7]);
+    expect([...holds.collect(layout)]).toEqual([5, 6, 7]);
 
     // Shrinking back to m5..m6 while still anchored in m5 keeps 5..7 mounted (grow-only).
     const shrink = document.createRange();
@@ -192,7 +167,7 @@ describe("createBrowserHoldCollector", () => {
     shrink.setEnd(m6Text, 2);
     selection?.removeAllRanges();
     selection?.addRange(shrink);
-    expect([...collect(layout)]).toEqual([5, 6, 7]);
+    expect([...holds.collect(layout)]).toEqual([5, 6, 7]);
 
     // Cmd+A anchored outside the list (on pane/root) clears the span and holds nothing.
     const selectAll = document.createRange();
@@ -201,7 +176,7 @@ describe("createBrowserHoldCollector", () => {
     selection?.removeAllRanges();
     selection?.addRange(selectAll);
     document.dispatchEvent(new Event("selectionchange"));
-    expect([...collect(layout)]).toEqual([]);
+    expect([...holds.collect(layout)]).toEqual([]);
 
     // Editable input selection is ignored.
     const textarea = document.createElement("textarea");
@@ -211,7 +186,7 @@ describe("createBrowserHoldCollector", () => {
     editRange.selectNodeContents(textarea);
     selection?.removeAllRanges();
     selection?.addRange(editRange);
-    expect([...collect(layout)]).toEqual([]);
+    expect([...holds.collect(layout)]).toEqual([]);
 
     ac.abort();
   });
@@ -366,7 +341,7 @@ describe("ThreadScrollController", () => {
     detach();
   });
 
-  it("cancels following immediately on upwardGesture even within 80px and transitions permanently on pauseIntoReading", () => {
+  it("cancels following immediately on upwardGesture even within 80px and repins bottom without raising navigation intent", () => {
     const { pane, rowsContainer, list, endElement } = makeThreadDom(["m0"]);
     let scrollTop = 0;
     Object.defineProperty(pane, "clientHeight", {
@@ -385,8 +360,10 @@ describe("ThreadScrollController", () => {
       },
     });
 
+    const onNavigate = vi.fn();
     const controller = new ThreadScrollController({
       layout: new ThreadGeometry(),
+      onNavigate,
     });
     const detach = controller.attach(pane, rowsContainer, list, endElement);
     controller.commit(makeModel(10), new Set(), true);
@@ -394,16 +371,18 @@ describe("ThreadScrollController", () => {
     controller.followLatest();
     expect(controller.mode).toBe("following");
     expect(scrollTop).toBe(1400);
+    expect(onNavigate).toHaveBeenCalledTimes(1);
 
     // Explicit upward gesture cancels following immediately even at remaining = 0 (< 80px).
     controller.upwardGesture();
     expect(controller.mode).toBe("reading");
 
-    // Back in following, pauseIntoReading permanently switches to reading.
-    controller.followLatest();
+    // repinBottom returns to bottom in following mode without firing onNavigate.
+    scrollTop = 900;
+    controller.repinBottom();
     expect(controller.mode).toBe("following");
-    controller.pauseIntoReading();
-    expect(controller.mode).toBe("reading");
+    expect(scrollTop).toBe(1400);
+    expect(onNavigate).toHaveBeenCalledTimes(1);
 
     detach();
   });

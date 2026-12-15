@@ -1,5 +1,5 @@
 use crate::Result;
-use secp256k1::{schnorr::Signature, Secp256k1, XOnlyPublicKey};
+use secp256k1::{schnorr::Signature, XOnlyPublicKey};
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
@@ -65,11 +65,7 @@ pub(crate) fn current(events: &[Value], author: &str) -> Result<Option<CurrentPr
         let hash = Sha256::digest(bytes);
         let key: XOnlyPublicKey = author.parse().map_err(|_| "Invalid profile key")?;
         let sig: Signature = event.sig.parse().map_err(|_| "Invalid profile signature")?;
-        if event.id != format!("{hash:x}")
-            || Secp256k1::verification_only()
-                .verify_schnorr(&sig, &hash, &key)
-                .is_err()
-        {
+        if event.id != hex::encode(hash) || sig.verify(&hash, &key).is_err() {
             return Err("Current profile signature could not be verified".into());
         }
         profiles.push(event);

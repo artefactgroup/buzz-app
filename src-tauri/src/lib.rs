@@ -50,6 +50,7 @@ mod host_forward;
 mod host_mcp;
 mod host_process;
 mod host_request;
+mod host_secrets;
 mod managed;
 mod mesh_compute;
 mod private_folder;
@@ -141,7 +142,7 @@ mod test_executable;
 use buzzodz_plugins::{
     imports::{
         check_saved_folder, prepare_folder, prepare_saved_folder, prepare_upload, Candidate,
-        FolderUpload, PreparedImport, Preview,
+        FolderUpload, PreparedImport, Preview, ReviewedUrlUpdate,
     },
     Catalog, InstallationResult, Manager,
 };
@@ -168,6 +169,11 @@ use host_process::{
 use host_request::{
     plugin_host_call_context, plugin_host_post_bytes, plugin_host_read_page, plugin_host_request,
     plugin_host_request_bytes, plugin_host_upload, plugin_host_upload_bytes_once, HostCalls,
+};
+use host_secrets::{
+    plugin_host_secret_cancel, plugin_host_secret_clear, plugin_host_secret_entry_context,
+    plugin_host_secret_open_entry, plugin_host_secret_request_entry, plugin_host_secret_reset,
+    plugin_host_secret_status, plugin_host_secret_submit, HostSecrets,
 };
 use notifications::{notification_show, Notifications};
 #[cfg(target_os = "macos")]
@@ -550,11 +556,16 @@ async fn plugin_import_git(
 #[tauri::command]
 async fn plugin_import_url(
     imports: tauri::State<'_, Imports>,
+    manager: tauri::State<'_, PluginManager>,
     url: String,
     sha256: String,
+    reviewed_update: Option<ReviewedUrlUpdate>,
 ) -> Result<Option<Preview>, String> {
+    let review = reviewed_update
+        .map(|review| manager.0.clone().map(|m| (m, review)))
+        .transpose()?;
     let download = plugin_url::download(url.clone());
-    import_url(imports.inner().clone(), url, sha256, download).await
+    import_url(imports.inner().clone(), url, sha256, review, download).await
 }
 
 // Downloads while holding the import slot, as a Git clone does, so a review the
@@ -563,11 +574,16 @@ async fn import_url(
     imports: Imports,
     url: String,
     sha256: String,
+    review: Option<(Manager, ReviewedUrlUpdate)>,
     download: impl std::future::Future<Output = Result<Vec<u8>, String>> + Send + 'static,
 ) -> Result<Option<Preview>, String> {
     prepare_import(imports, move || {
         let bytes = tauri::async_runtime::block_on(download)?;
-        buzzodz_plugins::imports::prepare_url(&url, &sha256, bytes).map(Some)
+        let prepared = buzzodz_plugins::imports::prepare_url(&url, &sha256, bytes)?;
+        match review {
+            Some((manager, review)) => prepared.review_url_update(&manager, review).map(Some),
+            None => Ok(Some(prepared)),
+        }
     })
     .await
 }
@@ -812,6 +828,8 @@ fn commands<R: tauri::Runtime>() -> impl Fn(tauri::ipc::Invoke<R>) -> bool + Sen
         federated_identity::federated_identity_cancel_sign_in,
         federated_identity::federated_identity_sign_in_link,
         federated_identity::federated_identity_sign_out,
+        federated_identity::relink::federated_identity_relink_candidates,
+        federated_identity::relink::federated_identity_relink_agents,
         federated_identity::access::federated_identity_register,
         federated_identity::access::federated_identity_unregister,
         federated_identity::access::federated_identity_request,
@@ -880,6 +898,7 @@ fn commands<R: tauri::Runtime>() -> impl Fn(tauri::ipc::Invoke<R>) -> bool + Sen
         media_lift_subject,
         subject_lift::media_lift_subject_supported,
         clipboard::clipboard_write_text,
+        clipboard::clipboard_read_pasted_image,
         media_stream_base,
         get_os_idle_seconds,
         system_clock::system_hour_cycle,
@@ -901,6 +920,14 @@ fn commands<R: tauri::Runtime>() -> impl Fn(tauri::ipc::Invoke<R>) -> bool + Sen
         plugin_reload,
         plugin_module,
         plugin_recover,
+        plugin_host_secret_status,
+        plugin_host_secret_open_entry,
+        plugin_host_secret_request_entry,
+        plugin_host_secret_clear,
+        plugin_host_secret_reset,
+        plugin_host_secret_entry_context,
+        plugin_host_secret_submit,
+        plugin_host_secret_cancel,
         plugin_host_run_command,
         plugin_host_call_context,
         plugin_host_request,
@@ -978,6 +1005,9 @@ fn commands<R: tauri::Runtime>() -> impl Fn(tauri::ipc::Invoke<R>) -> bool + Sen
         app_agents::app_agent_join,
         app_agents::app_agent_forget,
         app_agents::app_agent_publish,
+        app_agents::app_agent_sign_message,
+        app_agents::app_agent_post_message,
+        app_agents::app_agent_dispatch_message,
         agent_control::app_agent_control_decode,
         agent_control::app_agent_control_answer,
         app_agents::app_agent_publish_profile,
@@ -1000,6 +1030,7 @@ fn commands<R: tauri::Runtime>() -> impl Fn(tauri::ipc::Invoke<R>) -> bool + Sen
         jev::jev_classifier_status,
         jev::jev_classifier_set_key,
         jev::jev_classifier_clear_key,
+        jev::jev_classifier_adopt,
         agent_state::app_agent_state_load,
         agent_state::app_agent_state_set,
         decisions::decide,
@@ -1067,7 +1098,8 @@ pub fn run() {
         std::process::exit(1);
     });
     // A pending Sign out finishes before any window, webview storage, service or
-    // identity read; if it can't, Buzz explains and exits without opening.
+    // identity read; if it can't, Buzz explains and exits without opening. If
+    // only saved plugin credentials couldn't all be removed, it opens and says so.
     let instance = sign_out::Paths::resolve(&context.config().identifier).map(|paths| {
         sign_out::boot(
             &paths,
@@ -1078,23 +1110,38 @@ pub fn run() {
                     &agent_env::os_store,
                 )
             },
-            || {
-                host_mcp::pairing::revoke(&paths.app_data)?;
-                federated_identity::store::remove_all(federated_identity::store::root()?)?;
+            // The storage signed out of, as its sign-out recorded it.
+            |signed_out| {
+                host_mcp::pairing::revoke_recorded(&signed_out.app_data, &signed_out.pairing)?;
+                federated_identity::store::remove_all(signed_out.federated.clone())?;
                 identity::remove_saved_key()
             },
         )
         .and_then(|instance| {
             sign_out::forget_signed_out_key(&instance, &paths, identity::remove_current_key)
+                .map_err(|error| sign_out::with_warning(error, instance.warning()))
                 .map(|()| instance)
         })
         .unwrap_or_else(|message| sign_out::exit_with(&message))
     });
+    let left = instance.as_ref().and_then(sign_out::Instance::warning);
     let federated_identity = federated_identity::FederatedIdentity::new()
-        .unwrap_or_else(|message| sign_out::exit_with(&message));
+        .unwrap_or_else(|message| sign_out::exit_with(&sign_out::with_warning(message, left)));
     let identity = IdentityHost::default();
-    let identifier = context.config().identifier.clone();
     let buzz_version = context.package_info().version.to_string();
+    // Plugin storage lives in this identifier's app data, so development
+    // builds keep theirs apart from the installed app.
+    let mut plugins =
+        Manager::from_env(dirs::data_dir().map(|dir| dir.join(&context.config().identifier)))
+            // Dev and debug builds report tauri.conf.json's version, not the
+            // release they become, so they check no plugin's minBuzzVersion.
+            .map(|manager| {
+                if tauri::is_dev() || cfg!(debug_assertions) {
+                    manager
+                } else {
+                    manager.with_buzz_version(&buzz_version)
+                }
+            });
     let builder = tauri::Builder::default();
     let builder = if !tauri::is_dev() {
         // Single instance comes first, as its documentation requires. Its deep-link
@@ -1108,6 +1155,21 @@ pub fn run() {
     } else {
         builder
     };
+    let entry = if tauri::is_dev() {
+        host_secrets::Mode::DevServer
+    } else if native_mcp.is_some() {
+        host_secrets::Mode::Automated
+    } else {
+        host_secrets::Mode::Packaged
+    };
+    // Before any manager clone escapes, so every management action retires forms.
+    let baseline = instance.as_ref().and_then(sign_out::Instance::credentials);
+    let secrets = HostSecrets::new(HostSecrets::custody(&plugins, baseline), entry);
+    if let Ok(manager) = &mut plugins {
+        let (secrets, pruning) = (secrets.clone(), secrets.clone());
+        manager.on_retire(move |what| secrets.retire(what));
+        manager.on_forget(move || pruning.prune());
+    }
     let builder = if let Some(plugin) = native_mcp {
         builder.plugin(plugin)
     } else {
@@ -1127,6 +1189,9 @@ pub fn run() {
         .manage(federated_identity::access::Registrations::default())
         .manage(federated_identity::socket::Sockets::default())
         .setup(move |app| {
+            if let Some(message) = left {
+                sign_out::warn(message);
+            }
             #[cfg(target_os = "linux")]
             {
                 use gtk::prelude::GtkSettingsExt;
@@ -1313,6 +1378,14 @@ pub fn run() {
                 !tauri::is_dev() && app.config().identifier == sign_out::legacy_identifier::CURRENT,
                 tokens,
             );
+            let invalidations = app.handle().clone();
+            app.state::<HostSecrets>().on_invalidate(move |slot| {
+                use tauri::Emitter;
+                // Only a hint to read status again; a lost one changes no saved state.
+                if let Err(error) = invalidations.emit_to("main", host_secrets::INVALIDATED, slot) {
+                    eprintln!("buzz: credential status notice: {error}");
+                }
+            });
             let notices = app.handle().clone();
             let credentials = credential_service::CredentialService::new(
                 agents.clone(),
@@ -1402,20 +1475,8 @@ pub fn run() {
         .manage(NsecBackupHost::default().with_federated_identity(federated_identity))
         .manage(Notifications::default())
         .manage(DeepLinks::default())
-        // Plugin storage lives in this identifier's app data, so development
-        // builds keep theirs apart from the installed app.
-        .manage(PluginManager(
-            Manager::from_env(dirs::data_dir().map(|dir| dir.join(&identifier)))
-                // Dev and debug builds report tauri.conf.json's version, not the
-                // release they become, so they check no plugin's minBuzzVersion.
-                .map(|manager| {
-                    if tauri::is_dev() || cfg!(debug_assertions) {
-                        manager
-                    } else {
-                        manager.with_buzz_version(&buzz_version)
-                    }
-                }),
-        ))
+        .manage(secrets)
+        .manage(PluginManager(plugins))
         .invoke_handler({
             let application_commands = commands::<tauri::Wry>();
             let browser_commands: fn(tauri::ipc::Invoke<tauri::Wry>) -> bool = tauri::generate_handler![
@@ -1447,11 +1508,16 @@ pub fn run() {
             {
                 eprintln!("OAuth callback cleanup failed: {error}");
             }
+            if host_secrets::is_entry(webview.label()) && matches!(payload.event(), tauri::webview::PageLoadEvent::Started) {
+                webview.state::<HostSecrets>().entry_load(webview.label());
+            }
             if webview.label() == "main" && matches!(payload.event(), tauri::webview::PageLoadEvent::Started) {
+                webview.state::<HostSecrets>().page_load();
                 webview.state::<HostCalls>().page_load();
                 webview.state::<pairing::Pairing>().cancel_all();
                 webview.state::<NsecBackupHost>().document_load();
                 webview.state::<relay::Spools>().cancel_all(&webview.state::<relay::Uploads>());
+                relay::cancel_reads();
                 // Processes belong to the page that started them.
                 webview.state::<Huddles>().stop_all();
                 input_mute::release();
@@ -1471,8 +1537,11 @@ pub fn run() {
             browser::page_load(webview, payload);
         })
         .on_window_event(|window, event| {
+            if host_secrets::is_entry(window.label()) && matches!(event, tauri::WindowEvent::Destroyed | tauri::WindowEvent::CloseRequested { .. }) { window.state::<HostSecrets>().entry_closed(&window.state::<IdentityHost>(), window.label()); }
+            if window.label() == "main" && matches!(event, tauri::WindowEvent::CloseRequested { .. }) { window.state::<HostSecrets>().retire(buzzodz_plugins::Retire::All); }
+            if window.label() == "main" && matches!(event, tauri::WindowEvent::Destroyed) { window.state::<HostSecrets>().stop(); }
             if window.label() == "main" && matches!(event, tauri::WindowEvent::Destroyed | tauri::WindowEvent::CloseRequested { .. }) { window.state::<pairing::Pairing>().cancel_all(); }
-            if window.label() == "main" && matches!(event, tauri::WindowEvent::Destroyed) { window.state::<relay::Spools>().cancel_all(&window.state::<relay::Uploads>()); }
+            if window.label() == "main" && matches!(event, tauri::WindowEvent::Destroyed) { window.state::<relay::Spools>().cancel_all(&window.state::<relay::Uploads>()); relay::cancel_reads(); }
             // The plugin updates its cached geometry here, for its next file save.
             window_state::window_event(window, event);
             #[cfg(target_os = "macos")]
@@ -1536,6 +1605,9 @@ fn credential_notice<R: tauri::Runtime>(
 
 /// Best-effort native teardown when Buzz exits, from Quit or a fenced sign-out.
 pub(crate) fn shut_down<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
+    if let Some(secrets) = app.try_state::<HostSecrets>() {
+        secrets.stop();
+    }
     app.state::<MeshHost>().shutdown();
     app.state::<NsecBackupHost>().close();
     if let Some(credentials) = app.try_state::<credential_service::CredentialService>() {
@@ -1575,6 +1647,7 @@ mod tests {
             imports.clone(),
             "https://plugins.example.org/a.json".into(),
             "ab".repeat(32),
+            None,
             // The download runs inside the slot, so its start shows the slot
             // is held. Polling the slot instead could take it at the moment the
             // download tried to, and the download would then fail as busy.
@@ -1614,6 +1687,7 @@ mod tests {
             include_str!("../capabilities/default.json"),
             include_str!("../capabilities/desktop-window.json"),
             include_str!("../capabilities/huddle.json"),
+            include_str!("../capabilities/secret-entry.json"),
         ]
         .concat();
         let commands = handlers["generate_handler![".len()..]

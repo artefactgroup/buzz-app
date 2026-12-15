@@ -38,11 +38,17 @@ test("cold opening bypasses held DM labels; warm switching paints without a head
         filter.kinds?.includes(0) &&
         filter.authors?.some((id) => app.participants.includes(id)),
     );
-  app.relay.holdProfiles(app.participants);
+  // Hold one label batch, not all three: each held read keeps one of
+  // Chromium's six connections to the host, so holding every batch can stall
+  // the preferences retry until the reads' deadline aborts them. One held
+  // batch still checks the bypass end to end; channel-opening.test.ts
+  // ("selecting an already queued background catch-up promotes it without
+  // releasing profiles") owns its edge cases.
+  app.relay.holdProfiles(app.participants.slice(0, 1));
   app.relay.holdEose("alpha");
   app.relay.holdEose("beta");
-  // Establish a cold target deterministically: let the actual label read own
-  // the background slot before preferences release the roster warmer. Hold the
+  // Establish a cold target deterministically: let the actual label reads go
+  // out and stay held before preferences release the roster warmer. Hold the
   // host decoder, not a reader slot; demand and all production owners stay real.
   const preferences = Promise.withResolvers();
   let preferencesPending = false;
@@ -70,8 +76,13 @@ test("cold opening bypasses held DM labels; warm switching paints without a head
       page.locator(`[data-message-id="${missed.alpha.id}"]`),
     ).toBeVisible();
     expect(heads(app, "alpha")).toHaveLength(2);
-    await expect.poll(() => labelReads().length).toBe(1);
-    expect(labelReads()[0].filter.authors).toHaveLength(500);
+    // 1,001 participants make three label batches, all sent at once.
+    await expect.poll(() => labelReads().length).toBe(3);
+    expect(
+      labelReads()
+        .map(({ filter }) => filter.authors.length)
+        .sort((a, b) => b - a),
+    ).toEqual([500, 500, 1]);
     expect(app.report.profileHolds.some((held) => held.pending)).toBe(true);
     await expect.poll(() => preferencesPending).toBe(true);
     const decoded = page.waitForResponse(

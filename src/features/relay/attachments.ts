@@ -1,6 +1,8 @@
 import {
+  audioUploadDemuxer,
   isHeic,
   isVoiceNote,
+  preparedAudioName,
   videoDemuxer,
   VIDEO_PREPARATION_MS,
 } from "./video-preparation.ts";
@@ -12,8 +14,9 @@ import {
   relayRejection,
   UPLOAD_MAX_BYTES,
   UPLOAD_TIMEOUT_MS,
+  type UploadUsage,
 } from "./attachment-limits.ts";
-export { UPLOAD_MAX_BYTES, UPLOAD_TIMEOUT_MS };
+export { UPLOAD_MAX_BYTES, UPLOAD_TIMEOUT_MS, type UploadUsage };
 export type UploadedAttachment = Readonly<{
   name: string;
   url: string;
@@ -46,6 +49,7 @@ export type AttachmentUpload = (
   file: File,
   signal: AbortSignal,
   progress?: UploadProgress,
+  usage?: UploadUsage,
 ) => Promise<UploadedAttachment>;
 export const UPLOAD_FAILURES = {
   unavailable: "Uploads are unavailable on this connection.",
@@ -131,16 +135,21 @@ export function validateUploadResult(
 /** A file's name as relay filename metadata takes it: a basename capped at
  * 255 UTF-8 bytes. */
 export function attachmentName(file: string) {
+  const encoder = new TextEncoder();
+  const clean = Array.from(file, (char) =>
+    !safeAttachmentName(char) || char === "/" || char === "\\" ? " " : char,
+  ).join("");
+  // A capped name keeps its extension, which says how receivers read the
+  // file: a converted `.m4a` plays as audio rather than as a blank video.
+  const extension = /\.[A-Za-z0-9]{1,10}$/.exec(clean)?.[0] ?? "";
   let name = "";
-  let bytes = 0;
-  for (const char of file) {
-    const clean =
-      !safeAttachmentName(char) || char === "/" || char === "\\" ? " " : char;
-    bytes += new TextEncoder().encode(clean).length;
+  let bytes = encoder.encode(extension).length;
+  for (const char of clean.slice(0, clean.length - extension.length)) {
+    bytes += encoder.encode(char).length;
     if (bytes > 255) break;
-    name += clean;
+    name += char;
   }
-  return name.trim() || "File";
+  return `${name}${extension}`.trim() || "File";
 }
 /** An uploaded file's Markdown link: inline media embeds, others link. */
 export function attachmentMarkdown(
@@ -163,9 +172,9 @@ async function prepareMedia(
 ): Promise<File> {
   const header = new Uint8Array(await file.slice(0, 4096).arrayBuffer());
   signal.throwIfAborted();
-  const voice = isVoiceNote(file.name);
+  const voice =
+    isVoiceNote(file.name) || !!audioUploadDemuxer(file.name, header);
   const heic = !voice && isHeic(header, file.name);
-  if (voice && file.size > 128 * 1024 * 1024) throw new UploadError("size");
   if (!heic && !voice && !videoDemuxer(header)) {
     if (file.type.startsWith("video/")) throw new UploadError("video");
     return file;
@@ -214,10 +223,14 @@ async function prepareMedia(
   bounded.throwIfAborted();
   if (blob.size !== length) throw new UploadError("invalid");
   const name = file.name.replace(/\.[^.]+$/, "") || "Attachment";
-  return new File([blob], `${name}.${heic ? "jpg" : "mp4"}`, {
-    type,
-    lastModified: file.lastModified,
-  });
+  return new File(
+    [blob],
+    voice ? preparedAudioName(file.name) : `${name}.${heic ? "jpg" : "mp4"}`,
+    {
+      type,
+      lastModified: file.lastModified,
+    },
+  );
 }
 
 export function brokerUpload(
@@ -226,11 +239,14 @@ export function brokerUpload(
   send: typeof fetch = fetch,
 ): AttachmentUpload {
   return hostUpload(
-    (file, signal) =>
+    (file, signal, _progress, usage) =>
       send(`${endpoint}/upload`, {
         method: "POST",
         credentials: "same-origin",
-        headers: { "Content-Type": file.type || "application/octet-stream" },
+        headers: {
+          "Content-Type": file.type || "application/octet-stream",
+          ...(usage ? { "X-Buzz-Upload-Usage": usage } : {}),
+        },
         body: file,
         signal,
       }),
@@ -246,11 +262,12 @@ export function hostUpload(
     file: File,
     signal: AbortSignal,
     progress?: UploadProgress,
+    usage?: UploadUsage,
   ) => Promise<Response>,
   origin: string,
   prepare?: (file: File, signal: AbortSignal) => Promise<File>,
 ): AttachmentUpload {
-  return async (file, signal, progress) => {
+  return async (file, signal, progress, usage) => {
     signal.throwIfAborted();
     if (!file.size || file.size > UPLOAD_MAX_BYTES)
       throw new UploadError("size");
@@ -260,7 +277,7 @@ export function hostUpload(
       signal,
       AbortSignal.timeout(UPLOAD_TIMEOUT_MS),
     ]);
-    const response = await send(file, bounded, progress);
+    const response = await send(file, bounded, progress, usage);
     bounded.throwIfAborted();
     const body = await readUploadResponse(response);
     bounded.throwIfAborted();

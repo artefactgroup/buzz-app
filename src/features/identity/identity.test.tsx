@@ -38,6 +38,7 @@ import { IdentitySetup } from "./IdentitySetup";
 import { PrivateKey } from "./PrivateKey";
 import { SignOutDialog, WIPE_PHRASE } from "./SignOut";
 import { Welcome } from "./Welcome";
+import { HELD_COMMUNITY_TTL } from "./held-community";
 import {
   createInviteIntent,
   type JoinRequest,
@@ -6517,6 +6518,205 @@ it("Back on Enter your private key, opened from Let's find your account with a h
   expect(identity.snapshot().status).toBe("missing");
 });
 
+const HELD_KEY = "buzz.first-run-held-community.v1";
+const keptCommunity = () => {
+  const raw = localStorage.getItem(HELD_KEY);
+  return raw === null ? null : (JSON.parse(raw) as unknown);
+};
+
+it("an invite link held when Buzz quits before a key exists comes back on the next launch as its community, with no code kept, which a failed sign-in's Back keeps and Not now drops for good", async () => {
+  const relay = landingRelay(design);
+  relay.info.resolve();
+  const { signedIn, connect } = heldSignIn();
+  const first = firstRunWithLinks({ launch: [osInvite(design)], connect });
+  const user = userEvent.setup();
+  try {
+    await invitedHeading("design");
+    await user.click(screen.getByRole("button", { name: SIGN_IN }));
+    await waitingHeading();
+    // Only the community's public address is kept: no code, receipt or key.
+    expect(keptCommunity()).toEqual({
+      community: design,
+      at: expect.any(Number),
+    });
+    expect(localStorage.getItem(HELD_KEY)).not.toContain(inviteCode);
+    // Quit while the browser has the sign-up.
+    first.unmount();
+    first.identity.dispose();
+    const failing = vi
+      .fn<
+        (signal: AbortSignal, options: SignInOptions) => Promise<Credential>
+      >()
+      .mockRejectedValue(new Error("Browser could not open."));
+    const second = firstRunWithLinks({ connect: failing });
+    // Looked up again and named, as a community link is: the code is gone.
+    expect(
+      await screen.findByRole("heading", { name: "Join this community" }),
+    ).toBeVisible();
+    expect(screen.getByText("design.communities.buzz.xyz")).toBeVisible();
+    expect(relay.relayCalls).toEqual([...relay.lookup, ...relay.lookup]);
+    expect(landingButtons()).toEqual([SIGN_IN, RETURNING, "Not now"]);
+    expect(connect).toHaveBeenCalledTimes(1);
+    // Back on a failed sign-in keeps it, as it keeps the link it came from.
+    await user.click(screen.getByRole("button", { name: SIGN_IN }));
+    await screen.findByRole("heading", { name: "Couldn’t sign in" });
+    await user.click(screen.getByRole("button", { name: "Back" }));
+    expect(
+      await screen.findByRole("heading", { name: "Join this community" }),
+    ).toBeVisible();
+    expect(keptCommunity()).toMatchObject({ community: design });
+    await user.click(screen.getByRole("button", { name: "Not now" }));
+    expect(welcomeHeading()).toBeVisible();
+    expect(keptCommunity()).toBeNull();
+    second.unmount();
+    second.identity.dispose();
+    firstRunWithLinks({ connect });
+    expect(await screen.findByRole("button", { name: SIGN_IN })).toBeVisible();
+    expect(
+      screen.queryByRole("heading", { name: "Join this community" }),
+    ).toBeNull();
+    expect(relay.relayCalls).toEqual([...relay.lookup, ...relay.lookup]);
+  } finally {
+    signedIn.resolve(credential);
+  }
+});
+
+it("a kept community lasts a day from when its link was first held: a relaunch inside the day brings it back without extending it, and one after the day drops it", async () => {
+  const relay = landingRelay(design);
+  relay.info.resolve();
+  const real = Date.now.bind(Date);
+  const at = real() - HELD_COMMUNITY_TTL + 60 * 60 * 1000;
+  localStorage.setItem(HELD_KEY, JSON.stringify({ community: design, at }));
+  // A relaunch an hour before the day is up names it and keeps its time.
+  const daily = firstRunWithLinks();
+  expect(
+    await screen.findByRole("heading", { name: "Join this community" }),
+  ).toBeVisible();
+  expect(keptCommunity()).toEqual({ community: design, at });
+  daily.unmount();
+  daily.identity.dispose();
+  // The next one, past the day it was first held, drops it.
+  vi.spyOn(Date, "now").mockImplementation(() => real() + 2 * 60 * 60 * 1000);
+  try {
+    const late = firstRunWithLinks();
+    expect(await screen.findByRole("button", { name: SIGN_IN })).toBeVisible();
+    expect(
+      screen.queryByRole("heading", { name: "Join this community" }),
+    ).toBeNull();
+    expect(keptCommunity()).toBeNull();
+    expect(relay.relayCalls).toEqual(relay.lookup);
+    late.unmount();
+    late.identity.dispose();
+  } finally {
+    vi.mocked(Date.now).mockRestore();
+  }
+});
+
+it("a kept community a day old, dated ahead, malformed, or not a valid address, is removed at launch and opens nothing", async () => {
+  const relay = landingRelay(design);
+  relay.info.resolve();
+  for (const kept of [
+    { community: design, at: Date.now() - HELD_COMMUNITY_TTL },
+    { community: design, at: Date.now() + 60_000 },
+    { community: design },
+    { community: 8443, at: Date.now() },
+    null,
+    { community: "relay.example.com", at: Date.now() },
+  ]) {
+    localStorage.setItem(HELD_KEY, JSON.stringify(kept));
+    const launch = firstRunWithLinks();
+    expect(await screen.findByRole("button", { name: SIGN_IN })).toBeVisible();
+    expect(keptCommunity()).toBeNull();
+    expect(relay.relayCalls).toEqual([]);
+    launch.unmount();
+    launch.identity.dispose();
+  }
+});
+
+it("the kept community is removed once setup makes a key, and a launch with an identity removes it without opening first run", async () => {
+  const member = keypair();
+  const relay = nativeRelay(member);
+  relay.admitted = false;
+  const connect = vi.fn().mockResolvedValue(credential);
+  const { identity } = firstRunWithLinks({
+    launch: [osInvite(relay.origin)],
+    connect,
+    servers: hostingServers,
+  });
+  const user = userEvent.setup();
+  await invitedHeading("relay.example.com:8443");
+  expect(keptCommunity()).toMatchObject({ community: relay.origin });
+  await user.click(screen.getByRole("button", { name: SIGN_IN }));
+  expect(
+    await screen.findByRole("heading", { name: "Join Community" }),
+  ).toBeVisible();
+  expect(identity.snapshot().status).toBe("ready");
+  // Held in memory for Join, no longer across a quit.
+  expect(keptCommunity()).toBeNull();
+  cleanup();
+  identity.dispose();
+  // A launch with the identity already saved: the gate lifts at once.
+  localStorage.setItem(
+    HELD_KEY,
+    JSON.stringify({ community: relay.origin, at: Date.now() }),
+  );
+  const answer = vi.mocked(invoke).getMockImplementation();
+  vi.mocked(invoke).mockImplementation((command, args) =>
+    command === "identity_restore"
+      ? Promise.resolve(member.pubkey)
+      : (answer?.(command, args) as Promise<unknown>),
+  );
+  const { links } = firstRunWithLinks({ servers: hostingServers });
+  expect(await screen.findByText("Signed in")).toBeVisible();
+  expect(keptCommunity()).toBeNull();
+  expect(links.requests.snapshot()).toBeUndefined();
+});
+
+it("an invite link that launches Buzz takes the place of the community kept for it, code included", async () => {
+  const relay = landingRelay(design);
+  relay.info.resolve();
+  localStorage.setItem(
+    HELD_KEY,
+    JSON.stringify({ community: design, at: Date.now() - 60_000 }),
+  );
+  const { links } = firstRunWithLinks({ launch: [osInvite(design)] });
+  await invitedHeading("design");
+  expect(
+    screen.queryByRole("heading", { name: "Join this community" }),
+  ).toBeNull();
+  expect(links.offers).toContainEqual([inviteCode, true]);
+});
+
+it("an invite link that launches Buzz takes the place of another kept community", async () => {
+  const relay = landingRelay(design);
+  relay.info.resolve();
+  const other = "https://other.communities.buzz.xyz";
+  localStorage.setItem(
+    HELD_KEY,
+    JSON.stringify({ community: other, at: Date.now() - 60_000 }),
+  );
+  firstRunWithLinks({ launch: [osInvite(design)] });
+  await invitedHeading("design");
+  expect(keptCommunity()).toMatchObject({ community: design });
+  expect(relay.relayCalls).toEqual(relay.lookup);
+});
+
+it("an invite link that arrives on a kept community's page takes its place, code included", async () => {
+  const relay = landingRelay(design);
+  relay.info.resolve();
+  localStorage.setItem(
+    HELD_KEY,
+    JSON.stringify({ community: design, at: Date.now() - 60_000 }),
+  );
+  const { links } = firstRunWithLinks();
+  expect(
+    await screen.findByRole("heading", { name: "Join this community" }),
+  ).toBeVisible();
+  links.arrive(osInvite(design));
+  await invitedHeading("design");
+  expect(links.offers).toContainEqual([inviteCode, true]);
+});
+
 it("an invite opened while old Buzz's identity is being saved is left for the join dialog that identity opens", async () => {
   const imported = deferred<string>();
   vi.mocked(invoke).mockImplementation((command) => {
@@ -8362,14 +8562,15 @@ it.each(["same", "different", "canceled"])(
     if (outcome === "canceled")
       connect.mockRejectedValueOnce(new Error("Canceled"));
     else connect.mockResolvedValueOnce(refreshed);
-    const account = vi.fn((value: Credential) =>
-      unlinkedWith(async () => {}, {
+    const account = vi.fn((value: Credential) => ({
+      ...unlinkedWith(async () => {}, {
         backUp:
           value.revision === "refreshed-token"
             ? refreshedBackup
             : expiredBackup,
       })(value, identity),
-    );
+      repair: async () => {},
+    }));
     const identity = createIdentity();
     const user = userEvent.setup();
     render(
@@ -8385,6 +8586,9 @@ it.each(["same", "different", "canceled"])(
     );
     await user.click(await screen.findByRole("button", { name: SIGN_IN }));
     await screen.findByRole("alert");
+    expect(
+      screen.queryByRole("button", { name: "Re-pair identity" }),
+    ).toBeNull();
     await user.click(screen.getByRole("button", { name: "Try again" }));
     // The retry signs in to the account Create account made.
     await waitFor(() =>
@@ -8403,6 +8607,9 @@ it.each(["same", "different", "canceled"])(
           ? `Sign in as ${credential.account.email}`
           : "Sign in again",
       );
+      expect(
+        screen.queryByRole("button", { name: "Re-pair identity" }),
+      ).toBeNull();
       expect(refreshedBackup).not.toHaveBeenCalled();
       expect(account).toHaveBeenCalledTimes(1);
       expect(screen.queryByRole("button", { name: "Back" })).toBeNull();
@@ -9160,6 +9367,7 @@ const replacedBy =
     communities: () => Promise<readonly OwnedCommunity[]> = () =>
       Promise.resolve([]),
     backup: BackupAnswers = {},
+    unpairing?: FirstRunAccount["unpairing"],
   ): NonNullable<ComponentProps<typeof Welcome>["account"]> =>
   () => ({
     linkedKey: () => Promise.resolve(owned.pubkey),
@@ -9173,15 +9381,18 @@ const replacedBy =
     ...backupAnswers,
     ...noCreation,
     ...backup,
+    ...(unpairing ? { unpairing } : {}),
   });
 /** Welcome back → I lost my key → Start over, which creates the new key at once. */
 async function startOver(user: ReturnType<typeof userEvent.setup>) {
   if (!screen.queryByRole("button", { name: "I lost my key" }))
     await user.click(screen.getByRole("button", { name: /^Saved key,/ }));
   await user.click(screen.getByRole("button", { name: "I lost my key" }));
-  await user.click(
-    await screen.findByRole("button", { name: "Start over with a new key" }),
-  );
+  const start = await screen.findByRole("button", {
+    name: "Start over with a new key",
+  });
+  await waitFor(() => expect(start).toBeEnabled());
+  await user.click(start);
 }
 /** A failure kgoose may clear, as a transport error or a 5xx is. */
 const transientError = (message: string) =>
@@ -9215,10 +9426,44 @@ function callLog(created: Promise<string> = Promise.resolve(viewer)) {
   return { calls, step };
 }
 
+it("unavailable device-bound unpairing disables Start over before any key is created", async () => {
+  const consequences = deferred<"unavailable">();
+  const { calls, step } = callLog();
+  const identity = createIdentity();
+  const user = userEvent.setup();
+  await welcomeBackPage(
+    user,
+    identity,
+    replacedBy(
+      step("unbind"),
+      step("bind"),
+      async () => [],
+      {},
+      () => consequences.promise,
+    ),
+  );
+  if (!screen.queryByRole("button", { name: "I lost my key" }))
+    await user.click(screen.getByRole("button", { name: /^Saved key,/ }));
+  await user.click(screen.getByRole("button", { name: "I lost my key" }));
+  const start = await screen.findByRole("button", {
+    name: "Start over with a new key",
+  });
+  await act(async () => consequences.resolve("unavailable"));
+  expect(start).toBeDisabled();
+  expect(
+    screen.getByText(/sign-in method doesn’t support reversible unpairing/),
+  ).toBeVisible();
+  await user.click(start);
+  expect(identity.snapshot().status).toBe("missing");
+  expect(calls).toEqual(["identity_restore", "identity_legacy_available"]);
+  identity.dispose();
+});
+
 it("I lost my key lists the communities the old key owns, Back returns to Welcome back, and Start over creates the new key before unlinking the old one, then links the new key and backs it up", async () => {
   const created = deferred<string>();
   const { calls, step } = callLog(created.promise);
   const found = deferred<readonly OwnedCommunity[]>();
+  const consequences = deferred<"reversible">();
   const unlinked = deferred<void>();
   const bound = deferred<void>();
   const backedUp = deferred<void>();
@@ -9233,6 +9478,7 @@ it("I lost my key lists the communities the old key owns, Back returns to Welcom
       step("bind", [() => bound.promise]),
       () => found.promise,
       { backUp: step("backUp", [() => backedUp.promise]) },
+      () => consequences.promise,
     ),
   );
   if (!screen.queryByRole("button", { name: "I lost my key" }))
@@ -9257,6 +9503,15 @@ it("I lost my key lists the communities the old key owns, Back returns to Welcom
   expect(
     screen.getByText(/Other communities you’ve joined aren’t listed/),
   ).toBeVisible();
+  expect(
+    screen.getByRole("button", { name: "Start over with a new key" }),
+  ).toBeDisabled();
+  await act(async () => consequences.resolve("reversible"));
+  expect(
+    screen.getByText(
+      /To return to your old key, unpair the replacement first.*approve its local agents/,
+    ),
+  ).toBeVisible();
   // Starting over is the new key's backup consent, so the page says so.
   expect(
     screen.getByText(
@@ -9264,8 +9519,8 @@ it("I lost my key lists the communities the old key owns, Back returns to Welcom
     ),
   ).toBeVisible();
   expect(
-    screen.getByText("Starting over permanently unlinks your old key."),
-  ).toBeVisible();
+    screen.getByRole("button", { name: "Start over with a new key" }),
+  ).toBeEnabled();
   await user.click(screen.getByRole("button", { name: "Go back" }));
   expect(
     screen.getByRole("heading", { name: "Continue with this key" }),
@@ -9303,7 +9558,7 @@ it("I lost my key lists the communities the old key owns, Back returns to Welcom
   // The new key replaces the old one: created, the old binding released
   // (for the new key, which the account may then hold), the new key linked,
   // then backed up.
-  expect(unbind.mock.calls).toEqual([[owned.pubkey, viewer]]);
+  expect(unbind.mock.calls).toEqual([[owned.pubkey, viewer, "reversible"]]);
   expect(calls).toEqual([
     "identity_restore",
     "identity_legacy_available",
@@ -11375,6 +11630,276 @@ it("a sign-in from the landing a failed setup left, whose account has no key, li
   expect(commands().filter((c) => c === "identity_create")).toHaveLength(1);
   identity.dispose();
 });
+
+it.each([
+  "verify-enabled",
+  "verify-disabled",
+  "verify-409",
+  "verify-retired",
+  "verify-waiting",
+  "verify-unknown",
+  "verify-409-unknown",
+  "verify-409-becomes-unavailable",
+  "verify-409-flips-unavailable",
+  "verify-foreign",
+  "link-transient",
+  "backup-refusal",
+])(
+  "offers first-run repair only for an eligible provider refusal (%s)",
+  async (failure) => {
+    keyOnDevice(viewer, false);
+    const retained409 =
+      failure.startsWith("verify-409") || failure === "verify-foreign";
+    let eligibilityReads = 0;
+    let eligibility: "eligible" | "waiting" | "unknown" | "unavailable" =
+      failure === "verify-waiting"
+        ? "waiting"
+        : [
+              "verify-unknown",
+              "verify-409-unknown",
+              "verify-409-becomes-unavailable",
+            ].includes(failure)
+          ? "unknown"
+          : ["verify-disabled", "verify-retired", "verify-foreign"].includes(
+                failure,
+              )
+            ? "unavailable"
+            : "eligible";
+    const account: AccountFor = (...args) => ({
+      ...unlinkedWith(
+        async () => {
+          if (failure === "backup-refusal") return;
+          throw Object.assign(
+            new Error("The link failed."),
+            failure.startsWith("verify")
+              ? {
+                  repairPubkey: viewer,
+                  code: retained409 ? "pubkey_already_bound" : "unauthorized",
+                }
+              : {},
+          );
+        },
+        {
+          backUp: async () => {
+            throw new BackupError("refused");
+          },
+        },
+      )(...args),
+      repairEligibility: async () => {
+        if (
+          failure === "verify-409-flips-unavailable" &&
+          eligibilityReads++ > 0
+        )
+          return { state: "unavailable" };
+        if (eligibility === "unknown") throw new Error("Unavailable");
+        return eligibility === "waiting"
+          ? { state: "waiting", message: "Try again in 1 minute 30 seconds." }
+          : { state: eligibility };
+      },
+      repair: async () => {},
+    });
+    const identity = createIdentity();
+    const user = userEvent.setup();
+    render(
+      <Welcome
+        identity={identity}
+        communities={communitiesFor(identity)}
+        invites={invites}
+        account={retained409 ? afterRefusedLink(account) : account}
+        connect={async () => credential}
+      >
+        <p>Signed in</p>
+      </Welcome>,
+    );
+    if (retained409) {
+      await leaveWithKey(user);
+      await user.click(screen.getByRole("button", { name: SESSION_SIGN_IN }));
+    } else
+      await user.click(await screen.findByRole("button", { name: SIGN_IN }));
+    if (
+      failure === "verify-foreign" ||
+      failure === "verify-409-flips-unavailable"
+    )
+      await screen.findByRole("alertdialog", {
+        name: "This identity belongs to another account",
+      });
+    else await screen.findByRole("alert");
+    if (failure === "verify-enabled" || failure === "verify-409") {
+      expect(
+        await screen.findByRole("button", { name: "Re-pair identity" }),
+      ).toBeEnabled();
+      expect(screen.getByRole("alert")).not.toHaveTextContent(
+        /check re-pair availability/i,
+      );
+    } else if (
+      failure === "verify-waiting" ||
+      failure === "verify-unknown" ||
+      failure === "verify-409-unknown" ||
+      failure === "verify-409-becomes-unavailable"
+    ) {
+      const check = await screen.findByRole("button", {
+        name: "Check re-pair availability",
+      });
+      if (failure === "verify-waiting") {
+        const repair = screen.getByRole("button", { name: "Re-pair identity" });
+        expect(repair).toBeDisabled();
+        expect(repair).toHaveAccessibleDescription(/1 minute 30 seconds/);
+      } else
+        expect(
+          screen.queryByRole("button", { name: "Re-pair identity" }),
+        ).toBeNull();
+      if (failure === "verify-409-unknown")
+        expect(
+          screen.queryByRole("alertdialog", {
+            name: "This identity belongs to another account",
+          }),
+        ).toBeNull();
+      eligibility =
+        failure === "verify-409-becomes-unavailable"
+          ? "unavailable"
+          : "eligible";
+      await user.click(check);
+      if (failure === "verify-409-becomes-unavailable")
+        await screen.findByRole("alertdialog", {
+          name: "This identity belongs to another account",
+        });
+      else
+        await waitFor(() =>
+          expect(
+            screen.getByRole("button", { name: "Re-pair identity" }),
+          ).toBeEnabled(),
+        );
+    } else {
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(
+        screen.queryByRole("button", { name: "Re-pair identity" }),
+      ).toBeNull();
+    }
+    expect(identity.snapshot()).toEqual({ status: "ready", viewer });
+    identity.dispose();
+  },
+);
+
+it("Use a different account releases the renewed first-run session after a repair status failure", async () => {
+  keyOnDevice(viewer, false);
+  const fi = federatedFixture();
+  const held = { ...credential, revision: "first-run-owned" };
+  const account: AccountFor = (...args) => ({
+    ...unlinkedWith(async () => {
+      throw Object.assign(new Error("The initial link request failed."), {
+        repairPubkey: viewer,
+      });
+    })(...args),
+    repairEligibility: async () => ({ state: "eligible" }),
+    repair: async (_pubkey, _current, options) => {
+      const renewed = fi.publish({
+        status: "signed-in",
+        revision: "first-run-renewed",
+      });
+      options?.adopted?.(renewed);
+      throw new Error("The repair status request failed.");
+    },
+  });
+  const identity = createIdentity();
+  const user = userEvent.setup();
+  render(
+    <Welcome
+      identity={identity}
+      communities={communitiesFor(identity)}
+      invites={invites}
+      account={account}
+      federatedIdentity={fi.service}
+      connect={async () => {
+        fi.publish({ status: "signed-in", revision: held.revision });
+        return held;
+      }}
+    >
+      <p>Signed in</p>
+    </Welcome>,
+  );
+  await user.click(await screen.findByRole("button", { name: SIGN_IN }));
+  expect(await screen.findByRole("alert")).toHaveTextContent(
+    "The initial link request failed.",
+  );
+  await user.click(
+    await screen.findByRole("button", { name: "Re-pair identity" }),
+  );
+  await waitFor(() =>
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "The repair status request failed.",
+    ),
+  );
+  await user.click(
+    screen.getByRole("button", { name: "Use a different account" }),
+  );
+  await screen.findByRole("button", { name: SESSION_SIGN_IN });
+  expect(fi.service.signOut).toHaveBeenLastCalledWith({
+    revision: "first-run-renewed",
+  });
+  expect(fi.service.snapshot().status).toBe("signed-out");
+  identity.dispose();
+});
+
+it.each(["retry", "switch account"])(
+  "does not reuse a failed re-pair message after a later setup failure (%s)",
+  async (next) => {
+    keyOnDevice(viewer, false);
+    let reason = "The initial link request failed.";
+    const bind = async () => {
+      throw Object.assign(new Error(reason), { repairPubkey: viewer });
+    };
+    const account: AccountFor = (...args) => ({
+      ...unlinkedWith(bind)(...args),
+      repairEligibility: async () => ({ state: "eligible" }),
+      repair: async () => {
+        throw new Error("The repair request failed.");
+      },
+    });
+    const identity = createIdentity();
+    const user = userEvent.setup();
+    render(
+      <Welcome
+        identity={identity}
+        communities={communitiesFor(identity)}
+        invites={invites}
+        account={account}
+        connect={vi.fn().mockResolvedValue(credential)}
+      >
+        <p>Signed in</p>
+      </Welcome>,
+    );
+    await user.click(await screen.findByRole("button", { name: SIGN_IN }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(reason);
+    await user.click(
+      await screen.findByRole("button", { name: "Re-pair identity" }),
+    );
+    await waitFor(() =>
+      expect(screen.getByRole("alert")).toHaveTextContent(
+        "The repair request failed.",
+      ),
+    );
+    reason = "The next link request failed.";
+    if (next === "retry")
+      await user.click(screen.getByRole("button", { name: "Try again" }));
+    else {
+      await user.click(
+        screen.getByRole("button", { name: "Use a different account" }),
+      );
+      await user.click(
+        await screen.findByRole("button", { name: SESSION_SIGN_IN }),
+      );
+    }
+    await waitFor(() =>
+      expect(screen.getByRole("alert")).toHaveTextContent(reason),
+    );
+    expect(screen.getByRole("alert")).not.toHaveTextContent(
+      "The repair request failed.",
+    );
+    identity.dispose();
+  },
+);
 
 it("a failed setup with a key leaves through Use a different account to the landing, which continues without signing in, and the next launch opens the app", async () => {
   keyOnDevice(viewer, false);

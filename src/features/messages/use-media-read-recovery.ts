@@ -36,7 +36,7 @@ export function useMediaReadRecovery(
     const controller = new AbortController();
     pending.current = controller;
     const initial = mediaFailure(element);
-    const preload = element.preload;
+    let raisedPreload = false;
     let first = true;
     void retryRead((signal) => {
       // The browser already issued the initial request. Count its failure
@@ -66,7 +66,10 @@ export function useMediaReadRecovery(
         element.addEventListener("error", errorEvent, { once: true });
         signal.addEventListener("abort", abort, { once: true });
         try {
-          if (preload === "none") element.preload = "metadata";
+          if (element.preload === "none") {
+            element.preload = "metadata";
+            raisedPreload = true;
+          }
           const position = element.currentTime;
           element.load();
           // With nothing loaded this sets where the browser starts, and what
@@ -86,7 +89,8 @@ export function useMediaReadRecovery(
         },
       )
       .finally(() => {
-        element.preload = preload;
+        if (raisedPreload && element.preload === "metadata")
+          element.preload = "none";
         if (pending.current === controller) pending.current = undefined;
       });
     return true;

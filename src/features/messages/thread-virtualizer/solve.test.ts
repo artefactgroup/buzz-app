@@ -18,14 +18,13 @@ const baseInput = (
   total: 4500,
   activeInput: false,
   deferCorrection: true,
-  followPaused: false,
   upward: 0,
   desiredLandmark: 1000,
   ...overrides,
 });
 
 describe("solveScrollTransition", () => {
-  it("snaps to bottom in following mode when not paused and releases any active shift", () => {
+  it("snaps to bottom in following mode and releases any active shift", () => {
     expect(
       solveScrollTransition(
         baseInput({
@@ -40,42 +39,6 @@ describe("solveScrollTransition", () => {
       mode: "following",
       shift: 0,
       target: 4350,
-    });
-  });
-
-  it("holds reading position without mutating mode when followPaused is true in following mode", () => {
-    // Live arrival grows legalMax below viewport: hold desiredLandmark, stay "following".
-    expect(
-      solveScrollTransition(
-        baseInput({
-          mode: "following",
-          followPaused: true,
-          physicalReadback: 3400,
-          legalMax: 3700,
-          desiredLandmark: 3400,
-        }),
-      ),
-    ).toEqual({
-      mode: "following",
-      shift: 0,
-      target: 3400,
-    });
-
-    // Upstream image resize shifts landmark down by 120px while paused: track landmark without jumping to bottom.
-    expect(
-      solveScrollTransition(
-        baseInput({
-          mode: "following",
-          followPaused: true,
-          physicalReadback: 3400,
-          legalMax: 3820,
-          desiredLandmark: 3520,
-        }),
-      ),
-    ).toEqual({
-      mode: "following",
-      shift: 0,
-      target: 3520,
     });
   });
 
@@ -240,7 +203,7 @@ describe("solveScrollTransition", () => {
     expect(nearShiftEdge(500, 2000, 100, 500)).toBe(true);
   });
 
-  it("protects the unread boundary against tail growth and only promotes to following when settled and unpaused", () => {
+  it("protects the unread boundary against tail growth and only promotes to following when settled", () => {
     // Subpixel cover rounding: tail growth that would push unread line above cover drops following -> reading.
     expect(
       solveScrollTransition(
@@ -285,12 +248,8 @@ describe("solveScrollTransition", () => {
       ).mode,
     ).toBe("following");
 
-    // Never promote when followPaused or activeInput or upward motion is active.
-    for (const block of [
-      { followPaused: true },
-      { activeInput: true },
-      { upward: 5 },
-    ] as const) {
+    // Never promote when activeInput or upward motion is active.
+    for (const block of [{ activeInput: true }, { upward: 5 }] as const) {
       expect(
         solveScrollTransition(
           baseInput({

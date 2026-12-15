@@ -197,18 +197,28 @@ it.each(["during", "after", "reconnect"])(
     });
     const skipped = vi.fn();
     let first = true;
-    h.read.mockImplementation(async (authors) => {
-      if (first) {
-        first = false;
-        await transit;
-      }
-      const release = lane.tryPresence();
-      if (!release) {
-        skipped();
-        return null;
-      }
-      release();
-      return new Map(authors.map((author) => [author, "online"]));
+    // Like fetch: an abort settles locally at once, but a sent request still
+    // reaches the broker, which starts its five-second gate on admission.
+    h.read.mockImplementation((authors, signal) => {
+      const remote = (async () => {
+        if (first) {
+          first = false;
+          await transit;
+        }
+        const release = lane.tryPresence();
+        if (!release) {
+          skipped();
+          return null;
+        }
+        release();
+        return new Map(authors.map((author) => [author, "online" as const]));
+      })();
+      return new Promise((resolve, reject) => {
+        signal.addEventListener("abort", () => reject(signal.reason), {
+          once: true,
+        });
+        remote.then(resolve, reject);
+      });
     });
     try {
       h.owner.subscribe(key(3), () => {});
@@ -219,6 +229,7 @@ it.each(["during", "after", "reconnect"])(
       if (demand === "reconnect") {
         h.owner.connected(false);
         h.owner.connected(true);
+        await vi.advanceTimersByTimeAsync(50);
       }
       releaseTransit();
       await vi.advanceTimersByTimeAsync(0);
@@ -235,6 +246,116 @@ it.each(["during", "after", "reconnect"])(
       releaseTransit();
       h.owner.dispose();
     }
+  },
+);
+
+it("a retired read's refusal still paces the next read by its retry hint", async () => {
+  const h = setup();
+  let refuse!: () => void;
+  h.read.mockImplementationOnce(
+    () =>
+      new Promise((_, reject) => {
+        refuse = () =>
+          reject(Object.assign(new Error("busy"), { retryAfterMs: 20000 }));
+      }),
+  );
+  h.owner.subscribe(key(3), () => {});
+  await vi.advanceTimersByTimeAsync(100);
+  expect(h.read).toHaveBeenCalledOnce();
+  h.owner.connected(false);
+  h.owner.connected(true);
+  await vi.advanceTimersByTimeAsync(50);
+  refuse();
+  await vi.advanceTimersByTimeAsync(19999);
+  expect(h.read).toHaveBeenCalledOnce();
+  await vi.advanceTimersByTimeAsync(1);
+  expect(h.read).toHaveBeenCalledTimes(2);
+  expect(h.owner.status(key(3))).toBe("online");
+  h.owner.dispose();
+});
+
+it("disposal cancels a retired read, so its late refusal cannot reach a successor session", async () => {
+  const refusals = new Set<() => void>();
+  const old = setup();
+  let refuse!: () => void;
+  let signal!: AbortSignal;
+  // Like native reads: a cancel stops the request, and a refusal that does
+  // arrive is reported to every session for the same origin.
+  old.read.mockImplementationOnce(
+    (_authors, owned) =>
+      new Promise((_resolve, reject) => {
+        signal = owned;
+        refuse = () => {
+          if (owned.aborted) return;
+          for (const listener of refusals) listener();
+          reject(new Error("403"));
+        };
+        owned.addEventListener("abort", () => reject(owned.reason), {
+          once: true,
+        });
+      }),
+  );
+  const listener = vi.fn();
+  old.owner.subscribe(key(3), listener);
+  await vi.advanceTimersByTimeAsync(100);
+  expect(old.read).toHaveBeenCalledOnce();
+  // A refusal elsewhere denies access, then the session is replaced.
+  old.owner.clear();
+  expect(signal.aborted).toBe(false);
+  old.owner.dispose();
+  expect(signal.aborted).toBe(true);
+  const successor = vi.fn();
+  refusals.add(successor);
+  listener.mockClear();
+  refuse();
+  await vi.advanceTimersByTimeAsync(120000);
+  expect(successor).not.toHaveBeenCalled();
+  expect(listener).not.toHaveBeenCalled();
+  expect(old.read).toHaveBeenCalledOnce();
+});
+
+it.each(["held", "retired", "hidden"])(
+  "leaving a community or hiding a tab cancels its %s read, so the shared broker slot passes on",
+  async (how) => {
+    const a = setup();
+    const b = setup();
+    let flight = false;
+    let signal!: AbortSignal;
+    // Like the development broker: one presence read in flight across all
+    // communities and tabs; a read that meets a held slot gets 204 (null).
+    a.read.mockImplementationOnce(
+      (_authors, owned) =>
+        new Promise((_resolve, reject) => {
+          signal = owned;
+          flight = true;
+          owned.addEventListener(
+            "abort",
+            () => {
+              flight = false;
+              reject(owned.reason);
+            },
+            { once: true },
+          );
+        }),
+    );
+    b.read.mockImplementation(async (authors) =>
+      flight ? null : new Map(authors.map((author) => [author, "online"])),
+    );
+    const leave = a.owner.subscribe(key(3), () => {});
+    await vi.advanceTimersByTimeAsync(100);
+    expect(a.read).toHaveBeenCalledOnce();
+    if (how === "hidden") a.hide();
+    else {
+      if (how === "retired") a.owner.clear();
+      leave();
+    }
+    expect(signal.aborted).toBe(true);
+    b.owner.subscribe(key(4), () => {});
+    await vi.advanceTimersByTimeAsync(100);
+    expect(b.read).toHaveBeenCalledOnce();
+    expect(b.owner.status(key(4))).toBe("online");
+    a.owner.dispose();
+    b.owner.dispose();
   },
 );
 

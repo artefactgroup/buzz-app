@@ -35,7 +35,7 @@ test("Activity restores its conversation after visiting Messages and another pag
   await expect(tab).toHaveAttribute("aria-selected", "true");
   await expect(reader).toBeVisible();
   // Messages is the owner of every page listed in its sidebar, so "visiting
-  // Messages" is opening a conversation and Reminders is another listed row.
+  // Messages" is opening a conversation and Saved is another listed row.
   // Alpha has unread replies, so its row's name ends with the count; the
   // channel id names it either way.
   const alpha = page
@@ -43,7 +43,7 @@ test("Activity restores its conversation after visiting Messages and another pag
     .locator('button[data-channel-id="alpha"]');
   const reminders = page
     .getByRole("navigation", { name: "Pages", exact: true })
-    .getByRole("button", { name: "Reminders", exact: true });
+    .getByRole("button", { name: "Saved", exact: true });
   for (const destination of [alpha, reminders]) {
     await destination.click();
     await expect(inbox).toHaveCount(0);

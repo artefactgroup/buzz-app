@@ -2,11 +2,17 @@ import { apply as applyReminders } from "../../src/bundled/reminders";
 import { PageNavigation } from "../../src/app/shell/PageNavigation";
 import type { Page, RegisteredPage } from "../../src/features/pages/service";
 import { useState } from "react";
-import { RemindDialog } from "../../src/bundled/reminders/RemindDialog";
+import { RemindMenu } from "../../src/bundled/reminders/RemindMenu";
 import type { ChannelMessage } from "../../src/features/relay/contracts";
 import type { RelaySession } from "../../src/features/relay/session";
 import { Button } from "../../src/shared/design-system/ui/Button";
 import { Dialog } from "../../src/shared/design-system/ui/Dialog";
+import {
+  MenuPopup,
+  MenuRoot,
+  MenuTrigger,
+} from "../../src/shared/design-system/ui/Menu";
+import { ToastProvider } from "../../src/shared/design-system/ui/Toast";
 import { createRoot } from "react-dom/client";
 import { RemindersPage } from "../../src/bundled/reminders/RemindersPage";
 import type {
@@ -56,6 +62,7 @@ const initialState: RemindersState = Object.freeze({
       notBefore: now - (demo ? 60 : 400 * 86400),
       status: "pending" as const,
       target: target("b"),
+      label: "to-do",
     },
     {
       id: "unbroken",
@@ -85,6 +92,18 @@ const initialState: RemindersState = Object.freeze({
             notBefore: now + 10800,
             status: "pending" as const,
             target: { ...target("e"), preview: "Share the final designs" },
+            label: "to-do",
+          },
+          {
+            id: "runbook",
+            eventId: "e5",
+            createdAt: now - 60,
+            status: "pending" as const,
+            target: {
+              ...target("f"),
+              preview: "Rollback runbook for the relay deploy window",
+            },
+            label: "keep",
           },
         ]
       : []),
@@ -131,7 +150,7 @@ const reminders: Reminders = {
     };
   },
   refresh: async () => {},
-  create: async (target, notBefore, note) => {
+  create: async (target, notBefore, note, label) => {
     const id = crypto.randomUUID();
     publish([
       ...state.reminders,
@@ -142,10 +161,16 @@ const reminders: Reminders = {
         target,
         notBefore,
         note,
+        label,
         status: "pending",
       },
     ]);
+    return id;
   },
+  relabel: async (id, label) => update(id, { label }),
+  suggest: async (id, _revision, { label, notBefore }) =>
+    update(id, { label, notBefore }),
+  restore: async (id) => update(id, { status: "pending" }),
   complete: async (id) => update(id, { status: "done", notBefore: undefined }),
   snooze: async (id, notBefore) => update(id, { status: "pending", notBefore }),
   cancel: async (id) =>
@@ -193,6 +218,8 @@ if (dock) {
     },
     notifications: { register: () => ({ submit: async () => {} }) },
     conversation: { registerMessageAction() {} },
+    // No decisions provider here, so new saves stay unlabeled.
+    inject() {},
     effect() {},
   } as unknown as Parameters<typeof applyReminders>[0]);
 }
@@ -228,17 +255,42 @@ function DockPreview() {
 
 const root = document.getElementById("root");
 if (!root) throw new Error("Missing fixture root");
+/** The message menu's Remind me submenu, on a demo button. */
+function RemindButton({
+  message,
+  children,
+}: {
+  message: ReminderTarget;
+  children: string;
+}) {
+  return (
+    <MenuRoot>
+      <MenuTrigger render={<Button size="sm">{children}</Button>} />
+      <MenuPopup>
+        <RemindMenu
+          message={
+            {
+              id: message.eventId,
+              channelId: message.channelId,
+              authorId: message.authorPubkey,
+              content: message.preview,
+            } as ChannelMessage
+          }
+          session={connection.session as unknown as RelaySession}
+        />
+      </MenuPopup>
+    </MenuRoot>
+  );
+}
+
 function Preview() {
-  const [dialog, setDialog] = useState<ReminderTarget>();
   const [source, setSource] = useState<ReminderTarget>();
   const [conversation, setConversation] = useState(false);
   return (
     <div className="flex flex-col" style={{ width, height: "100vh" }}>
       {demo && (
         <div className="flex flex-wrap items-center gap-2 p-4">
-          <Button size="sm" onClick={() => setDialog(target("b"))}>
-            Set a reminder
-          </Button>
+          <RemindButton message={target("b")}>Set a reminder</RemindButton>
           <Button
             size="sm"
             variant="ghost"
@@ -251,20 +303,6 @@ function Preview() {
           </span>
         </div>
       )}
-      {dialog && (
-        <RemindDialog
-          message={
-            {
-              id: dialog.eventId,
-              channelId: dialog.channelId,
-              authorId: dialog.authorPubkey,
-              content: dialog.preview,
-            } as ChannelMessage
-          }
-          session={connection.session as unknown as RelaySession}
-          close={() => setDialog(undefined)}
-        />
-      )}
       {source && (
         <Dialog
           open
@@ -273,16 +311,7 @@ function Preview() {
           description={
             conversation ? "Demo conversation" : "Demo source message"
           }
-          actions={
-            <Button
-              onClick={() => {
-                setDialog(source);
-                setSource(undefined);
-              }}
-            >
-              Remind me
-            </Button>
-          }
+          actions={<RemindButton message={source}>Remind me</RemindButton>}
         >
           <div className="flex flex-col gap-4">
             {(conversation
@@ -328,4 +357,6 @@ function Preview() {
     </div>
   );
 }
-createRoot(root).render(dock ? <DockPreview /> : <Preview />);
+createRoot(root).render(
+  <ToastProvider>{dock ? <DockPreview /> : <Preview />}</ToastProvider>,
+);

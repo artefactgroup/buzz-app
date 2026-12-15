@@ -7,6 +7,7 @@ import type {
   Carry,
   RegisteredAgentType,
 } from "../../features/agents/service";
+import type { ConfigBase } from "../../features/agents/community-config";
 import { ArrowRightIcon } from "../../shared/design-system/icons";
 import { Button } from "../../shared/design-system/ui/Button";
 import { ChoiceRow } from "../../shared/design-system/ui/ChoiceRow";
@@ -28,6 +29,12 @@ import {
   PopoverPopup,
   PopoverDescription,
 } from "../../shared/design-system/ui/Popover";
+
+type StagedType = Readonly<{
+  key: string;
+  config: unknown;
+  base: ConfigBase | undefined;
+}>;
 
 const message = (error: unknown) =>
   error instanceof Error ? error.message : String(error);
@@ -71,12 +78,15 @@ export function useAgentSettingsHost({
   settingsHost: AgentSettingsHost | undefined;
   discard(): void;
 } {
-  const [pendingType, setPendingType] = useState<{
-    key: string;
-    config: unknown;
-  }>();
+  const [pendingType, setPendingType] = useState<StagedType>();
   const stagedType =
     agent && pendingType?.key !== agent.type ? pendingType : undefined;
+  const reloadSettings =
+    stagedType &&
+    (stagedType.base?.settings !== agent?.configBase?.settings ||
+      stagedType.base?.instructions !== agent?.configBase?.instructions)
+      ? () => setPendingType(undefined)
+      : undefined;
   const settingsType =
     types.find((item) => item.key === stagedType?.key) ?? type;
   const settingsAgent =
@@ -86,8 +96,25 @@ export function useAgentSettingsHost({
   const pendingTypeSave = stagedType
     ? async (config: unknown = stagedType.config) => {
         if (!agents || !agent) return;
-        await agents.retype(agent.key, stagedType.key, { config });
-        setPendingType(undefined);
+        let saved = stagedType;
+        await agents.retype(
+          agent.key,
+          stagedType.key,
+          { config },
+          stagedType.base,
+          (side, revision) => {
+            const previous = saved;
+            saved = {
+              ...previous,
+              base: { ...previous.base, [side]: revision },
+            };
+            const next = saved;
+            setPendingType((current) =>
+              current === previous ? next : current,
+            );
+          },
+        );
+        setPendingType((current) => (current === saved ? undefined : current));
       }
     : undefined;
   const showTypeControl =
@@ -114,6 +141,7 @@ export function useAgentSettingsHost({
                       action={action}
                       selected={stagedType?.key ?? agent.type}
                       onSelect={setPendingType}
+                      reloadSettings={reloadSettings}
                     />
                   ),
                 }
@@ -139,6 +167,7 @@ function TypeField({
   selected,
   onSelect,
   action,
+  reloadSettings,
 }: {
   agents: Agents;
   agent: Agent;
@@ -147,7 +176,8 @@ function TypeField({
   dirty: boolean;
   selected: string;
   action?: ReactNode;
-  onSelect(type: { key: string; config: unknown } | undefined): void;
+  onSelect(type: StagedType | undefined): void;
+  reloadSettings?: (() => void) | undefined;
 }) {
   const others = types.filter((item) => item.key !== agent.type);
   const unavailable = others.filter((item) => type?.remote || item.remote);
@@ -162,6 +192,7 @@ function TypeField({
   const [migration, setMigration] = useState<{
     target: RegisteredAgentType;
     preview: ReturnType<Agents["previewRetype"]>;
+    base: ConfigBase | undefined;
   }>();
   const choose = (next: string) => {
     if (agent.place !== "here") return;
@@ -177,6 +208,7 @@ function TypeField({
       setMigration({
         target,
         preview: agents.previewRetype(agent.key, target.key),
+        base: agent.configBase,
       });
     } catch (reason) {
       setError(message(reason));
@@ -185,7 +217,11 @@ function TypeField({
   const stage = () => {
     if (!migration) return;
     setError("");
-    onSelect({ key: migration.target.key, config: migration.preview.config });
+    onSelect({
+      key: migration.target.key,
+      config: migration.preview.config,
+      base: migration.base,
+    });
     setMigration(undefined);
   };
   const prepare = async () => {
@@ -312,6 +348,17 @@ function TypeField({
           </div>
         }
       />
+      {reloadSettings && (
+        <PreferenceRow
+          title="Settings have changed"
+          subtitle="Reload to discard this draft and choose the harness again."
+          trailing={
+            <Button variant="outline" size="sm" onClick={reloadSettings}>
+              Reload settings
+            </Button>
+          }
+        />
+      )}
       {error && !migration && (
         <p role="alert" className="m-0 mt-1 text-body-sm text-danger">
           {error}
@@ -514,8 +561,9 @@ export function MigrationPreview({
         </span>
       </div>
       <p className="m-0 text-body-sm text-secondary">
-        The provider changes when you save settings. Your agent will continue
-        the conversation in Buzz.
+        The provider changes when you save settings. Saving stops anything the
+        agent is working on, in every community, and Buzz then offers to resume
+        the requests it stopped on the new harness.
         {warning && ` ${warning}`}
       </p>
       {discardDraft && (

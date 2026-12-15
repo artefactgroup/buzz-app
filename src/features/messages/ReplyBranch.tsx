@@ -8,12 +8,17 @@ import {
 import { Button } from "../../shared/design-system/ui/Button";
 import styles from "./Messages.module.css";
 
+type BranchMessageProps = {
+  className?: string | undefined;
+} & Partial<Record<`data-${string}`, string | boolean | undefined>>;
+
 /**
  * A reply with its nested replies. The branch opens from its summary and folds
  * back from its thread line.
  */
 export function ReplyBranch({
   message,
+  messageProps,
   layout,
   summary,
   label,
@@ -26,6 +31,7 @@ export function ReplyBranch({
   children,
 }: {
   message: ReactNode;
+  messageProps?: BranchMessageProps;
   layout: "thread" | "continuation";
   summary: ReactNode;
   label: string;
@@ -93,7 +99,15 @@ export function ReplyBranch({
       data-open={open && hasReplies}
       data-layout={layout}
     >
-      <div ref={messageRef} className={styles.replyBranchMessage}>
+      <div
+        {...messageProps}
+        ref={messageRef}
+        className={
+          messageProps?.className
+            ? `${styles.replyBranchMessage} ${messageProps.className}`
+            : styles.replyBranchMessage
+        }
+      >
         {message}
       </div>
       {hasReplies && !open && (
@@ -142,7 +156,10 @@ export function ReplyBranch({
 }
 
 function threadHistory(element: HTMLElement) {
-  return element.closest<HTMLElement>('[aria-label="Thread messages"]');
+  return (
+    element.closest<HTMLElement>('[aria-label="Thread messages"]') ??
+    element.closest<HTMLElement>("[data-message-scroller]")
+  );
 }
 
 /** Moves focus lost with a removed element to the first surviving target. */

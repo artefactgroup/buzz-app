@@ -81,6 +81,8 @@ function Prompt({
   return (
     <TimeZoneChangePrompt
       communities={app}
+      community="https://community.example.org"
+      viewer="viewer"
       scope="https://community.example.org:viewer"
       saved={saved}
       hidden={hidden}
@@ -156,6 +158,9 @@ it("Update saves and publishes the device zone, keeping other fields", async () 
   expect(store.publish).toHaveBeenCalledExactlyOnceWith(
     { name: "Mic", picture: "", about: "" },
     { name: "Mic", website: "https://example.org", tz: "America/New_York" },
+    "Mic",
+    undefined,
+    false,
   );
   expect(await store.inspect()).toMatchObject({
     existing: { website: "https://example.org", tz: "America/New_York" },

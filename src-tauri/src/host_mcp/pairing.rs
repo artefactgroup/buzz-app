@@ -1,5 +1,5 @@
 use super::{authorization::Authorization, *};
-use hmac::{Hmac, Mac};
+use hmac::{Hmac, KeyInit, Mac};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
@@ -204,8 +204,8 @@ fn account<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> Result<PathBuf, Stri
         .map_err(|_| "Cannot resolve pairing storage".into())
 }
 
-fn account_id(path: &Path) -> String {
-    format!("{:x}", Sha256::digest(path.as_os_str().as_encoded_bytes()))
+pub(crate) fn account_id(path: &Path) -> String {
+    hex::encode(Sha256::digest(path.as_os_str().as_encoded_bytes()))
 }
 
 fn lock(path: &Path) -> Result<std::fs::File, String> {
@@ -219,12 +219,6 @@ fn lock(path: &Path) -> Result<std::fs::File, String> {
         .map_err(|_| "Cannot open pairing storage")?;
     fs2::FileExt::try_lock_exclusive(&file).map_err(|_| "Pairing storage is busy")?;
     Ok(file)
-}
-
-pub(crate) fn revoke(path: &Path) -> Result<(), String> {
-    let _lock = LOCK.lock().map_err(|_| "Pairing storage is busy")?;
-    let _file = lock(path)?;
-    clear(path)
 }
 
 fn load(account: &Path) -> Result<Option<Grant>, String> {
@@ -257,8 +251,25 @@ fn save(account: &Path, grant: &Grant) -> Result<(), String> {
     buzz_credential_store::replace(SERVICE, &account_id(account), &bytes)
         .map_err(|_| "Cannot save the Buzz approval".into())
 }
+/// Revoke a recorded sign-out's approval, saved under `account` for the app
+/// data at `path`. Its lock lives in that folder; a folder already gone holds
+/// no approval in use, so it isn't recreated just to lock it.
+pub(crate) fn revoke_recorded(path: &Path, account: &str) -> Result<(), String> {
+    let _lock = LOCK.lock().map_err(|_| "Pairing storage is busy")?;
+    let _file = match path.try_exists() {
+        Ok(true) => Some(lock(path)?),
+        Ok(false) => None,
+        Err(_) => return Err("Cannot open pairing storage".into()),
+    };
+    delete(account)
+}
+
 fn clear(account: &Path) -> Result<(), String> {
-    match buzz_credential_store::delete(SERVICE, &account_id(account)) {
+    delete(&account_id(account))
+}
+
+fn delete(account: &str) -> Result<(), String> {
+    match buzz_credential_store::delete(SERVICE, account) {
         Ok(()) | Err(buzz_credential_store::Error::Absent) => Ok(()),
         Err(_) => Err("Cannot revoke the saved Buzz approval".into()),
     }

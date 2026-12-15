@@ -1,6 +1,8 @@
 import { isTauri } from "@tauri-apps/api/core";
+import { writeClipboardText } from "../../shared/clipboard";
 import type { Context } from "@deepseek-ai/cordis";
 import { Dialog as SharedDialog } from "../../shared/design-system/ui/Dialog";
+import { SearchField } from "../../shared/design-system/ui/SearchField";
 import {
   accessSummary,
   authorKey,
@@ -78,21 +80,6 @@ const Verified = () => (
       strokeLinejoin="round"
       d="m8 12.2 2.7 2.7L16 9.4"
     />
-  </svg>
-);
-
-const Search = () => (
-  <svg
-    width="16"
-    height="16"
-    viewBox="0 0 24 24"
-    fill="none"
-    stroke="currentColor"
-    strokeWidth="2"
-    aria-hidden="true"
-  >
-    <circle cx="11" cy="11" r="7" />
-    <path d="m20 20-3.5-3.5" />
   </svg>
 );
 
@@ -524,7 +511,7 @@ export function createViews(
           data-variant="quiet"
           data-size="sm"
           onClick={() => {
-            void navigator.clipboard?.writeText(value).then(() => {
+            void writeClipboardText(value).then(() => {
               setCopied(true);
               setTimeout(() => setCopied(false), 1500);
             });
@@ -543,7 +530,7 @@ export function createViews(
         type="button"
         className="bm-link-button"
         onClick={() => {
-          void navigator.clipboard?.writeText(listingLink(slug)).then(() => {
+          void writeClipboardText(listingLink(slug)).then(() => {
             setCopied(true);
             setTimeout(() => setCopied(false), 1500);
           });
@@ -1092,16 +1079,13 @@ export function createViews(
             ))}
           </fieldset>
         </div>
-        <label className="bm-search">
-          <Search />
-          <input
-            type="search"
-            placeholder="Search plugins"
-            aria-label="Search plugins"
-            value={query}
-            onChange={(event) => setQuery(event.target.value)}
-          />
-        </label>
+        <SearchField
+          variant="capsule"
+          label="Search plugins"
+          placeholder="Search plugins"
+          value={query}
+          onValueChange={setQuery}
+        />
         {here.length ? (
           <>
             <h2 className="bm-section-title">From this community</h2>

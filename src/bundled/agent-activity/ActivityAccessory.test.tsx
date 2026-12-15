@@ -31,8 +31,10 @@ import {
   ActivityIndicatorPresentation,
   TypingPresentation,
   useLatestMessageName,
+  useWorkPlaces,
 } from "../../features/conversation/typing-presentation";
 import { TypingIndicator } from "../../features/messages/TypingIndicator";
+import { MessageGroupContext } from "../../features/messages/AgentResponsePreview";
 import {
   claimProfileTranscript,
   profileTranscriptInvocation,
@@ -2497,6 +2499,347 @@ it.each(["remote", "local"] as const)(
     }
   },
 );
+
+it("moves an agent's running work below its later message, into the conversation's cue", () => {
+  const local = createLocalAgentActivity();
+  const f = fixture(local);
+  const typing: never[] = [];
+  const session = {
+    ...f.props.session,
+    typing: { snapshot: () => typing, subscribe: () => () => {} },
+    channels: {},
+  } as unknown as RelaySession;
+  const props = { ...f.props, session, threadRootId: undefined };
+  const ui = (followingAgents?: string[], cue = true) => (
+    <ActivityIndicatorPresentation>
+      <ActivityAccessory
+        {...props}
+        messageLayout="timeline"
+        followingAgents={followingAgents}
+      />
+      {cue && (
+        <TypingIndicator
+          session={session}
+          channelId="c"
+          audience="agents"
+          inFlow
+        />
+      )}
+    </ActivityIndicatorPresentation>
+  );
+  const view = render(ui());
+  try {
+    const work = local.begin({
+      scope: "test",
+      agent: A,
+      channelId: "c",
+      messageId: root,
+      threadRootId: root,
+    });
+    act(() => work.step("Read", "file.ts"));
+    f.send(B, "here", 1, "turn_started", { triggeringEventIds: [root] });
+    const bubble = () =>
+      screen.queryByRole("button", { name: /^View agent activity:/ });
+    const cue = () =>
+      screen.queryByRole("button", {
+        name: /^(Activity: .* working|Reading file\.ts)$/,
+      });
+    // Until an agent posts, the request's bubble is the one indicator.
+    expect(bubble()).toHaveAccessibleName(
+      "View agent activity: Blossom, Reading file.ts; Bubbles, working",
+    );
+    expect(cue()).toBeNull();
+    // Blossom posted since: its work is in the cue, below that message.
+    // Bubbles has not, so its work stays under the request.
+    view.rerender(ui([A]));
+    expect(bubble()).toHaveAccessibleName(
+      "View agent activity: Bubbles, working",
+    );
+    expect(cue()).toHaveAccessibleName("Reading file.ts");
+    // With no cue to show it, the work stays under the request.
+    view.rerender(ui([A], false));
+    expect(bubble()).toHaveAccessibleName(
+      "View agent activity: Blossom, Reading file.ts; Bubbles, working",
+    );
+    view.rerender(ui([A, B]));
+    expect(bubble()).toBeNull();
+    expect(cue()).toBeVisible();
+    // Work that fails leaves the cue; its outcome stays on the request.
+    act(() => work.finish({ ok: false, error: "Provider unavailable" }));
+    expect(screen.getByText("Couldn’t finish")).toBeVisible();
+    expect(screen.queryByText("Reading file.ts")).toBeNull();
+  } finally {
+    view.unmount();
+    f.dispose();
+  }
+});
+
+it("keeps a queued request's acknowledgement under it when its agent posts about earlier work", () => {
+  const local = createLocalAgentActivity();
+  const f = fixture(local);
+  const typing: never[] = [];
+  const session = {
+    ...f.props.session,
+    typing: { snapshot: () => typing, subscribe: () => () => {} },
+    channels: {},
+  } as unknown as RelaySession;
+  const props = { ...f.props, session, threadRootId: undefined };
+  // The agent's message about the first request is below both requests.
+  const view = render(
+    <ActivityIndicatorPresentation>
+      {[root, next].map((id) => (
+        <ActivityAccessory
+          key={id}
+          {...props}
+          message={{ ...props.message, id }}
+          messageLayout="timeline"
+          followingAgents={[A]}
+        />
+      ))}
+      <TypingIndicator
+        session={session}
+        channelId="c"
+        audience="agents"
+        inFlow
+      />
+    </ActivityIndicatorPresentation>,
+  );
+  try {
+    const begin = (messageId: string) =>
+      local.begin({
+        scope: "test",
+        agent: A,
+        channelId: "c",
+        messageId,
+        threadRootId: messageId,
+      });
+    const work = begin(root);
+    act(() => work.step("Read", "file.ts"));
+    act(() => void begin(next));
+    // The running work moved to the cue. The second request has not started,
+    // so nothing posted answers it: it still says it was received.
+    expect(
+      screen.getByRole("button", { name: /^View agent activity:/ }),
+    ).toHaveAccessibleName(
+      "View agent activity: Blossom, Received · waiting to start",
+    );
+    expect(
+      screen.getByRole("button", { name: "Reading file.ts" }),
+    ).toBeVisible();
+  } finally {
+    view.unmount();
+    f.dispose();
+  }
+});
+
+it("shows an agent's running work under the message its thread places it at, once", () => {
+  const local = createLocalAgentActivity();
+  const f = fixture(local);
+  const typing: never[] = [];
+  const session = {
+    ...f.props.session,
+    typing: { snapshot: () => typing, subscribe: () => () => {} },
+    channels: {},
+  } as unknown as RelaySession;
+  // MessageRow passes the row's own thread root: none for a thread's root row.
+  const props = { ...f.props, session, threadRootId: undefined };
+  const row = (id: string, authorId: string) => ({
+    ...props.message,
+    id,
+    authorId,
+    threadRootId: root,
+  });
+  // The thread says where each request's work shows once Blossom has posted.
+  function Places({ place }: { place: string | undefined }) {
+    useWorkPlaces(
+      session,
+      "c",
+      root,
+      new Map(
+        place ? [root, next].map((id) => [id, new Map([[A, place]])]) : [],
+      ),
+    );
+    return null;
+  }
+  // Each row offers its group, as a message row does, and records the work
+  // that joins it.
+  const joined = new Set<string>();
+  const group = (id: string) => ({
+    avatar: <span>Avatar of {id}</span>,
+    join: () => {
+      joined.add(id);
+      return () => void joined.delete(id);
+    },
+    takeAvatarFocus: () => false,
+    holdsAvatar: false,
+  });
+  const groups = {
+    request: group("request"),
+    first: group("first"),
+    second: group("second"),
+  };
+  // A thread's rows in order: the request at its root, a second request, then
+  // Blossom's two messages. `place` is the one the thread places the work at,
+  // and marks when its row is `mounted`.
+  const ui = (
+    anchoredAgents?: string[],
+    place?: "first" | "second",
+    mounted = true,
+  ) => (
+    <ActivityIndicatorPresentation>
+      <Places place={place} />
+      <div data-testid="request">
+        <MessageGroupContext value={groups.request}>
+          <ActivityAccessory
+            {...props}
+            messageLayout="thread"
+            anchoredAgents={anchoredAgents}
+          />
+        </MessageGroupContext>
+      </div>
+      <div data-testid="queued">
+        <ActivityAccessory
+          {...props}
+          threadRootId={root}
+          message={row(next, viewer)}
+          messageLayout="thread"
+          anchoredAgents={anchoredAgents}
+        />
+      </div>
+      {(["first", "second"] as const).map((id) => (
+        <div key={id} data-testid={id}>
+          <MessageGroupContext value={groups[id]}>
+            <ActivityAccessory
+              {...props}
+              threadRootId={root}
+              message={row(id, A)}
+              messageLayout="thread"
+              anchorsWork={mounted && place === id}
+            />
+          </MessageGroupContext>
+        </div>
+      ))}
+      <TypingIndicator
+        session={session}
+        channelId="c"
+        threadRootId={root}
+        audience="agents"
+        inFlow
+      />
+    </ActivityIndicatorPresentation>
+  );
+  const view = render(ui());
+  try {
+    const begin = (messageId: string) =>
+      local.begin({
+        scope: "test",
+        agent: A,
+        channelId: "c",
+        messageId,
+        threadRootId: root,
+      });
+    const work = begin(root);
+    act(() => {
+      work.interruptible(vi.fn());
+      work.step("Read", "file.ts");
+    });
+    f.send(B, "here", 1, "turn_started", { triggeringEventIds: [root] });
+    const under = (id: string) =>
+      within(screen.getByTestId(id)).queryByRole("button", {
+        name: /^View agent activity:/,
+      });
+    const cue = () =>
+      screen.queryByRole("button", {
+        name: /^(Activity: .* working|Reading file\.ts)$/,
+      });
+    // The name line a row of work has under another sender's message.
+    const named = (id: string) =>
+      within(screen.getByTestId(id)).queryByText(/^(Blossom|Bubbles)$/, {
+        selector: "strong > *",
+      });
+    // Until an agent posts, its work is under the request. The request is
+    // another sender's message, so the work keeps its own name and joins no
+    // group.
+    expect(under("request")).toHaveAccessibleName(
+      "View agent activity: Blossom, Reading file.ts; Bubbles, working",
+    );
+    expect(named("request")).toBeVisible();
+    expect([...joined]).toEqual([]);
+    // Blossom posted since: its work is under that message. Bubbles has not,
+    // so its work stays under the request. The thread's cue shows neither.
+    view.rerender(ui([A], "first"));
+    expect(under("request")).toHaveAccessibleName(
+      "View agent activity: Bubbles, working",
+    );
+    expect(under("first")).toHaveAccessibleName(
+      "View agent activity: Blossom, Reading file.ts",
+    );
+    expect(cue()).toBeNull();
+    // Under Blossom's own message the work is the next row of that message's
+    // group: it joins the group, has no name of its own, and draws the
+    // group's avatar. Bubbles' work, under the request, keeps its name.
+    expect([...joined]).toEqual(["first"]);
+    expect(named("first")).toBeNull();
+    expect(
+      within(screen.getByTestId("first")).getByText("Avatar of first"),
+    ).toBeVisible();
+    expect(named("request")).toHaveTextContent("Bubbles");
+    // Its next message takes the work with it, and the keyboard focus that
+    // was on the work's Stop. The message it left is no longer joined.
+    const stop = () => screen.getByRole("button", { name: "Stop Blossom" });
+    act(() => stop().focus());
+    view.rerender(ui([A], "second"));
+    expect(under("first")).toBeNull();
+    expect(under("second")).toHaveAccessibleName(
+      "View agent activity: Blossom, Reading file.ts",
+    );
+    expect(screen.getByTestId("second")).toContainElement(stop());
+    expect(stop()).toHaveFocus();
+    expect(cue()).toBeNull();
+    expect([...joined]).toEqual(["second"]);
+    expect(named("second")).toBeNull();
+    // A request queued behind that work has not started, so nothing posted
+    // answers it: it still says it was received.
+    act(() => void begin(next));
+    expect(under("queued")).toHaveAccessibleName(
+      "View agent activity: Blossom, Received · waiting to start",
+    );
+    expect(under("second")).toHaveAccessibleName(
+      "View agent activity: Blossom, Reading file.ts",
+    );
+    // While that message has no row to show it, the work stays under the
+    // request.
+    view.rerender(ui([A], "second", false));
+    expect(under("request")).toHaveAccessibleName(
+      "View agent activity: Blossom, Reading file.ts; Bubbles, working",
+    );
+    expect(under("second")).toBeNull();
+    expect(cue()).toBeNull();
+    expect([...joined]).toEqual([]);
+    expect(named("request")).toBeVisible();
+    // So it does while the thread places it nowhere: the agent's messages
+    // are hidden, or shown above the request.
+    view.rerender(ui([A]));
+    expect(under("request")).toHaveAccessibleName(
+      "View agent activity: Blossom, Reading file.ts; Bubbles, working",
+    );
+    expect(cue()).toBeNull();
+    // Work that fails leaves the agent's message; its outcome stays on the
+    // request. The message it was joined to is whole again at once.
+    view.rerender(ui([A], "second"));
+    expect(under("second")).not.toBeNull();
+    expect([...joined]).toEqual(["second"]);
+    act(() => work.finish({ ok: false, error: "Provider unavailable" }));
+    expect(
+      within(screen.getByTestId("request")).getByText("Couldn’t finish"),
+    ).toBeVisible();
+    expect(screen.queryByText("Reading file.ts")).toBeNull();
+    expect([...joined]).toEqual([]);
+  } finally {
+    view.unmount();
+    f.dispose();
+  }
+});
 
 /** What a thread mounts for agent work, sharing one session. */
 function threadParts(f: ReturnType<typeof fixture>) {

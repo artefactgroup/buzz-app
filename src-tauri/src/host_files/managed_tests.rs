@@ -195,7 +195,7 @@ impl Fixture {
     }
 }
 pub(crate) fn digest(bytes: &[u8]) -> String {
-    format!("{:x}", Sha256::digest(bytes))
+    hex::encode(Sha256::digest(bytes))
 }
 
 // BYTE_WORK is process-wide, so fixtures that invoke an admitted command serialize.

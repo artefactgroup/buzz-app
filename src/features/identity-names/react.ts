@@ -6,7 +6,7 @@ import type { IdentityNameView } from "./service";
 const noSubscribe = () => () => {};
 const watched = 500;
 /** The interface arrives through the captured session, never a global lookup.
- * Pass stable `candidates` and `displayFacts` arrays: a new one re-renders on the next name change. */
+ * Pass stable `candidates` and `displayFacts` arrays: each new one adds a watched label, up to the cap. */
 export function useIdentityNames(names: IdentityNameView | undefined) {
   // Re-render only when a label this component resolved changes: one arriving
   // profile should not repaint every name on screen.
@@ -49,7 +49,9 @@ export function useNamesRevision(
  * when a name change would alter one of them, or they could not all be watched. */
 function watchLabels(names: IdentityNameView | undefined) {
   type Args = Parameters<IdentityNameView["resolve"]>;
-  const shown = new Map<string, { args: Args; label: string | undefined }>();
+  // Each key keeps one entry per scope it was resolved in.
+  const shown = new Map<string, { args: Args; label: string | undefined }[]>();
+  let size = 0;
   let overflow = false;
   let version = 0;
   let recorded = 0;
@@ -60,20 +62,29 @@ function watchLabels(names: IdentityNameView | undefined) {
       // callback kept from an older render adds to the current one.
       if (rendered > recorded) {
         shown.clear();
+        size = 0;
         overflow = false;
         recorded = rendered;
       }
       if (!names || overflow) return;
       const [pubkey, fallback, candidates, displayFacts] = args;
       const key = `${pubkey}\n${fallback}`;
-      const entry = shown.get(key);
-      // One name in two scopes, such as after a member joins, would grow the
-      // record with every new list: re-render on the next change instead.
-      if (entry)
-        overflow ||=
-          entry.args[2] !== candidates || entry.args[3] !== displayFacts;
-      else if (shown.size < watched) shown.set(key, { args, label });
-      else overflow = true;
+      const entries = shown.get(key);
+      if (
+        entries?.some(
+          ({ args }) => args[2] === candidates && args[3] === displayFacts,
+        )
+      )
+        return;
+      // One name in many scopes, such as a member in several group DMs,
+      // counts toward the same cap as distinct names.
+      if (size >= watched) {
+        overflow = true;
+        return;
+      }
+      size++;
+      if (entries) entries.push({ args, label });
+      else shown.set(key, [{ args, label }]);
     },
     version() {
       const revision = names?.snapshot();
@@ -81,8 +92,8 @@ function watchLabels(names: IdentityNameView | undefined) {
       seen = revision;
       if (
         overflow ||
-        [...shown.values()].some(
-          ({ args, label }) => names?.resolve(...args) !== label,
+        [...shown.values()].some((entries) =>
+          entries.some(({ args, label }) => names?.resolve(...args) !== label),
         )
       )
         version++;

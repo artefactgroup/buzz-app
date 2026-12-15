@@ -123,6 +123,11 @@ export type SearchGroup = {
   /** Peek lists it beside Top results and shows it whole when chosen, but
    * not among them. */
   browse?: boolean | undefined;
+  /** Its rows complete the word typed at the end of the field, as filter
+   * names do. Tab chooses the highlighted row, or the first while nobody
+   * has moved the highlight. Unless they `lead`, Enter that nobody moved
+   * passes over them, so a suggestion never takes a result's Enter. */
+  completes?: { lead: boolean } | undefined;
 };
 
 /** What kind of thing a group holds, for Peek's icon tints. */
@@ -494,6 +499,14 @@ export function SearchChoices({
   );
   const place = views?.place;
   const keys = destinations.map(({ key }) => key);
+  const suggested = groups.flatMap(({ completes, destinations }) =>
+    completes ? destinations.map(({ key }) => key) : [],
+  );
+  const passed = new Set(
+    groups.flatMap(({ completes, destinations }) =>
+      completes && !completes.lead ? destinations.map(({ key }) => key) : [],
+    ),
+  );
   const highlight = useSearchHighlight({
     // A view over the results has a highlight of its own, so an Enter
     // waiting for results never runs one of its rows.
@@ -508,6 +521,7 @@ export function SearchChoices({
     pending,
     holdFirst: holdFirst && !scoped,
     isAction,
+    passOver: (key) => passed.has(key),
     highlightEmpty,
     followFirst: !!peek?.ranked,
     within: scope?.id,
@@ -519,6 +533,15 @@ export function SearchChoices({
         : {}),
   });
   const selected = highlight.active;
+  // Tab completes from Top results only. In a group's own view it steps on
+  // to the next group, and Enter adds a suggestion there.
+  const completion = scoped
+    ? undefined
+    : suggested.includes(selected)
+      ? selected
+      : highlight.moved
+        ? undefined
+        : suggested[0];
   const onMove = peek?.onMove;
   // biome-ignore lint/correctness/useExhaustiveDependencies: Reports each text's first move once.
   useEffect(() => {
@@ -1043,6 +1066,26 @@ export function SearchChoices({
               onEditLastChip?.();
               return;
             }
+            // Tab at the end of the text completes the word typed there with
+            // its suggestion, ahead of moving between groups.
+            if (
+              completion &&
+              event.key === "Tab" &&
+              !event.shiftKey &&
+              !event.ctrlKey &&
+              !event.metaKey &&
+              !event.altKey &&
+              !event.nativeEvent.isComposing &&
+              event.nativeEvent.keyCode !== 229 &&
+              event.currentTarget.selectionStart ===
+                event.currentTarget.value.length &&
+              event.currentTarget.selectionEnd ===
+                event.currentTarget.value.length
+            ) {
+              event.preventDefault();
+              if (!event.repeat) highlight.choose(completion);
+              return;
+            }
             // Tab completes a filter with its highlighted row, and stays in
             // the field while its suggestions are still loading. With nothing
             // to complete it moves on, so other controls stay in reach.
@@ -1426,10 +1469,16 @@ export function SearchChoices({
             <kbd>{formatBinding(steps.previous, apple).text}</kbd>
             <kbd>{formatBinding(steps.next, apple).text}</kbd> Move
           </span>
-          {ranked.length > 0 && (
+          {completion ? (
             <span>
-              <kbd>Tab</kbd> Next group
+              <kbd>Tab</kbd> Add
             </span>
+          ) : (
+            ranked.length > 0 && (
+              <span>
+                <kbd>Tab</kbd> Next group
+              </span>
+            )
           )}
           {ranked.length > 0 && (
             <span>

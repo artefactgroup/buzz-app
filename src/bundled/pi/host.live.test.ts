@@ -138,7 +138,7 @@ const started = (events, request) => new Promise((resolve) => { const check = ()
 let pi = start();
 await pi.rpc("open", { agent, tools });
 // A provider only a Pi package adds is not one Buzz's Pi has.
-out.unknown = await pi.rpc("test", { provider: "databricks", model: "m" }).catch((error) => error.message);
+out.unknown = await pi.rpc("test", { provider: "acme", model: "m" }).catch((error) => error.message);
 // A final send ends the run without another model call.
 faux.setResponses([fauxAssistantMessage(fauxToolCall("buzz_send", { text: "hi", final: true }), { stopReason: "toolUse" })]);
 const a = await pi.rpc("deliver", turn("A", "first"));
@@ -627,6 +627,13 @@ await new Promise((resolve) => setTimeout(resolve, 100));
 await writeFile(data + "/auth.json", JSON.stringify({ p: signIn }));
 await writing();
 out.whileWritten = await reading;
+// A sign-in cancelled while \`pi\` holds the lock keeps the old sign-in.
+const holding = await lockfile.lock(data + "/auth.json", { realpath: false });
+const cancelling = new AbortController();
+const replacing = auth.modify("p", async () => ({ ...signIn, access: "new" }), { signal: cancelling.signal }).catch((error) => error.name);
+cancelling.abort();
+await holding();
+out.cancelled = { result: await replacing, stored: await auth.read("p") };
 // A failure after native acceptance precedes the history-watermark commit.
 pi = start();
 await pi.rpc("open", { agent, tools });
@@ -893,7 +900,7 @@ describe.skipIf(!DEPS)("the Pi host on Pi durable", () => {
       expect(await mode(database)).toBe(0o600);
     }
     expect(out.unknown).toBe(
-      "databricks isn't one of Pi's built-in providers, and no Pi package Buzz loaded adds it. Buzz loads the packages in Pi's settings when it starts. Choose another provider in the agent's Identity tab.",
+      "acme isn't one of Pi's built-in providers, and no Pi package Buzz loaded adds it. Buzz loads the packages in Pi's settings when it starts. Choose another provider in the agent's Identity tab.",
     );
     expect(out.a).toMatchObject({ status: "done", calls: 1 });
     expect(out.a.tools).toEqual([
@@ -1148,6 +1155,7 @@ describe.skipIf(!DEPS)("the Pi host on Pi durable", () => {
     });
     const signIn = { type: "oauth", access: "a", refresh: "r", expires: 1 };
     expect(out.auth).toEqual({ result: signIn, stored: signIn });
+    expect(out.cancelled).toEqual({ result: "AbortError", stored: signIn });
     expect(out.command).toMatch(
       /^Buzz doesn't use `!command` or `\$NAME` keys/,
     );

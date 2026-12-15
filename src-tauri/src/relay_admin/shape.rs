@@ -5,7 +5,9 @@
 
 #![allow(dead_code)] // Fields exist to be checked, not read.
 
-use super::route::{FeedbackStatus, ReportAction, ReportStatus, Role, StaffRequest};
+use super::route::{
+    BackfillAction, FeedbackStatus, ReportAction, ReportStatus, Role, StaffRequest,
+};
 use serde::de::DeserializeOwned;
 use serde::Deserialize;
 use serde_json::Value;
@@ -264,6 +266,128 @@ enum DirectAction {
     Pending { action_id: String, replayed: bool },
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum BackfillState {
+    Pending,
+    Running,
+    Paused,
+    Blocked,
+    Failed,
+    Validating,
+    Completed,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum ValidationResult {
+    Success,
+    Failure,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum CheckOutcome {
+    Success,
+    Failure,
+    CurrentState,
+}
+
+#[derive(Deserialize)]
+struct Claim {
+    owner: String,
+    until: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct Validation {
+    outcome: ValidationResult,
+    detail: Option<String>,
+    at: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Check {
+    outcome: CheckOutcome,
+    detail: Option<String>,
+    at: String,
+    request_id: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Backfill {
+    id: String,
+    description: String,
+    state: BackfillState,
+    upper_bound: Option<Value>,
+    checkpoint: Option<Value>,
+    generation: i64,
+    claim: Option<Claim>,
+    attempts: i64,
+    retry_at: Option<String>,
+    retry_eligible: bool,
+    batches: i64,
+    items: i64,
+    last_error: Option<String>,
+    validation: Option<Validation>,
+    diagnostic_validation: Option<Check>,
+    registered_at: String,
+    started_at: Option<String>,
+    completed_at: Option<String>,
+    updated_at: String,
+    in_build: bool,
+    gates_readiness: bool,
+}
+
+#[derive(Deserialize)]
+struct Backfills {
+    backfills: Vec<Backfill>,
+}
+
+/// The fields every control answer carries, refusals included. They must
+/// echo the request that was sent.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ControlEcho {
+    id: String,
+    action: BackfillAction,
+    request_id: uuid::Uuid,
+    outcome: String,
+    replayed: bool,
+    detail: Option<String>,
+    backfill: Option<Backfill>,
+}
+
+/// The control answer for `request`, if `v` is one that echoes it.
+fn control(request: &StaffRequest, v: &Value) -> Option<ControlEcho> {
+    let StaffRequest::ControlBackfill {
+        id,
+        action,
+        request_id,
+    } = request
+    else {
+        return None;
+    };
+    let echo = ControlEcho::deserialize(v).ok()?;
+    (echo.id == *id
+        && echo.action == *action
+        && uuid::Uuid::parse_str(request_id).ok() == Some(echo.request_id))
+    .then_some(echo)
+}
+
+/// Settled outcomes the relay answers with `200`. Only `start` can answer
+/// `failed` (relay `Control::StartFailed`).
+fn settled(action: BackfillAction, outcome: &str) -> bool {
+    use BackfillAction as A;
+    match action {
+        A::Validate => matches!(outcome, "success" | "failure" | "current_state"),
+        A::Start => matches!(outcome, "applied" | "unchanged" | "failed"),
+        A::Pause | A::Resume | A::Retry => matches!(outcome, "applied" | "unchanged"),
+    }
+}
+
 fn is<T: DeserializeOwned>(value: &Value) -> bool {
     T::deserialize(value).is_ok()
 }
@@ -298,13 +422,18 @@ pub(super) fn valid(request: &StaffRequest, status: u16, body: Option<&Value>) -
         R::SearchMembers { .. } => is::<Items<Member>>(v),
         R::GetMember { .. } => is::<MemberDetail>(v),
         R::GetEvent { .. } => is::<EventPreview>(v),
+        R::ListBackfills {} => is::<Backfills>(v),
+        R::ControlBackfill { action, .. } => {
+            status == 200 && control(request, v).is_some_and(|c| settled(*action, &c.outcome))
+        }
     }
 }
 
 /// beta's `ErrorEnvelope`: exactly `{"error":{"code","message","requestId"}}`
 /// with a snake_case code and a UUID request ID. A 401 must also carry the
 /// `WWW-Authenticate: Nostr` challenge and code `unauthorized`, a 403 code
-/// `forbidden`. Anything else is not the relay's answer.
+/// `forbidden`. Anything else is not the relay's answer, except a backfill
+/// control refusal (see [`refusal`]).
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Envelope {
@@ -319,9 +448,60 @@ struct ErrorBody {
     request_id: uuid::Uuid,
 }
 
-/// `(code, message)` when `body` is the relay's own rejection for `status`.
-pub(super) fn rejection(status: u16, challenge: bool, body: &[u8]) -> Option<(String, String)> {
-    let ErrorBody { code, message, .. } = serde_json::from_slice::<Envelope>(body).ok()?.error;
+/// A backfill control refused with `conflict`, `missing` or `reused`: the
+/// control answer with the error envelope beside it.
+#[derive(Deserialize)]
+struct Refusal {
+    error: ErrorBody,
+    #[serde(flatten)]
+    answer: serde_json::Map<String, Value>,
+}
+
+/// The envelope of a backfill control refusal. The relay's status, code and
+/// outcome must agree, and the answer must echo the request that was sent,
+/// so a gateway's look-alike body never settles the write. The message
+/// carries the relay's detail, such as why the action does not apply, and the
+/// row's state when the relay refused.
+fn refusal(request: &StaffRequest, status: u16, body: &[u8]) -> Option<ErrorBody> {
+    let Refusal { error, answer } = serde_json::from_slice(body).ok()?;
+    let state = answer
+        .get("backfill")
+        .and_then(|row| row.get("state"))
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    let echo = control(request, &Value::Object(answer))?;
+    let agrees = matches!(
+        (status, error.code.as_str(), echo.outcome.as_str()),
+        (409, "backfill_conflict", "conflict")
+            | (409, "request_id_reused", "reused")
+            | (404, "backfill_not_found", "missing")
+    );
+    let mut message = match echo.detail {
+        Some(detail) if !detail.is_empty() => format!("{}: {detail}", error.message),
+        _ => error.message.clone(),
+    };
+    if let Some(state) = state {
+        message.push_str(&format!(". State at refusal: {state}"));
+    }
+    agrees.then_some(ErrorBody { message, ..error })
+}
+
+/// `(code, message)` when `body` is the relay's own rejection of `request`
+/// for `status`.
+pub(super) fn rejection(
+    request: Option<&StaffRequest>,
+    status: u16,
+    challenge: bool,
+    body: &[u8],
+) -> Option<(String, String)> {
+    let control = matches!(request, Some(StaffRequest::ControlBackfill { .. }));
+    let ErrorBody { code, message, .. } = match serde_json::from_slice::<Envelope>(body) {
+        // A control's 404 and 409 are refusals, which always echo the
+        // request; a bare envelope there is not the relay's answer.
+        Ok(_) if control && matches!(status, 404 | 409) => return None,
+        Ok(envelope) => envelope.error,
+        Err(_) => refusal(request?, status, body)?,
+    };
     let well_formed = !code.is_empty() && code.bytes().all(|b| b.is_ascii_lowercase() || b == b'_');
     let matches_status = match status {
         401 => challenge && code == "unauthorized",

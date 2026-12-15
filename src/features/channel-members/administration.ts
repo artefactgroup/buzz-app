@@ -41,6 +41,7 @@ const empty: MemberAdministrationState = Object.freeze({
     canRemoveOwnedAgent: false,
     canRemoveDmAgent: false,
     system: false,
+    canGrantWriter: false,
   }),
 });
 const uncertain =

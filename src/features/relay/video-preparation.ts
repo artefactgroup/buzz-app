@@ -69,11 +69,57 @@ export function isHeic(bytes: Uint8Array, name = ""): boolean {
 export function isVoiceNote(name: string): boolean {
   return /^voice-note-.*\.wav$/i.test(name);
 }
-/** Fixed audio demuxers for the old voice-note filename exception, not generic audio uploads. */
+
+const AUDIO_FILE =
+  /\.(wav|wave|flac|ogg|oga|opus|aif|aiff|aifc|mp3|aac|amr|m4a)$/i;
+
+/** Audio the hosts convert to a relay-accepted MP4: recorded voice notes, and
+ * audio files whose extension and container bytes agree. The demuxer still
+ * comes from the bytes alone. */
+export function audioUploadDemuxer(
+  name: string,
+  header: Uint8Array,
+): string | undefined {
+  if (!isVoiceNote(name) && !AUDIO_FILE.test(name)) return undefined;
+  // An .m4a named as audio is converted as audio whatever its brands say:
+  // generic isom/mp42 exports, and Buzz's own converted files (which carry a
+  // blank video track) when downloaded and attached again. Conversion keeps
+  // only the audio stream.
+  if (
+    /\.m4[ab]$/i.test(name) &&
+    String.fromCharCode(...header.subarray(4, 8)) === "ftyp"
+  )
+    return "mov";
+  return audioDemuxer(header);
+}
+
+/** A converted upload's name. Voice notes keep the `.mp4` name older clients
+ * recognize; other audio becomes `.m4a`, which marks the MP4 as audio. */
+export function preparedAudioName(name: string): string {
+  const base = name.replace(/\.[^.]+$/, "") || "Attachment";
+  return `${base}.${isVoiceNote(name) ? "mp4" : "m4a"}`;
+}
+
+/** Whether a relay video/mp4 holds audio converted by Buzz, by its name. */
+export function isConvertedAudio(
+  mime: string | undefined,
+  name: string | undefined,
+): boolean {
+  const type = mime?.toLowerCase();
+  const file = name?.toLowerCase() ?? "";
+  return (
+    (type === "video/mp4" || type?.startsWith("video/mp4;") === true) &&
+    (file.endsWith(".m4a") ||
+      (file.startsWith("voice-note-") && file.endsWith(".mp4")))
+  );
+}
+/** Fixed audio demuxers for converted audio uploads; callers gate on the name first. */
 export function audioDemuxer(bytes: Uint8Array): string | undefined {
   const text = (a: number, b: number) =>
     String.fromCharCode(...bytes.subarray(a, b));
-  if (text(0, 4) === "RIFF" && text(8, 12) === "WAVE") return "wav";
+  // RF64 and BW64 are the WAV layouts recorders use past 4 GiB or for broadcast.
+  if (["RIFF", "RF64", "BW64"].includes(text(0, 4)) && text(8, 12) === "WAVE")
+    return "wav";
   if (text(0, 4) === "fLaC") return "flac";
   if (text(0, 4) === "OggS") return "ogg";
   if (text(0, 4) === "FORM" && ["AIFF", "AIFC"].includes(text(8, 12)))
@@ -86,8 +132,17 @@ export function audioDemuxer(bytes: Uint8Array): string | undefined {
   )
     return "mp3";
   if (bytes[0] === 0xff && ((bytes[1] ?? 0) & 0xf6) === 0xf0) return "aac";
-  if (text(4, 8) === "ftyp" && /^(M4A |M4B |F4A |F4B )$/.test(text(8, 12)))
-    return "mov";
+  // Audio MP4s often carry a generic major brand (isom, mp42) and name the
+  // audio brand only among the compatible brands that follow.
+  if (text(4, 8) === "ftyp") {
+    const end = Math.min(
+      bytes.length,
+      new DataView(bytes.buffer, bytes.byteOffset).getUint32(0),
+    );
+    for (let offset = 8; offset + 4 <= end; offset += offset === 8 ? 8 : 4)
+      if (/^(M4A |M4B |F4A |F4B )$/.test(text(offset, offset + 4)))
+        return "mov";
+  }
   if (text(0, 5) === "#!AMR") return "amr";
   return undefined;
 }

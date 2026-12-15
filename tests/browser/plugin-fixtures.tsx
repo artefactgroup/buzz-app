@@ -18,7 +18,11 @@ import type { BundledPlugin } from "../../src/plugins/manager";
 import type { Navigation } from "../../src/features/navigation/controller";
 import type { PageProps } from "../../src/features/pages/service";
 import type { PageNavigation } from "../../src/features/navigation/service";
-import type { PageTabTarget } from "../../src/features/conversation/contracts";
+import type {
+  ConversationWorkspaceHandle,
+  PageTabTarget,
+  WorkspaceMessageTarget,
+} from "../../src/features/conversation/contracts";
 import type { RelayData } from "../../src/features/relay/service";
 import { ModelPicker } from "../../src/features/agents/ModelPicker";
 import { PanelSubview } from "../../src/features/panels/PanelSubview";
@@ -89,17 +93,22 @@ declare global {
     /** Adds or removes the reader's aside in place; undefined follows the route. */
     fixtureAside?: (size: AsideSize | null | undefined) => void;
     fixtureReplyHold?: (held: boolean) => void;
+    /** Set when the workspace refused the card's Open source message. */
+    fixtureOpenSourceRefused?: true;
     fixturePageBroken?: boolean;
     fixtureSidebarWorkIconThrows?: boolean;
     fixtureSidebarRecovery?: boolean;
     /** Adds a tall sidebar card registered without a header. */
     fixtureHeaderlessCard?: boolean;
+    /** Adds headerless and titled sidebar cards registered with `padding: false`. */
+    fixtureUnpaddedCards?: boolean;
     delayFixture?: { started: boolean; release?: () => void };
     stopFixtureDependency?: () => Promise<void>;
     startFixtureDependency?: () => void;
     capturedPendingRequest?: PageNavigation | undefined;
     pendingMounted?: boolean;
     fixtureRelay?: RelayData;
+    fixtureReload?: { commands: number; mounts: number };
     revocationProbe?: "complete" | "resolve";
     revocationAccepted?: boolean;
     fixtureMessageLinks?: {
@@ -187,11 +196,17 @@ function MessageDestinationDraft({ companion }: Pick<PageProps, "companion">) {
   );
 }
 
-export const fixturePlugins: readonly BundledPlugin[] = [
-  {
+// A page that claims message links; with offerThreadOpens it is also offered
+// the threads the reader opens.
+function messageLinkFixture(
+  id: string,
+  name: string,
+  offerThreadOpens: boolean,
+): BundledPlugin {
+  return {
     manifest: {
-      id: "fixture.message-link",
-      name: "Message link fixture",
+      id,
+      name,
       apiVersion: 1,
     },
     enabledByDefault: false,
@@ -219,6 +234,7 @@ export const fixturePlugins: readonly BundledPlugin[] = [
           route: {
             version: 1,
             validate: (params) => typeof params === "string",
+            ...(offerThreadOpens && { offerThreadOpens }),
             async resolveMessageLink(link, signal) {
               control.seen.push(link);
               control.signal = signal;
@@ -236,7 +252,16 @@ export const fixturePlugins: readonly BundledPlugin[] = [
         });
       },
     },
-  },
+  };
+}
+
+export const fixturePlugins: readonly BundledPlugin[] = [
+  messageLinkFixture("fixture.message-link", "Message link fixture", true),
+  messageLinkFixture(
+    "fixture.message-link-only",
+    "Message link only fixture",
+    false,
+  ),
   soloRegionFixture,
   newChatFixture,
   {
@@ -282,19 +307,21 @@ export const fixturePlugins: readonly BundledPlugin[] = [
         const off = params.getAll("row-button-off");
         ctx.panels.register({
           id: "row-button-panel",
-          title: "New Lead",
+          title: "New sketch",
           matches: () => false,
           channelPlacement: "side",
           channelMenu: {
-            label: "New Lead",
+            label: "New sketch",
             eligible: () => !params.has("row-button-ineligible"),
             rowButton: {
-              text: "Lead",
+              text: "Sketch",
               eligible: (channel) => !off.includes(channel.id),
             },
           },
           component: ({ target }) => (
-            <p data-fixture-row-button-panel={target}>New Lead for {target}</p>
+            <p data-fixture-row-button-panel={target}>
+              New sketch for {target}
+            </p>
           ),
         });
       },
@@ -363,14 +390,34 @@ export const fixturePlugins: readonly BundledPlugin[] = [
     enabledByDefault: false,
     module: {
       apply(ctx) {
+        let exported = "";
+        const listeners = new Set<() => void>();
+        const subscribe = (listener: () => void) => {
+          listeners.add(listener);
+          return () => listeners.delete(listener);
+        };
+        const recordExport = (value: string) => {
+          exported = value;
+          for (const listener of listeners) listener();
+        };
+        function DecoratedRow({ children }: { children: React.ReactNode }) {
+          const last = useSyncExternalStore(subscribe, () => exported);
+          return (
+            <div
+              data-plugin-row="decorated"
+              data-plugin-row-exported={last || undefined}
+              title="Tracked by this plugin"
+            >
+              {children}
+            </div>
+          );
+        }
         ctx.reflect.get("sidebarRows")?.register({
           version: 1,
           id: "rows",
           render: (row, Default) =>
             row.id === "beta" ? (
-              <div data-plugin-row="decorated" title="Tracked by this plugin">
-                {Default}
-              </div>
+              <DecoratedRow>{Default}</DecoratedRow>
             ) : (
               Default
             ),
@@ -387,6 +434,38 @@ export const fixturePlugins: readonly BundledPlugin[] = [
               label: "Beta first",
               compare: (a, b) =>
                 Number(b.id === "beta") - Number(a.id === "beta"),
+            },
+          ],
+          menuItems: (row) => [
+            {
+              id: "export-text",
+              label: "Text file",
+              icon: <FolderOpenIcon size={14} />,
+              group: [
+                { id: "example.export", label: "Export" },
+                { id: "formats", label: "Formats" },
+              ],
+              onSelect: () => recordExport(`${row.id}:text`),
+            },
+            {
+              id: "export-calendar",
+              label: "Calendar events",
+              icon: <FolderOpenIcon size={14} />,
+              group: [
+                { id: "example.export", label: "Export" },
+                { id: "formats", label: "Formats" },
+              ],
+              onSelect: () => recordExport(`${row.id}:calendar`),
+            },
+            {
+              id: "export-summary",
+              label: "Summary",
+              icon: <FolderOpenIcon size={14} />,
+              group: [
+                { id: "example.export", label: "Export" },
+                { id: "single", label: "Single" },
+              ],
+              onSelect: () => recordExport(`${row.id}:summary`),
             },
           ],
         });
@@ -454,6 +533,45 @@ export const fixturePlugins: readonly BundledPlugin[] = [
             header: false,
             component: AgendaCardFixture,
           });
+        if (window.fixtureUnpaddedCards) {
+          ctx.reflect.get("sidebarSections")?.registerCard?.({
+            id: "bleed-scene",
+            title: "Scene",
+            header: false,
+            padding: false,
+            component: () => (
+              <div
+                data-bleed-body="headerless"
+                style={{
+                  minHeight: "7rem",
+                  background: "var(--surface-sidebar-selected)",
+                  color: "var(--text-sidebar-selected)",
+                  padding: "var(--space-3)",
+                }}
+              >
+                Headerless bleed
+              </div>
+            ),
+          });
+          ctx.reflect.get("sidebarSections")?.registerCard?.({
+            id: "bleed-titled",
+            title: "Live preview",
+            padding: false,
+            component: () => (
+              <div
+                data-bleed-body="titled"
+                style={{
+                  minHeight: "6rem",
+                  background: "var(--surface-sidebar-selected)",
+                  color: "var(--text-sidebar-selected)",
+                  padding: "var(--space-3)",
+                }}
+              >
+                Titled bleed
+              </div>
+            ),
+          });
+        }
       },
     },
   },
@@ -657,8 +775,10 @@ export const fixturePlugins: readonly BundledPlugin[] = [
                   trailing?: "none" | "short" | "long";
                   aside?: AsideSize;
                   hold?: boolean;
-                  /** Each task gets its own workspace, as a task page does. */
-                  task?: string;
+                  /** The message the trailing card is about. */
+                  source?: WorkspaceMessageTarget;
+                  /** Each item gets its own workspace, as an item page does. */
+                  item?: string;
                 })
               : undefined;
           // A page confirming its target holds replies until it releases them.
@@ -695,21 +815,30 @@ export const fixturePlugins: readonly BundledPlugin[] = [
               trailing: _,
               aside: __,
               hold: ___,
-              task: ____,
+              item: ____,
+              source: _____,
               ...target
             } = params;
             return target;
           }, [params]);
-          // Approving removes the card in place, as a plugin's decision does.
+          // Approving removes the card in place, as a plugin's own card does.
           const [approved, setApproved] = useState<string>();
+          const workspace = useRef<ConversationWorkspaceHandle>(null);
+          const source = params?.source;
           const card = useMemo(
             () =>
               trailing &&
               trailing !== approved &&
-              trailingCard(trailingBrief(trailing), () =>
-                setApproved(trailing),
+              trailingCard(
+                trailingBrief(trailing),
+                () => setApproved(trailing),
+                source &&
+                  (() => {
+                    if (!workspace.current?.openMessage(source))
+                      window.fixtureOpenSourceRefused = true;
+                  }),
               ),
-            [trailing, approved],
+            [trailing, approved, source],
           );
           useEffect(() => {
             if (connection.status === "ready" && Workspace && params)
@@ -751,14 +880,15 @@ export const fixturePlugins: readonly BundledPlugin[] = [
               <div style={{ flex: 1, minHeight: 0 }}>
                 <Workspace
                   id={
-                    params.task
-                      ? `reader-fixture:${params.task}`
+                    params.item
+                      ? `reader-fixture:${params.item}`
                       : "reader-fixture"
                   }
                   session={connection.session}
                   scope={connection.scope}
                   label="Transcript fixture"
                   target={target as PageTabTarget}
+                  ref={workspace}
                   {...(held ? { replyHold: true } : {})}
                   {...(card ? { trailing: card } : {})}
                   {...(asideSize
@@ -1022,8 +1152,13 @@ export const fixturePlugins: readonly BundledPlugin[] = [
     },
     enabledByDefault: false,
     module: {
-      inject: ["pages"],
+      inject: ["pages", "shortcuts"],
       apply(ctx) {
+        const observed = { commands: 0, mounts: 0 };
+        window.fixtureReload = observed;
+        ctx.shortcuts.onReload?.(() => {
+          observed.commands++;
+        });
         let counts = { first: 0, second: 0 };
         const listeners = new Set<() => void>();
         const subscribe = (listener: () => void) => {
@@ -1043,6 +1178,9 @@ export const fixturePlugins: readonly BundledPlugin[] = [
           title: string;
           navigation?: PageNavigation;
         }) {
+          useEffect(() => {
+            observed.mounts++;
+          }, []);
           const snapshot = useSyncExternalStore(subscribe, () => counts);
           const [consume, setConsume] = useState(true);
           const [draft, setDraft] = useState("");

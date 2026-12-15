@@ -306,13 +306,21 @@ export function createAgentMemories(
           owned.signal.throwIfAborted();
           const signal = owned.signal;
           const listing = memoryListing(
-            await retryRead((signal) => {
-              // Each attempt starts its own listing.
+            await retryRead(async (signal) => {
+              // Each attempt starts its own listing and takes pages only until
+              // it settles: a source may deliver a page after its answer (Tauri
+              // sends a large channel message in a second round trip), and
+              // that page must not turn a finished read back into loading.
               const merge = mergePage(cached);
-              return source(agent, signal, undefined, (page) => {
-                if (signal.aborted || !available()) return;
-                publish({ status: "loading", listing: merge(page) });
-              });
+              let open = true;
+              try {
+                return await source(agent, signal, undefined, (page) => {
+                  if (!open || signal.aborted || !available()) return;
+                  publish({ status: "loading", listing: merge(page) });
+                });
+              } finally {
+                open = false;
+              }
             }, signal),
           );
           signal.throwIfAborted();

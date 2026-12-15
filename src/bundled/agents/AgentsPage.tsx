@@ -20,6 +20,7 @@ import {
 import { ConfigHistoryRow } from "../../features/agents/AgentConfigHistoryRow";
 import { usePanelSplit } from "../../features/panels/usePanelSplit";
 import { AgentDetails, useSyncLine } from "./AgentDetails";
+import { ProfileArchiveNotice } from "../profiles/ProfileArchiveNotice";
 import { communityDestination } from "../../features/communities/destination";
 import { communityIcon } from "../../features/communities/community-icon";
 import { communityName } from "../../features/communities/names";
@@ -28,6 +29,7 @@ import type {
   Membership,
 } from "../../features/communities/service";
 import { PanelWorkspace } from "../../features/panels/PanelWorkspace";
+import { PaneShownScope } from "../../features/panels/pane-shown";
 import { AgentMessageButton } from "./AgentMessageButton";
 import { ProviderDialog } from "./ProviderDialog";
 // Agents, teams, and marketplace, with creation and import from their menus.
@@ -86,7 +88,7 @@ import { useRelayConnection } from "../../features/relay/react";
 import type { RelaySession } from "../../features/relay/session";
 import {
   readSnapshot,
-  type SharedDefinition,
+  type SnapshotDefinition,
 } from "../../features/agents/agent-share";
 import { useDefaultAgent } from "../../features/solo/default-agent";
 import { useBestieChoice } from "./BestieChoice";
@@ -98,6 +100,7 @@ import { SettingsSectionLink } from "../../features/navigation/SettingsSectionLi
 import {
   BrainIcon,
   CheckIcon,
+  CircleNotchIcon,
   DotsThreeIcon,
   DownloadIcon,
   GearIcon,
@@ -132,6 +135,11 @@ import {
 import { PanelHeader } from "../../shared/design-system/ui/PanelHeader";
 import { SplitButton } from "../../shared/design-system/ui/SplitButton";
 import { Tabs } from "../../shared/design-system/ui/Tabs";
+import { SearchField } from "../../shared/design-system/ui/SearchField";
+import {
+  sharedCatalog,
+  useSharedCatalog,
+} from "../../features/agents/shared-catalog";
 import { Textarea } from "../../shared/design-system/ui/Textarea";
 import { Tooltip } from "../../shared/design-system/ui/Tooltip";
 import {
@@ -217,6 +225,13 @@ export function AgentsPage({
   const [tab, setTab] = useState<Tab>("yours");
   const [sharedSelection, setSharedSelection] =
     useState<SharedAgentSelection>();
+  // The Marketplace's search, kept as you switch tabs.
+  const [marketplaceQuery, setMarketplaceQuery] = useState("");
+  const catalog = useSharedCatalog(
+    connection.status === "ready"
+      ? sharedCatalog(connection.session)
+      : undefined,
+  );
   const sharedTrigger = useRef<HTMLButtonElement | null>(null);
   const shared =
     connection.status === "ready" &&
@@ -740,6 +755,23 @@ export function AgentsPage({
       historyActive(params, route),
     );
   };
+  // This page opens only agents in its own list, and asks before leaving
+  // unsaved edits.
+  const canOpenOwned = (target: string) => !!find(profileKey(target));
+  const openOwned = (target: string) => {
+    const pubkey = profileKey(target);
+    return !!find(pubkey) && browse(pubkey);
+  };
+  const notice = (pubkey: string, hidden?: boolean) =>
+    connection.status === "ready" ? (
+      <ProfileArchiveNotice
+        session={connection.session}
+        pubkey={pubkey}
+        canOpen={canOpenOwned}
+        open={openOwned}
+        hidden={hidden}
+      />
+    ) : undefined;
   const panel = selected ? (
     selected.unfinished || selected.place === "elsewhere" ? (
       <AgentPeek
@@ -751,6 +783,7 @@ export function AgentsPage({
         onClose={closePanel}
         onRemoved={() => removed(selected.pubkey)}
         openSettings={openSettings}
+        notice={notice(selected.pubkey)}
       />
     ) : (
       <AgentDetails
@@ -806,11 +839,13 @@ export function AgentsPage({
             : undefined
         }
         onRemoved={() => removed(selected.pubkey)}
-        openLink={(target) => {
-          const pubkey = profileKey(target);
-          return !!find(pubkey) && browse(pubkey);
-        }}
-        canOpenLink={(target) => !!find(profileKey(target))}
+        openLink={openOwned}
+        canOpenLink={canOpenOwned}
+        notice={
+          connection.status === "ready"
+            ? (hidden) => notice(selected.pubkey, hidden)
+            : undefined
+        }
         openSettings={openSettings}
         openConversation={conversationOpener(
           navigator,
@@ -836,6 +871,29 @@ export function AgentsPage({
             toolbarAction &&
             !(tab === "teams" && editing) &&
             (tab === "teams" ? newTeamMenu : newAgentMenu)}
+          {tab === "marketplace" && connection.status === "ready" && (
+            <div className={styles.marketplaceSearch}>
+              <SearchField
+                variant="capsule"
+                label="Search Marketplace"
+                placeholder="Name, creator, or what it does"
+                value={marketplaceQuery}
+                onValueChange={setMarketplaceQuery}
+                trailing={
+                  marketplaceQuery.trim() ? (
+                    <span className="grid w-7 place-items-center">
+                      {catalog.loading && (
+                        <CircleNotchIcon
+                          size={16}
+                          className="motion-safe:animate-spin"
+                        />
+                      )}
+                    </span>
+                  ) : undefined
+                }
+              />
+            </div>
+          )}
         </div>
         <section
           id={`agents-${tab}`}
@@ -847,6 +905,7 @@ export function AgentsPage({
           ) : tab === "marketplace" ? (
             <AgentBrowse
               relay={relay}
+              query={marketplaceQuery}
               selectedId={shared?.agent.id}
               onSelect={(selection, trigger) => {
                 sharedTrigger.current = trigger;
@@ -958,24 +1017,26 @@ export function AgentsPage({
           >
             {split.handle}
             <Panel flat aria-label="Agent profile">
-              <PanelWorkspace
-                focusOnMount={false}
-                adoptSelection={selected.pubkey}
-                value={selected.pubkey}
-                select={() => {}}
-                items={[
-                  {
-                    id: selected.pubkey,
-                    label: selected.name,
-                    content: (
-                      <AgentSaveState value={reportUnsaved}>
-                        {panel}
-                      </AgentSaveState>
-                    ),
-                    close: closePanel,
-                  },
-                ]}
-              />
+              <PaneShownScope shown={tab === "yours"}>
+                <PanelWorkspace
+                  focusOnMount={false}
+                  adoptSelection={selected.pubkey}
+                  value={selected.pubkey}
+                  select={() => {}}
+                  items={[
+                    {
+                      id: selected.pubkey,
+                      label: selected.name,
+                      content: (
+                        <AgentSaveState value={reportUnsaved}>
+                          {panel}
+                        </AgentSaveState>
+                      ),
+                      close: closePanel,
+                    },
+                  ]}
+                />
+              </PaneShownScope>
             </Panel>
           </aside>
         )}
@@ -1670,6 +1731,7 @@ function AgentPeek({
   onClose,
   onRemoved,
   openSettings,
+  notice,
 }: {
   agents: Agents;
   agent: Agent;
@@ -1678,19 +1740,22 @@ function AgentPeek({
   onClose(): void;
   onRemoved(): void;
   openSettings: ((section: string) => void) | undefined;
+  /** Status text under the identity, such as an archive notice. */
+  notice?: ReactNode;
 }) {
   const [finishing, setFinishing] = useState(false);
-  const [error, setError] = useState("");
+  const [error, setError] = useState<unknown>("");
   const finish = async () => {
     setFinishing(true);
     setError("");
     try {
       await agents.finish(agent.pubkey);
     } catch (reason) {
-      setError(message(reason));
+      setError(reason);
     }
     setFinishing(false);
   };
+  const SetupErrorAction = type?.SetupErrorAction;
   return (
     <div className={styles.sideBody}>
       <PeekIdentity
@@ -1698,6 +1763,7 @@ function AgentPeek({
         detail={summaryOf(agent, type)}
         onClose={onClose}
       />
+      {notice}
       {agent.place === "elsewhere" ? (
         <p className="m-0 text-body-sm text-secondary">
           {type && !type.remote ? (
@@ -1727,9 +1793,15 @@ function AgentPeek({
           >
             Finish setup
           </Button>
-          {error && (
+          {!!error && (
             <p role="alert" className="m-0 text-body-sm text-danger">
-              {error}
+              {message(error)}
+              {SetupErrorAction && (
+                <>
+                  {" "}
+                  <SetupErrorAction error={error} />
+                </>
+              )}
             </p>
           )}
           <AgentDelete agents={agents} agent={agent} onRemoved={onRemoved} />
@@ -2525,7 +2597,7 @@ function FileImport({
 }) {
   const input = useRef<HTMLInputElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
-  const [shared, setShared] = useState<SharedDefinition>();
+  const [shared, setShared] = useState<SnapshotDefinition>();
   const [error, setError] = useState("");
   const read = async (file: File) => {
     setError("");

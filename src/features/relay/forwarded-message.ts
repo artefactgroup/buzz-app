@@ -34,6 +34,9 @@ export function snapshotMessage(
     const { edited: _edited, ...unedited } = row;
     return {
       ...snapshot,
+      // Pin legacy ownership so media from the new note stays the sender's.
+      attachmentUrls:
+        snapshot.attachmentUrls ?? row.attachments.map(({ url }) => url),
       mentionLabels: displayedMentionLabels(
         {
           ...unedited,
@@ -108,9 +111,7 @@ export function forwardQuote(snapshot: ForwardSnapshot): string {
     .join("\n")}`;
 }
 export function forwardBody(snapshot: ForwardSnapshot, note: string): string {
-  return [literal(note.trim()), forwardQuote(snapshot)]
-    .filter(Boolean)
-    .join("\n\n");
+  return [note.trim(), forwardQuote(snapshot)].filter(Boolean).join("\n\n");
 }
 export function forwardTag(snapshot: ForwardSnapshot): string[] {
   return [FORWARD_TAG, "1", JSON.stringify(snapshot)];
@@ -200,7 +201,22 @@ export function readForward(
       createdAt: value.createdAt,
       content: value.content,
       ...(value.attachmentUrls ? { attachmentUrls: value.attachmentUrls } : {}),
-      mentionLabels: value.mentionLabels,
+      // A copy's names are the ones that bound; it can't claim verification.
+      mentionLabels: value.mentionLabels?.map(
+        ({
+          id,
+          names,
+          handle,
+        }: {
+          id: string;
+          names: string[];
+          handle?: string;
+        }) => ({
+          id,
+          names,
+          ...(handle ? { handle } : {}),
+        }),
+      ),
       emoji: value.emoji,
       ...(value.workflow ? { workflow: true } : {}),
     };

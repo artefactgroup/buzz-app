@@ -10,6 +10,7 @@ import {
   LinkLabelContext,
   LinkContentContext,
   LinkChannelKindContext,
+  LinkCommunityOriginContext,
 } from "../../features/conversation/LinkLabelContext";
 
 function textOf(markup: string) {
@@ -298,4 +299,35 @@ it("keeps the icon with the whole first character of a label", () => {
     "👩🏽‍💻",
   );
   expect(container.textContent).toBe("👩🏽‍💻-builders");
+});
+
+it("renders same-community HTTPS /open/ links as Buzz links and leaves other origins as web", () => {
+  const origin = "https://community.example";
+  const event = "a".repeat(64);
+  const root = "b".repeat(64);
+  const sameThread = `${origin}/open/message?channel=general&id=${event}&thread=${root}`;
+  const otherThread = `https://other.example/open/message?channel=general&id=${event}&thread=${root}`;
+
+  expect(linkKind(sameThread, origin)).toBe("thread");
+  expect(linkKind(sameThread, "https://other.example")).toBe("web");
+  expect(linkKind(sameThread)).toBe("web");
+
+  const sameMarkup = renderToStaticMarkup(
+    <LinkCommunityOriginContext value={origin}>
+      <LinkLabelContext value="Alice in #general">
+        <LinkLabel href={sameThread} />
+      </LinkLabelContext>
+    </LinkCommunityOriginContext>,
+  );
+  expect(sameMarkup).toContain('data-link-kind="thread"');
+  expect(sameMarkup).toContain("tabler-icon-message-2");
+  expect(textOf(sameMarkup)).toBe("Alice in #general");
+
+  const otherMarkup = renderToStaticMarkup(
+    <LinkCommunityOriginContext value={origin}>
+      <LinkLabel href={otherThread} />
+    </LinkCommunityOriginContext>,
+  );
+  expect(otherMarkup).toContain('data-link-kind="web"');
+  expect(otherMarkup).toContain("tabler-icon-world");
 });

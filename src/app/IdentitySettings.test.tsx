@@ -392,7 +392,11 @@ const tenEvents: SignInEnding[] = [
     reason: "not-confirmed",
     failure: "storage-busy",
   },
-  { at: "2026-01-06T12:00:00Z", reason: "signed-out", failure: null },
+  {
+    at: "2026-01-06T12:00:00Z",
+    reason: "unusable",
+    failure: "dpop-refused",
+  },
   { at: "2026-01-07T13:00:00Z", reason: "expired", failure: null },
 ];
 
@@ -427,7 +431,9 @@ it("lists recent sign-in events closed, after the account's actions, newest firs
   const rows = within(events).getAllByRole("listitem");
   expect(rows.map((row) => row.textContent)).toEqual([
     expect.stringMatching(/^Sign-in expiredRecorded .+$/),
-    expect.stringMatching(/^Signed out on this deviceRecorded .+$/),
+    expect.stringMatching(
+      /^Saved sign-in couldn’t be usedRecorded .+The server didn’t accept this computer’s secure key\.$/,
+    ),
     expect.stringMatching(
       /^Sign-in check couldn’t finishRecorded .+Secure storage was busy\.$/,
     ),
@@ -1050,7 +1056,13 @@ it("a key with no receipt here that the account shows backed up says nothing abo
   );
   fi.request.mockImplementation(async ({ path }) => accountResponse(path));
   mount();
-  await waitFor(() => expect(fi.request).toHaveBeenCalledTimes(2));
+  await waitFor(() =>
+    expect(
+      fi.request.mock.calls.filter(([{ path }]) =>
+        path.endsWith("/nsec-backups/status"),
+      ),
+    ).toHaveLength(1),
+  );
   await act(async () => {
     await Promise.allSettled(
       fi.request.mock.results.map((result) => result.value),
@@ -1220,7 +1232,13 @@ it("shows a confirmed key as backed up when the account read fails", async () =>
   const { fi, mount } = accountFixture(confirmedAt(1, { status: "idle" }));
   fi.request.mockRejectedValue(new Error("Offline"));
   mount();
-  await waitFor(() => expect(fi.request).toHaveBeenCalledTimes(2));
+  await waitFor(() =>
+    expect(
+      fi.request.mock.calls.filter(([{ path }]) =>
+        path.endsWith("/nsec-backups/status"),
+      ),
+    ).toHaveLength(1),
+  );
   await act(async () => {
     await Promise.allSettled(
       fi.request.mock.results.map((result) => result.value),
@@ -1270,7 +1288,13 @@ it.each([
       accountResponse(path, linked, backups),
     );
     mount();
-    await waitFor(() => expect(fi.request).toHaveBeenCalledTimes(2));
+    await waitFor(() =>
+      expect(
+        fi.request.mock.calls.filter(([{ path }]) =>
+          path.endsWith("/nsec-backups/status"),
+        ),
+      ).toHaveLength(1),
+    );
     await act(async () => {
       await Promise.allSettled(
         fi.request.mock.results.map((result) => result.value),
@@ -2130,10 +2154,11 @@ it("shows only the account's linked backed-up key when it differs from this devi
   expect(screen.queryByText(/Last active|Checking activity/)).toBeNull();
   expect(screen.queryByRole("radio")).toBeNull();
   // Reads only: nothing that could unlink a key.
-  expect(fi.request.mock.calls.map(([{ path }]) => path)).toEqual([
-    expect.stringMatching(/\/nostr-identities\/current$/),
-    expect.stringMatching(/\/nsec-backups\/status$/),
-  ]);
+  expect(
+    fi.request.mock.calls.every(([{ path }]) =>
+      /\/(?:nostr-identities\/current|nsec-backups\/status)$/.test(path),
+    ),
+  ).toBe(true);
 });
 
 it("rechecks the account after backup completes without adding a duplicate same-key row", async () => {
@@ -2143,12 +2168,24 @@ it("rechecks the account after backup completes without adding a duplicate same-
     accountResponse(path, viewer, backups),
   );
   mount();
-  await waitFor(() => expect(fi.request).toHaveBeenCalledTimes(2));
+  await waitFor(() =>
+    expect(
+      fi.request.mock.calls.filter(([{ path }]) =>
+        path.endsWith("/nsec-backups/status"),
+      ),
+    ).toHaveLength(1),
+  );
   await act(async () => {});
   expect(screen.queryByText(/^Backed-up key/)).toBeNull();
   backups = [viewer];
   host.push(at(2, { status: "complete" }));
-  await waitFor(() => expect(fi.request).toHaveBeenCalledTimes(4));
+  await waitFor(() =>
+    expect(
+      fi.request.mock.calls.filter(([{ path }]) =>
+        path.endsWith("/nsec-backups/status"),
+      ),
+    ).toHaveLength(2),
+  );
   await act(async () => {
     await Promise.allSettled(
       fi.request.mock.results.map((result) => result.value),
@@ -2189,7 +2226,13 @@ it.each(["success", "failure"] as const)(
     const action = badge.getByRole("button", { name: "Retry backup" });
     try {
       await userEvent.click(action);
-      await waitFor(() => expect(fi.request).toHaveBeenCalledTimes(4));
+      await waitFor(() =>
+        expect(
+          fi.request.mock.calls.filter(([{ path }]) =>
+            path.endsWith("/nsec-backups/status"),
+          ),
+        ).toHaveLength(2),
+      );
       expect(action).toBeDisabled();
       expect(action).toHaveAttribute("aria-busy", "true");
       expect(badge.getByRole("button", { name: /^Back$/ })).toHaveFocus();
@@ -2224,7 +2267,13 @@ it("discards a failed account lookup after the session changes", async () => {
     throw new Error("Retired lookup failed");
   });
   mount();
-  await waitFor(() => expect(fi.request).toHaveBeenCalledTimes(2));
+  await waitFor(() =>
+    expect(
+      fi.request.mock.calls.filter(([{ path }]) =>
+        path.endsWith("/nsec-backups/status"),
+      ),
+    ).toHaveLength(1),
+  );
   act(() => fi.publish({ status: "signed-out", revision: "retired" }));
   await act(async () => {
     release();

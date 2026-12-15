@@ -12,7 +12,10 @@ import {
   within,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import type { KnownCommunities } from "../../features/communities/service";
+import type {
+  KnownCommunities,
+  Membership,
+} from "../../features/communities/service";
 import { HostService, type HostResponse } from "../../features/host/service";
 import { SettingsCardsService } from "../../features/settings/service";
 import { PanelsService } from "../../features/panels/service";
@@ -34,6 +37,7 @@ import { PluginRuntime } from "../../plugins/runtime";
 import type { PluginInfo } from "../../plugins/types";
 import manifest from "./manifest.json";
 import { deferred } from "./test-helpers";
+import { LINK_REFUSAL_GUIDANCE } from "./link-outcomes";
 import { communityFixture } from "./agents/community-testing";
 import { stubAvatarBrowserApis } from "../../features/agents/avatar-testing";
 import { federatedFixture } from "../../features/federated-identity/testing";
@@ -46,7 +50,11 @@ async function settingsOverview() {
 const native = vi.hoisted(() => ({ isTauri: () => true, invoke: vi.fn() }));
 vi.mock("@tauri-apps/api/core", () => native);
 stubAvatarBrowserApis();
-function provideKnownCommunities(root: Context, viewer: string) {
+function provideKnownCommunities(
+  root: Context,
+  viewer: string,
+  memberships: Membership[] = [],
+) {
   const knownCommunities: KnownCommunities = {
     snapshot: () => ({
       status: "ready",
@@ -55,7 +63,7 @@ function provideKnownCommunities(root: Context, viewer: string) {
       sync: { known: [], outbox: [] },
       viewer,
       selected: null,
-      memberships: [],
+      memberships,
     }),
     subscribe: vi.fn(() => vi.fn()),
     pending: () => [],
@@ -831,7 +839,10 @@ it("signs in through the native NIP-FI session in an FI build, with no OAuth or 
   root.provide("federatedIdentity", identity.service);
   const navigation = { open: vi.fn(async () => ({ status: "opened" })) };
   root.provide("navigation", navigation as never);
-  provideKnownCommunities(root, community.viewer);
+  // Decisions answer in a community the build's sign-in server covers.
+  provideKnownCommunities(root, community.viewer, [
+    { id: "wss://relay.example", name: "Relay" },
+  ]);
   const service = provideAgents(root, community);
   // The native service owns inventory; this Settings test supplies its snapshot.
   const saved = {
@@ -903,16 +914,26 @@ it("signs in through the native NIP-FI session in an FI build, with no OAuth or 
     // Decisions name the native session; its token stays in native.
     const [provider] = decisions.providers();
     if (!provider) throw new Error("Missing FI Decisions provider");
-    expect(decisions.backend()).toBe("block.builderlab/builderlab");
+    expect(decisions.backend("wss://relay.example")).toBe(
+      "block.builderlab/builderlab",
+    );
     const question = {
       timeoutMs: 30_000,
       state: "test",
-      community: "wss://buzz.example.com",
+      community: "wss://relay.example",
       questions: { a: { type: "yes_no" as const, instructions: "test" } },
     };
     await expect(
       provider.decide(question, { signal: new AbortController().signal }),
     ).resolves.toMatchObject({ outcome: "answered" });
+    // A community no Builderlab serves is not Builderlab's to answer.
+    expect(provider.status("wss://buzz.example.com")).toBe("needs-setup");
+    await expect(
+      provider.decide(
+        { ...question, community: "wss://buzz.example.com" },
+        { signal: new AbortController().signal },
+      ),
+    ).resolves.toEqual({ outcome: "failed", reason: "missing_credentials" });
     expect(native.invoke).toHaveBeenCalledWith("decide", {
       backend: "builderlab",
       request: question,
@@ -1177,12 +1198,15 @@ it.for([
       expect(screen.queryByText("a@example.com")).not.toBeInTheDocument();
       expect(document.body).not.toHaveTextContent("private-token");
       // A sign-in Builderlab allows decisions for offers Builderlab as a
-      // decision provider. It answers, since the user chose no other.
+      // decision provider in the communities its server covers. It answers
+      // there, since the user chose no other.
       const [provider] = decisions.providers();
       expect(provider?.key).toBe("block.builderlab/builderlab");
-      expect(provider?.status()).toBe("ready");
-      expect(decisions.backend()).toBe("block.builderlab/builderlab");
-      expect(decisions.status()).toBe("ready");
+      expect(provider?.status("wss://relay.example")).toBe("ready");
+      expect(decisions.backend("wss://relay.example")).toBe(
+        "block.builderlab/builderlab",
+      );
+      expect(decisions.status("wss://relay.example")).toBe("ready");
       // Sign-in also checks the account's linked Buzz identity, and the
       // account's community list follows through the same native session:
       // the complete list is read once. The card's Communities section reads
@@ -2005,6 +2029,111 @@ it("uses one development-server login for the Settings account, hosting and remo
     await community.dispose();
   }
   expect(close).toHaveBeenCalled();
+});
+
+it("explains a refused sign-in link in Settings until a later link succeeds", async () => {
+  const viewer = "01".repeat(32);
+  native.invoke.mockImplementation(async (command) => {
+    if (command === "identity_restore") return viewer;
+    if (command === "identity_sign_builderlab_binding") return {};
+    if (command.startsWith("nsec_backup_")) return;
+    throw new Error(`Unexpected command ${command}`);
+  });
+  const refused = deferred<HostResponse>();
+  let attempts = 0;
+  const identity = fiBuild(async (url) => {
+    if (url.endsWith("/me"))
+      return reply({ subject: "account", expires_at: "2999-01-01T00:00:00Z" });
+    const unlinked = { error: { code: "missing_mapping", setup_needed: true } };
+    if (url.endsWith("/nostr-identities/current"))
+      return ++attempts === 1 ? refused.promise : reply(unlinked);
+    // The retry is the communities card's Connect, which now links.
+    // A challenge for another site is never signed.
+    if (url.endsWith("/nostr-identities/challenge"))
+      return reply({ challenge_id: "c", origin: "https://builderlab.example" });
+    if (url.endsWith("/nostr-identities/verify"))
+      return reply({ identity: { pubkey_hex: viewer } });
+    if (url.endsWith("/known-communities/list"))
+      return reply({ communities: [] });
+    if (url.endsWith("/communities/list")) return reply(unlinked);
+    throw new Error(`Unexpected request ${url}`);
+  });
+  const root = new Context();
+  const runtime = new PluginRuntime(root, fiPlugin);
+  new HostService(root);
+  provideApps(root);
+  const cards = new SettingsCardsService(root);
+  new DecisionsService(root, localStorage);
+  new SpeechService(root, localStorage);
+  const community = communityFixture(null);
+  const open = vi.fn();
+  root.provide("relay", community.relay as never);
+  root.provide("navigation", { open } as never);
+  root.provide("federatedIdentity", identity.service);
+  provideKnownCommunities(root, community.viewer);
+  provideAgents(root, community);
+  try {
+    runtime.reconcile([
+      {
+        manifest: { ...manifest, apiVersion: 1 },
+        source: "bundled",
+        revision: "bundled",
+        enabled: true,
+        previous: null,
+        reloadable: false,
+        error: null,
+      },
+    ]);
+    await waitFor(() => expect(cards.snapshot()).toHaveLength(1));
+    const card = cards.snapshot()[0];
+    if (!card) throw new Error("Missing Builderlab settings card");
+    const Card = card.component;
+    const mounted = render(<Card active={() => true} />);
+    await userEvent.click(
+      screen.getByRole("button", { name: "Sign in with builderlab.example" }),
+    );
+    await screen.findByRole("button", { name: "Manage account" });
+    // The settings view need not be open when the sign-in link fails.
+    mounted.unmount();
+    await act(async () =>
+      refused.resolve({
+        ...reply({ error: { code: "pubkey_already_bound" } }),
+        status: 409,
+      }),
+    );
+    render(<Card active={() => true} />);
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      LINK_REFUSAL_GUIDANCE,
+    );
+    await userEvent.click(
+      screen.getByRole("button", { name: "Open Communities" }),
+    );
+    // Recovery stays reachable inside a management section, and ends the
+    // shared sign-in where Identity confirms it.
+    await userEvent.click(
+      screen.getByRole("button", { name: "Sign out in Identity" }),
+    );
+    expect(open).toHaveBeenCalledWith(
+      expect.objectContaining({ section: "identity" }),
+    );
+    expect(identity.service.snapshot().status).toBe("signed-in");
+
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Connect Buzz identity" }),
+    );
+    await waitFor(() =>
+      expect(screen.queryByText(LINK_REFUSAL_GUIDANCE)).not.toBeInTheDocument(),
+    );
+    expect(
+      screen.queryByRole("button", { name: "Sign out in Identity" }),
+    ).not.toBeInTheDocument();
+  } finally {
+    refused.resolve(reply({}));
+    cleanup();
+    await runtime.dispose();
+    await root.fiber.dispose();
+    await community.dispose();
+  }
 });
 
 it("alerts on an expired connection and opens Connections from the alert", async () => {

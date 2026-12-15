@@ -6,7 +6,7 @@ import { usageOn } from "../../features/agents/standalone-sessions";
 // conversation. Pi answers with the in-process Buzz tools.
 import { isTauri } from "@tauri-apps/api/core";
 import { pubkeyOf } from "../../features/agents/membership";
-import { ownerReads, readyOwnerReads } from "../../features/agents/reads";
+import { ownerReads, readyAgentReads } from "../../features/agents/reads";
 import { repositoriesContext } from "../../features/communities/repositories";
 import type { PluginModule } from "../../plugins/api";
 import { PiLogoIcon } from "../../shared/design-system/icons";
@@ -58,7 +58,7 @@ export const apply: PluginModule["apply"] = (ctx) => {
     // providers, as the runner sends every turn without the gateway.
     upstreamFor(HARNESS) ? GATEWAY_SEAM : undefined,
     (agent, signal, channelId, what) =>
-      readyOwnerReads(
+      readyAgentReads(
         agents.relay(agent.key),
         agent,
         signal,

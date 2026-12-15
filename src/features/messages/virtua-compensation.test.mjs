@@ -35,7 +35,7 @@ function setup({
   } = new Function(
     "navigator",
     "getComputedStyle",
-    `${helper}${core};return {store:b,layout:k,driver:G};`,
+    `${helper}${core};return {store:b,layout:T,driver:G};`,
   )({ platform, vendor, maxTouchPoints: touch, userAgent: agent }, () => ({
     direction,
   }));
@@ -96,7 +96,7 @@ function setup({
   store.h(4, 500); // measured viewport
   store.h(1, offset); // observed native scrolling
   const driver = createDriver(store, sizes, horizontal);
-  driver.U({}, viewport);
+  driver.N({}, viewport);
   return {
     store,
     sizes,
@@ -146,7 +146,7 @@ it("does not defer while scrolling or interrupt without a correction", () => {
   c.prepend();
   expect(c.calls).toHaveLength(1);
   expect(c.store.t()).toBe(4000);
-  expect(c.store.M()[0]).toBe(0);
+  expect(c.store.C()[0]).toBe(0);
 });
 
 it("buffers both sides while a shift freezes the scroll direction", () => {
@@ -180,7 +180,7 @@ it("buffers below a shift frozen upward without letting those rows move the read
     expect(c.calls.map((call) => call.options.top ?? null)).toEqual(
       top === null ? [] : [top],
     );
-    c.driver.R();
+    c.driver.U();
   }
 });
 
@@ -204,7 +204,7 @@ it("preserves absolute edge correction and RTL axis normalization", () => {
         priority: "important",
       },
     ]);
-    c.driver.R();
+    c.driver.U();
   }
 });
 
@@ -227,7 +227,7 @@ it.each(["MacIntel", "Linux x86_64"])(
           behavior: "instant",
         },
       });
-      c.driver.R();
+      c.driver.U();
     }
   },
 );
@@ -249,7 +249,7 @@ it("passes imperative interior and end targets directly without rounding", async
       behavior: "instant",
     });
   }
-  c.driver.R();
+  c.driver.U();
 });
 
 it("restores exact value and priority after overlapping corrections without touching the other axis", () => {
@@ -270,14 +270,14 @@ it("restores immediately on dispose and permits a fresh lifecycle", () => {
   const c = setup();
   c.style.setProperty(c.axis, "auto");
   c.prepend();
-  c.driver.R();
+  c.driver.U();
   expect(c.style.getPropertyValue(c.axis)).toBe("auto");
   expect(c.style.getPropertyPriority(c.axis)).toBe("");
   expect(vi.getTimerCount()).toBe(0);
-  c.driver.U({}, c.viewport);
+  c.driver.N({}, c.viewport);
   c.prepend(60);
   expect(c.calls.at(-1).overflow).toBe("hidden");
-  c.driver.R();
+  c.driver.U();
   expect(c.style.getPropertyValue(c.axis)).toBe("auto");
 });
 
@@ -303,7 +303,7 @@ it("interrupts positive and negative resize compensation at the same production 
         priority: "important",
       },
     ]);
-    c.driver.R();
+    c.driver.U();
   }
 });
 
@@ -321,7 +321,7 @@ it("does not change the imperative scheduler's smooth or instant scrolling polic
       top: 900,
       behavior: smooth ? "smooth" : "instant",
     });
-    c.driver.R();
+    c.driver.U();
     vi.clearAllTimers();
   }
 });
@@ -351,7 +351,7 @@ it("takes the absolute path for an integer offset at a fractional end when rows 
     },
   ]);
   expect(c.viewport.scrollTop).toBe(1420); // not the clamp plus the shrink again
-  c.driver.R();
+  c.driver.U();
 });
 
 it("lands at exact top when total scroll range is 1px instead of overriding to the end", () => {
@@ -369,7 +369,7 @@ it("lands at exact top when total scroll range is 1px instead of overriding to t
     },
   ]);
   expect(c.viewport.scrollTop).toBe(0);
-  c.driver.R();
+  c.driver.U();
 });
 
 it("keeps relative shrink compensation within 1px of the modeled end instead of snapping down", () => {
@@ -390,7 +390,7 @@ it("keeps relative shrink compensation within 1px of the modeled end instead of 
   });
   expect(c.calls[0].options.top).toBeCloseTo(-0.4, 10);
   expect(c.viewport.scrollTop).toBeCloseTo(1499.1, 10);
-  c.driver.R();
+  c.driver.U();
 });
 
 it.each([
@@ -415,7 +415,7 @@ it.each([
       },
     ]);
     expect(c.viewport.scrollTop).toBe(offset - 80);
-    c.driver.R();
+    c.driver.U();
   },
 );
 
@@ -474,7 +474,7 @@ it("a prepend whose rows measure after scroll-end still keeps the former first r
   c.store.h(3, [[3, 120]]);
   c.driver.te();
   expect(c.calls.at(-1).options).toEqual({ top: 10, behavior: "instant" });
-  c.driver.R();
+  c.driver.U();
 });
 
 // Sizes apply as each observer delivery arrives, so a second correction can
@@ -491,7 +491,7 @@ it("a correction before the previous jump's scroll event includes that jump", ()
     { top: -10, behavior: "instant" },
   ]);
   expect(c.viewport.scrollTop).toBe(1990);
-  c.driver.R();
+  c.driver.U();
 });
 
 it("a correction after a clamp and before the previous jump's scroll event lands once", () => {
@@ -509,7 +509,7 @@ it("a correction after a clamp and before the previous jump's scroll event lands
     { top: 3450, behavior: "instant" },
   ]);
   expect(c.viewport.scrollTop).toBe(3450);
-  c.driver.R();
+  c.driver.U();
 });
 
 it("fractional corrections on an integer scroll offset do not accumulate drift", () => {
@@ -524,7 +524,7 @@ it("fractional corrections on an integer scroll offset do not accumulate drift",
     c.viewport.dispatchEvent(new Event("scroll"));
   }
   expect(c.viewport.scrollTop).toBe(2002);
-  c.driver.R();
+  c.driver.U();
 });
 
 it("a deferred shift waits through unrelated and partial measurement batches", () => {
@@ -556,7 +556,7 @@ it("a deferred shift waits through unrelated and partial measurement batches", (
   c.store.h(3, [[22, 150]]);
   c.driver.te();
   expect(c.calls).toEqual([]);
-  c.driver.R();
+  c.driver.U();
 });
 
 it("a prepend measured inside the scroll-end window keeps stock shift policy and then returns to native policy", () => {
@@ -581,7 +581,7 @@ it("a prepend measured inside the scroll-end window keeps stock shift policy and
   c.store.h(3, [[22, 150]]);
   c.driver.te();
   expect(c.calls).toEqual([]);
-  c.driver.R();
+  c.driver.U();
 });
 
 it("a prepend whose rows are not mounted ends its shift at scroll-end as before", () => {
@@ -605,7 +605,7 @@ it("a prepend whose rows are not mounted ends its shift at scroll-end as before"
   c.store.h(3, [[19, 110]]);
   c.driver.te();
   expect(c.calls.at(-1).options).toEqual({ top: 10, behavior: "instant" });
-  c.driver.R();
+  c.driver.U();
 });
 
 for (const [name, config, deferred] of [
@@ -625,7 +625,7 @@ for (const [name, config, deferred] of [
     }
     expect(c.calls.at(-1).overflow).toBe("");
     expect(c.store.t()).toBe(4000);
-    c.driver.R();
+    c.driver.U();
   });
 }
 
@@ -666,7 +666,7 @@ it("applies one correction per shift jump and per measurement batch, none from s
   c.driver.te();
   expect(c.calls).toHaveLength(2);
   expect(vi.getTimerCount()).toBe(0); // no Chromium overflow toggle to restore
-  c.driver.R();
+  c.driver.U();
 });
 
 it("keeps the same rows mounted when a page lands before a flushed correction's scroll event", () => {
@@ -691,7 +691,7 @@ it("keeps the same rows mounted when a page lands before a flushed correction's 
   c.store.h(1, c.viewport.scrollTop); // the scroll event: the range is live again
   // Inside the held range: the rows it kept mounted stay, nothing remounts.
   expect(c.store.$(1600)).toEqual([29, 59]);
-  c.driver.R();
+  c.driver.U();
 });
 
 it("holds the top rows when a removal past the held range lands before a flushed correction's scroll event", () => {
@@ -716,7 +716,7 @@ it("holds the top rows when a removal past the held range lands before a flushed
   // the corrected offset to the top and the live range lies in the held one.
   c.store.h(1, 0);
   expect(c.store.$(1600)).toEqual([0, 21]);
-  c.driver.R();
+  c.driver.U();
 });
 
 // A flushed correction holds the mounted range until its own scroll event. A
@@ -742,7 +742,7 @@ it("releases a flushed correction's held range at scroll-end when another write 
   vi.advanceTimersByTime(150); // the driver's inferred scroll-end
   expect(c.store.T()).toBe(false);
   expect(c.store.$(200)).toEqual([7, 16]);
-  c.driver.R();
+  c.driver.U();
 });
 
 it("keeps a jump's held range when scroll-end fires before the jump's scroll event", () => {
@@ -757,7 +757,7 @@ it("keeps a jump's held range when scroll-end fires before the jump's scroll eve
   vi.advanceTimersByTime(10);
   expect(c.store.T()).toBe(false);
   expect(c.store.$(1600)).toEqual([7, 39]);
-  c.driver.R();
+  c.driver.U();
 });
 
 it("re-renders at scroll-end for a held range even when the direction is already idle", () => {
@@ -771,10 +771,10 @@ it("re-renders at scroll-end for a held range even when the direction is already
   c.store.$(200);
   c.driver.te();
   const renders = vi.fn();
-  c.store.L(1, renders);
+  c.store.M((flag) => flag & 1 && renders());
   c.store.h(2);
   expect(renders).toHaveBeenCalledTimes(1);
-  c.driver.R();
+  c.driver.U();
 });
 
 it.each([
@@ -791,15 +791,15 @@ it.each([
     c.resize([
       { target: c.viewport, contentRect: { height: 600, width: 600 } },
     ]);
-    expect(c.store.k()).toBe(1700);
+    expect(c.store.O()).toBe(1700);
     expect(c.store.o()).toBe(600);
     const [first, last] = c.store.$(0);
     expect(first).toBe(17);
     expect(last).toBeGreaterThanOrEqual(19);
     // The queued event then carries no new offset.
     c.viewport.dispatchEvent(new Event("scroll"));
-    expect(c.store.k()).toBe(1700);
-    c.driver.R();
+    expect(c.store.O()).toBe(1700);
+    c.driver.U();
   },
 );
 
@@ -829,7 +829,7 @@ it.each(["wheel", "touchmove", "keydown", "pointerdown"])(
     c.store.h(3, [[20, 140]]);
     await vi.advanceTimersByTimeAsync(0);
     expect(c.viewport.scrollTop).toBe(1640);
-    c.driver.R();
+    c.driver.U();
   },
 );
 
@@ -841,27 +841,27 @@ it.each(["input", "dispose"])(
     c.calls.length = 0;
     c.store.h(3, [[19, 120]]); // queue the replay, but do not run it yet
     if (cancel === "input") c.viewport.dispatchEvent(new Event("wheel"));
-    else c.driver.R();
+    else c.driver.U();
     await vi.advanceTimersByTimeAsync(0);
     expect(c.calls).toEqual([]);
-    if (cancel === "input") c.driver.R();
+    if (cancel === "input") c.driver.U();
   },
 );
 
 it("removes cancellation listeners on disposal and reattaches on remount", async () => {
   const c = setup({ platform: "Linux x86_64", offset: 0 });
   const remove = vi.spyOn(c.viewport, "removeEventListener");
-  c.driver.R();
+  c.driver.U();
   for (const type of ["wheel", "touchmove", "keydown", "pointerdown"])
     expect(remove).toHaveBeenCalledWith(type, expect.any(Function), true);
-  c.driver.U({}, c.viewport);
+  c.driver.N({}, c.viewport);
   await c.driver.ee(null, { offset: 1500 });
   c.viewport.dispatchEvent(new Event("wheel"));
   c.calls.length = 0;
   c.store.h(3, [[19, 120]]);
   await vi.advanceTimersByTimeAsync(0);
   expect(c.calls).toEqual([]);
-  c.driver.R();
+  c.driver.U();
 });
 
 it("reports actual correction writes separately from coalesced reader movement", () => {
@@ -878,7 +878,7 @@ it("reports actual correction writes separately from coalesced reader movement",
   expect(c.viewport.scrollTop).toBe(3210);
   c.driver.te();
   expect(corrections).toHaveLength(1);
-  c.driver.R();
+  c.driver.U();
 });
 
 it("reports clamped fractional correction offsets, not requested deltas", () => {
@@ -895,5 +895,5 @@ it("reports clamped fractional correction offsets, not requested deltas", () => 
   c.driver.te();
   expect(corrections).toEqual([{ before: 1490, after: c.viewport.scrollTop }]);
   expect(c.viewport.scrollTop).toBe(1410);
-  c.driver.R();
+  c.driver.U();
 });

@@ -1,3 +1,8 @@
+import {
+  chooseCanvasMode,
+  openCanvasSource,
+  openCanvasHistory,
+} from "./canvas-controls.mjs";
 import { verifyEvent } from "nostr-tools";
 import { openPage } from "./navigation.mjs";
 import { test, expect } from "./fixture.mjs";
@@ -10,7 +15,7 @@ test.use({
 // Browser-only contract: retained native editor selection, modal hit-testing,
 // focus return, responsive layout, and the real session/outbox/signer wiring.
 // Pagination/race/error matrices stay in component and capability tests.
-test("Canvas history previews and restores without losing the editor draft", async ({
+test("Canvas restores a revision directly from the diff", async ({
   page,
   app,
 }, testInfo) => {
@@ -89,7 +94,7 @@ test("Canvas history previews and restores without losing the editor draft", asy
     view.getByRole("heading", { name: "Current notes", exact: true }),
   ).toBeVisible();
   await expect(view).toBeFocused();
-  await dialog.getByRole("tab", { name: "Edit", exact: true }).click();
+  await openCanvasSource(dialog);
   const editor = dialog.getByRole("textbox", {
     name: "Canvas Markdown",
     exact: true,
@@ -97,8 +102,59 @@ test("Canvas history previews and restores without losing the editor draft", asy
   await expect(editor).toHaveValue("# Current notes");
   await editor.fill("My unsaved draft");
   await editor.evaluate((element) => element.setSelectionRange(3, 10));
-  await dialog.getByRole("tab", { name: "History", exact: true }).click();
-  await expect(dialog.getByRole("radio")).toHaveCount(2);
+  const versions = dialog.getByRole("button", {
+    name: "Version history",
+    exact: true,
+  });
+  await expect(versions).toContainText(/ago|just now/);
+  await expect(versions).not.toContainText("Last edited");
+  await versions.click();
+  const revisionMenu = page.getByRole("menu", { name: "Version history" });
+  await expect(
+    revisionMenu.getByText("Last edited", { exact: true }),
+  ).toBeVisible();
+  await expect(revisionMenu.getByRole("menuitem")).toHaveCount(3);
+  const olderVersion = revisionMenu.getByRole("menuitem").nth(1);
+  const confirmation = page.getByRole("dialog", {
+    name: "Restore this version?",
+    exact: true,
+  });
+  await olderVersion.click();
+  const preview = confirmation.getByRole("region", {
+    name: "Changes from current version",
+  });
+  await expect(
+    preview.getByText("Saved Canvas", { exact: true }),
+  ).toBeVisible();
+  await expect(
+    preview.getByText("Selected version", { exact: true }),
+  ).toBeVisible();
+  await expect(
+    preview
+      .getByRole("region", { name: "Saved Canvas", exact: true })
+      .getByText("# Current notes", { exact: true }),
+  ).toBeVisible();
+  await expect(
+    preview
+      .getByRole("region", { name: "Selected version", exact: true })
+      .getByText("# Earlier notes", { exact: true }),
+  ).toBeVisible();
+  await confirmation.screenshot({
+    path: testInfo.outputPath("canvas-version-diff.png"),
+  });
+  await confirmation
+    .getByRole("button", { name: "Cancel", exact: true })
+    .click();
+  await expect(confirmation).toHaveCount(0);
+  await expect(editor).toHaveValue("My unsaved draft");
+  expect(writes).toHaveLength(0);
+  await openCanvasHistory(dialog);
+  await expect(
+    dialog.getByRole("combobox", { name: "Canvas mode" }),
+  ).toHaveText("Saved versions");
+  await chooseCanvasMode(dialog, "Viewing");
+  await expect(view).toBeVisible();
+  await openCanvasHistory(dialog);
   await dialog.getByRole("radio").last().click();
   const changes = dialog.getByRole("region", {
     name: "Changes from current version",
@@ -121,17 +177,13 @@ test("Canvas history previews and restores without losing the editor draft", asy
     exact: true,
   });
   await restore.click();
-  const confirmation = page.getByRole("dialog", {
-    name: "Restore this version?",
-    exact: true,
-  });
   await expect(
-    confirmation.getByRole("button", { name: "Restore version", exact: true }),
+    confirmation.getByRole("button", { name: "Cancel", exact: true }),
   ).toBeFocused();
   await page.mouse.click(8, 8);
   await expect(confirmation).toHaveCount(0);
   await expect(restore).toBeFocused();
-  await dialog.getByRole("tab", { name: "Edit", exact: true }).click();
+  await openCanvasSource(dialog);
   await expect(editor).toHaveValue("My unsaved draft");
   expect(
     await editor.evaluate((element) => [
@@ -139,36 +191,47 @@ test("Canvas history previews and restores without losing the editor draft", asy
       element.selectionEnd,
     ]),
   ).toEqual([3, 10]);
-  await dialog.getByRole("tab", { name: "History", exact: true }).click();
-  await dialog.getByRole("radio").last().click();
-  await restore.click();
-  await confirmation
-    .getByRole("button", { name: "Restore version", exact: true })
-    .click();
+  await dialog.getByRole("button", { name: "Markdown source" }).click();
+  await versions.click();
+  await olderVersion.click();
+  // Another editor saves while the confirmation is open.
+  head = app.sign({
+    kind: 40100,
+    content: "# Concurrent notes",
+    tags: [["h", "alpha"]],
+    created_at: 1700000002,
+  });
+  events.unshift(head);
+  const confirmRestore = confirmation.getByRole("button", {
+    name: "Restore",
+    exact: true,
+  });
+  await confirmRestore.click();
+  await expect(confirmation.getByRole("alert")).toContainText("Canvas changed");
+  await expect(preview).toContainText("# Concurrent notes");
+  expect(writes).toHaveLength(0);
+  // The publish handler verifies the retry's expected-revision tag.
+  await confirmRestore.click();
   await expect(confirmation).toHaveCount(0);
-  await expect(dialog.getByRole("status")).toHaveText(
-    "Version restored as a new revision.",
-  );
   await expect(
-    dialog.getByRole("button", { name: "Refresh history" }),
-  ).toBeFocused();
+    view.getByRole("heading", { name: "Earlier notes" }),
+  ).toBeVisible();
+  await expect(view).toBeFocused();
   expect(writes).toHaveLength(1);
   expect(head.content).toBe(old.content);
-  await dialog.getByRole("tab", { name: "Edit", exact: true }).click();
-  await expect(editor).toHaveValue("My unsaved draft");
   await expect(
     dialog.getByRole("button", { name: "Save Canvas", exact: true }),
-  ).toBeDisabled();
-  await expect(dialog.getByRole("alert")).toContainText(
-    "unsaved draft is kept",
-  );
+  ).toHaveCount(0);
+  await versions.click();
+  await expect(revisionMenu.getByRole("menuitem")).toHaveCount(5);
+  await page.keyboard.press("Escape");
   await page.evaluate(() => {
     localStorage.setItem("buzz-appearance.v1", "dark");
     document.documentElement.dataset.colorMode = "dark";
   });
   await page.setViewportSize({ width: 390, height: 844 });
-  await dialog.getByRole("tab", { name: "History", exact: true }).click();
-  await expect(dialog.getByRole("radio")).toHaveCount(3);
+  await openCanvasHistory(dialog);
+  await expect(dialog.getByRole("radio")).toHaveCount(4);
   await dialog.screenshot({
     path: testInfo.outputPath("canvas-history-narrow.png"),
   });
@@ -252,8 +315,8 @@ for (const outcome of ["saved", "failed after moving focus"]) {
       });
       await expect(view).toHaveText("Saved");
       await expect(view).toBeFocused();
-      const edit = canvas.getByRole("tab", { name: "Edit", exact: true });
-      await edit.click();
+
+      await openCanvasSource(canvas);
       const editor = canvas.getByRole("textbox", {
         name: "Canvas Markdown",
         exact: true,
@@ -278,7 +341,7 @@ for (const outcome of ["saved", "failed after moving focus"]) {
       ).toHaveCount(0);
       await openCanvas();
       await expect(view).toBeVisible();
-      await edit.click();
+      await openCanvasSource(canvas);
       await expect(editor).toBeEditable();
       await editor.focus();
       reconcile = true;

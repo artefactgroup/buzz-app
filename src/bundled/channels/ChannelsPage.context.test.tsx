@@ -135,10 +135,14 @@ function page(filter: ReadFilter, history: readonly RelayEvent[]) {
 }
 
 /** Channels with alpha's thread root beyond its head page, or, with
- * `root: false`, absent from its history. Alpha's older pages wait for
- * `release()`. A `cached` session has only alpha's saved head until
- * `connect()`. */
-async function channelsPage({ root = true, cached = false } = {}) {
+ * `root: false`, absent from its history. Alpha's older pages, and with
+ * `holdHead` its head too, wait for `release()`. A `cached` session has only
+ * alpha's saved head until `connect()`. */
+async function channelsPage({
+  root = true,
+  cached = false,
+  holdHead = false,
+} = {}) {
   const { viewer, authority, reply, newer, channels } = fixture;
   const alpha = [...(root ? [fixture.root] : []), reply, ...newer];
   const held: ((error?: Error) => void)[] = [];
@@ -156,8 +160,7 @@ async function channelsPage({ root = true, cached = false } = {}) {
       // An older page's background aux read is served without waiting.
       if (
         channelId === "alpha" &&
-        window.until !== undefined &&
-        !window.include_aux
+        (window.until === undefined ? holdHead : !window.include_aux)
       )
         await new Promise<void>((resolve, reject) =>
           held.push((error) => (error ? reject(error) : resolve())),
@@ -358,6 +361,26 @@ it("holds the list from the visit's start, then reveals the root beside the thre
       },
     }),
   );
+});
+
+it("opens a reply's thread from its hint without waiting for the channel's head", async () => {
+  const h = await channelsPage({ holdHead: true });
+  h.go(
+    h.visit(
+      h.target("alpha", {
+        messageId: fixture.reply.id,
+        threadRootId: fixture.root.id,
+      }),
+      "visit",
+    ),
+  );
+  await vi.waitFor(() => expect(h.held).toHaveLength(1));
+  try {
+    expect(await screen.findByText("Thread reply")).toBeInTheDocument();
+    expect(h.session.channels.window("alpha").status).toBe("loading");
+  } finally {
+    await h.release();
+  }
 });
 
 it("shows a thread's root in its channel with the thread closed, from the thread's channel link", async () => {

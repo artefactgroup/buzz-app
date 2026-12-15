@@ -7,7 +7,14 @@ import type { ProfileQueries } from "./profile-directory";
 export function selectProfiles(
   queries: ProfileQueries,
   ids: readonly string[],
-  previous: ReadonlyMap<string, Profile> = new Map(),
+  {
+    previous = new Map(),
+    retain = true,
+  }: {
+    previous?: ReadonlyMap<string, Profile> | undefined;
+    /** Broad, offscreen inventories can observe without protecting entries. */
+    retain?: boolean;
+  } = {},
 ) {
   let snapshot = previous;
   const read = () => {
@@ -27,11 +34,14 @@ export function selectProfiles(
   return {
     snapshot: read,
     subscribe(listener: () => void) {
-      return queries.subscribe(() => {
-        const old = snapshot;
-        read();
-        if (snapshot !== old) listener();
-      });
+      return queries.subscribe(
+        () => {
+          const old = snapshot;
+          read();
+          if (snapshot !== old) listener();
+        },
+        retain ? ids : undefined,
+      );
     },
   };
 }

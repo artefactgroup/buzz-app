@@ -35,7 +35,7 @@ pub(crate) fn canonical_relay(value: &str) -> Result<String> {
 }
 pub(crate) fn agent_id(pubkey: &str, relay: &str) -> String {
     use sha2::{Digest, Sha256};
-    format!("{pubkey}-{:x}", Sha256::digest(relay.as_bytes()))
+    format!("{pubkey}-{}", hex::encode(Sha256::digest(relay.as_bytes())))
 }
 // Executable instructions must remain visible in both the preview and persisted config.
 // Emoji joiners/selectors are allowed only when they compose visible emoji.

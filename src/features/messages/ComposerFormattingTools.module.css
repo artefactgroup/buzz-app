@@ -1,6 +1,6 @@
 .tools {
   display: flex;
-  flex: 1;
+  flex: 1 1 var(--composer-tools-basis, 0%);
   min-width: 0;
   position: relative;
   min-height: var(--size-control-sm);

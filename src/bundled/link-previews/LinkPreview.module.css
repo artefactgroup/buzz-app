@@ -1,21 +1,5 @@
-/* The shared card owns surface, edge, hover and focus; this lays out its
- * content: a leading tile, then the title and site, centred
- * so a page with only a title still sits balanced. `--preview-media` comes
- * from `THUMBNAIL_REM`, which images are resampled to. */
-.layout {
-  display: flex;
-  align-items: stretch;
-  gap: var(--space-2);
-  height: var(--preview-media);
-  overflow: hidden;
-}
-.body {
-  display: grid;
-  align-content: center;
-  gap: var(--space-half);
-  min-width: 0;
-  flex: 1;
-}
+/* `SmallCard` lays out the card; this draws its caption: the site name,
+ * then the domain. */
 .site {
   display: flex;
   min-width: 0;
@@ -65,69 +49,8 @@
 .registered > :last-child {
   flex-shrink: 0;
 }
-.title {
-  display: -webkit-box;
-  overflow: hidden;
-  color: var(--text-link);
-  font-size: var(--text-body-sm);
-  font-weight: var(--type-weight-medium);
-  line-height: var(--text-body-sm--line-height);
-  letter-spacing: var(--text-body-sm--letter-spacing);
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 1;
-  overflow-wrap: anywhere;
-}
-.title.fallback {
+/* The address shown until the page is read. */
+.fallback {
   color: var(--text-subtle);
   font-weight: var(--type-weight-normal);
-}
-.media {
-  flex-shrink: 0;
-  overflow: hidden;
-  width: var(--preview-media);
-  height: var(--preview-media);
-  /* Concentric with the card: its corner less the padding between them. */
-  display: grid;
-  place-items: center;
-  border-radius: var(--content-card-inner-radius);
-  background: var(--affordance-subtle);
-  color: var(--text-subtle);
-}
-/* On a very tight card the tile would crowd out the domain, so the text
- * keeps the room. The card's height doesn't change. */
-@container link-preview (max-width: 16rem) {
-  .media {
-    display: none;
-  }
-}
-.media img {
-  display: block;
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-}
-/* Holds the card and its remove control, which can't sit inside the link. */
-.frame {
-  position: relative;
-  container: link-preview / inline-size;
-  display: block;
-  width: 24rem;
-  max-width: 100%;
-}
-.dismiss {
-  position: absolute;
-  top: var(--space-1);
-  right: var(--space-1);
-}
-/* Keyboard focus shows it too, but not focus a click or an opening popover
- * placed there, or a pointer would see two at once. */
-@media (hover: hover) and (pointer: fine) {
-  .frame:not(:hover, :has(:focus-visible)) .dismiss {
-    opacity: 0;
-  }
-}
-/* The remove control sits over the title line, so the title stops short of
- * it and the domain line keeps its full width. */
-.frame[data-dismissible] .title {
-  padding-right: var(--space-4);
 }

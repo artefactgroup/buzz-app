@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { test, expect } from "./fixture.mjs";
 import { openPage, selectSettingsSection, sendOnlyTo } from "./navigation.mjs";
 
@@ -650,4 +651,510 @@ test("shared receipt inspection cannot delete another window's journal entry", a
     }
   });
   expect(ids).toEqual(["first", "second"]);
+});
+
+// Reaches the interrupted state: the queue marked its saved row as sending,
+// then the window closed before the real Outbox IndexedDB write committed.
+async function interruptedRow(page, context, app) {
+  const pdf = Buffer.from("%PDF-1.4\n% interrupted follow-up\n%%EOF\n");
+  const hash = createHash("sha256").update(pdf).digest("hex");
+  let uploadCount = 0;
+  context.on("request", (request) => {
+    if (/\/api\/relay\/.*\/?upload(\?.*)?$/.test(request.url())) uploadCount++;
+  });
+  await context.route(/\/api\/relay\/.*\/?upload(\?.*)?$/, (route) =>
+    route.fulfill({
+      contentType: "application/json",
+      body: JSON.stringify({
+        url: `/media/${hash}.pdf`,
+        type: "application/pdf",
+        size: pdf.length,
+        sha256: hash,
+      }),
+    }),
+  );
+  await context.addInitScript(() => {
+    // Refuses the next write of a queued row on demand.
+    const setItem = Storage.prototype.setItem;
+    Storage.prototype.setItem = function (key, value) {
+      if (window.failRowWrite && key.includes("follow-up:")) {
+        window.failRowWrite = false;
+        throw new DOMException("Storage is full", "QuotaExceededError");
+      }
+      return setItem.call(this, key, value);
+    };
+    const put = IDBObjectStore.prototype.put;
+    IDBObjectStore.prototype.put = function (value, ...rest) {
+      const request = put.call(this, value, ...rest);
+      if (
+        window.holdOutboxWrite &&
+        this.transaction.db.name === "buzz-outbox-v2" &&
+        this.name === "events" &&
+        JSON.stringify(value).includes("Interrupted row")
+      ) {
+        window.heldOutboxWrite = true;
+        // Keep a copy, as another window's Outbox could commit it later.
+        const copy = structuredClone(value);
+        const open = indexedDB.open("zz-held-outbox-write", 1);
+        open.onupgradeneeded = () => open.result.createObjectStore("held");
+        open.onsuccess = () => {
+          const tx = open.result.transaction("held", "readwrite");
+          tx.objectStore("held").put({ value: copy, rest }, "write");
+          tx.oncomplete = () => {
+            window.heldOutboxCopied = true;
+          };
+        };
+        // Keep the transaction busy so the write never commits.
+        const spin = () => {
+          this.count().onsuccess = spin;
+        };
+        spin();
+      }
+      return request;
+    };
+  });
+  const { editor, first } = await startWorkingAgent(page, app);
+  const form = editor.locator("xpath=ancestor::form");
+  await form.getByLabel("Choose attachments").setInputFiles({
+    name: "probe.pdf",
+    mimeType: "application/pdf",
+    buffer: pdf,
+  });
+  await expect(form.locator("[data-uploading]")).toHaveCount(0);
+  await editor.press("End");
+  await page.keyboard.insertText("Interrupted row");
+  await editor.press("Enter");
+  const sent = () =>
+    app.report.publications.filter(
+      ({ event }) =>
+        event.kind === 9 && event.content.includes("Interrupted row"),
+    );
+  await expect(
+    page.getByRole("region", { name: "Queued follow-ups" }),
+  ).toContainText("Interrupted row");
+  await page.evaluate(() => {
+    window.holdOutboxWrite = true;
+  });
+  await page.evaluate((id) => window.localAgentFixture.finish(id, true), first);
+  await expect
+    .poll(() =>
+      page.evaluate(
+        () => !!window.heldOutboxWrite && !!window.heldOutboxCopied,
+      ),
+    )
+    .toBe(true);
+  await expect
+    .poll(async () => (await savedRows(page)).map((row) => row?.sending))
+    .toEqual([true]);
+  await page.close({ runBeforeUnload: false });
+
+  const reopened = await context.newPage();
+  const form2 = await openChat(reopened, app);
+  const composer = form2.getByRole("textbox", {
+    name: "Message your agents",
+    exact: true,
+  });
+  const queue = reopened.getByRole("region", { name: "Queued follow-ups" });
+  const row = queue
+    .getByRole("listitem")
+    .filter({ hasText: "Interrupted row" });
+  await expect(row).toContainText("Sending was interrupted.");
+  await expect(row).toContainText("Attachment: probe.pdf");
+  const recover = row.getByRole("button", { name: "Recover queued message" });
+  await expect(recover).toBeEnabled();
+  await expect(
+    row.getByRole("button", { name: "Edit queued message" }),
+  ).toBeDisabled();
+  // Only Recover or Remove acts on it until it is recovered.
+  await expect(
+    row.getByRole("button", { name: "Send", exact: true }),
+  ).toBeDisabled();
+  return {
+    reopened,
+    composer,
+    queue,
+    row,
+    recover,
+    sent,
+    hash,
+    uploads: () => uploadCount,
+  };
+}
+
+const savedRows = (target) =>
+  target.evaluate(() =>
+    Object.keys(localStorage)
+      .filter((key) => key.includes("follow-up:"))
+      .map((key) => JSON.parse(localStorage.getItem(key) ?? "null")),
+  );
+
+// Every saved composer draft, by key, to show Recover leaves them alone.
+const savedDrafts = (target) =>
+  target.evaluate(() =>
+    Object.fromEntries(
+      Object.keys(localStorage)
+        .filter((key) => key.startsWith("buzz-view.v1:"))
+        .map((key) => [
+          JSON.parse(key.slice("buzz-view.v1:".length))[1],
+          localStorage.getItem(key),
+        ])
+        .filter(([key]) => key.startsWith("draft:")),
+    ),
+  );
+
+// Opens the Solo chat in a page of the same profile; returns its form.
+async function openChat(target, app) {
+  await target.goto(app.origin);
+  await openPage(target, "Messages");
+  const notice = target.getByRole("dialog", {
+    name: "Resume interrupted agent?",
+  });
+  if (await notice.isVisible())
+    await notice.getByRole("button", { name: "Don’t resume" }).click();
+  await target
+    .getByRole("navigation", { name: "Subscribed channels" })
+    .locator(`[data-solo-destination-id="${chat}"]`)
+    .click();
+  const composer = target.getByRole("textbox", {
+    name: "Message your agents",
+    exact: true,
+  });
+  await expect(composer).toBeVisible();
+  return composer.locator("xpath=ancestor::form");
+}
+
+// Real IndexedDB and page teardown: the queue marks its saved row as sending,
+// then the window closes before the Outbox write commits. Nothing reached the
+// Outbox or relay, so the saved row is the only copy of the text and upload.
+// Recover keeps that row, so the message is never copied into a draft.
+test("an interrupted Outbox write is recovered on its row, edited, and sent once with its upload", async ({
+  page,
+  context,
+  app,
+}, testInfo) => {
+  const { reopened, composer, queue, row, recover, sent, hash, uploads } =
+    await interruptedRow(page, context, app);
+  expect(uploads()).toBe(1);
+  await reopened.screenshot({ path: testInfo.outputPath("interrupted.png") });
+  await composer.click();
+  await reopened.keyboard.insertText("Keep my draft");
+  await expect
+    .poll(async () => Object.values(await savedDrafts(reopened)).join())
+    .toContain("Keep my draft");
+  const drafts = await savedDrafts(reopened);
+
+  // A refused row write leaves it interrupted, with the reason on the row.
+  await reopened.evaluate(() => {
+    window.failRowWrite = true;
+  });
+  await row.hover();
+  await recover.click();
+  await expect(row.getByRole("alert")).toHaveText(
+    "Could not save queued message delivery. Try again.",
+  );
+  await expect(recover).toBeEnabled();
+  expect((await savedRows(reopened)).map((row) => row.sending)).toEqual([true]);
+
+  await recover.click();
+  await expect(row).toContainText("Recovered. Send when ready.");
+  await expect(recover).toHaveCount(0);
+  await expect(row.getByRole("alert")).toHaveCount(0);
+  // Focus moves from the removed Recover button to the row's Edit.
+  await expect(
+    row.getByRole("button", { name: "Edit queued message" }),
+  ).toBeFocused();
+  const [recovered] = await savedRows(reopened);
+  // Saved still marked sending, so earlier builds keep holding it.
+  expect(recovered).toMatchObject({ sending: true, held: true });
+  expect(recovered.attachments).toEqual([
+    expect.objectContaining({ name: "probe.pdf", sha256: hash }),
+  ]);
+  await expect(composer).toHaveText("Keep my draft");
+  expect(await savedDrafts(reopened)).toEqual(drafts);
+  await reopened.screenshot({ path: testInfo.outputPath("recovered.png") });
+  expect(sent()).toHaveLength(0);
+
+  // Both windows keep it queued, held for Send, across reload and Edit.
+  const peer = await context.newPage();
+  await openChat(peer, app);
+  const peerQueue = peer.getByRole("region", { name: "Queued follow-ups" });
+  const peerRow = peerQueue
+    .getByRole("listitem")
+    .filter({ hasText: "Interrupted row" });
+  for (const target of [row, peerRow]) {
+    await expect(target).toContainText("Recovered. Send when ready.");
+    await expect(target).toContainText("Attachment: probe.pdf");
+  }
+  await peerRow.getByRole("button", { name: "Edit queued message" }).click();
+  const edit = peer.getByRole("textbox", { name: "Edit message", exact: true });
+  await expect(edit).toHaveText("Interrupted row");
+  await edit.fill("Interrupted row, checked");
+  await peer.getByRole("button", { name: "Save changes", exact: true }).click();
+  await expect(peerRow).toContainText("Interrupted row, checked");
+  await expect(row).toContainText("Interrupted row, checked");
+  await openChat(reopened, app);
+  await openChat(peer, app);
+  for (const target of [row, peerRow]) {
+    await expect(target).toContainText("Interrupted row, checked");
+    await expect(target).toContainText("Attachment: probe.pdf");
+    await expect(target).toContainText("Recovered. Send when ready.");
+  }
+  await expect(composer).toHaveText("Keep my draft");
+  expect(sent()).toHaveLength(0);
+
+  await row.getByRole("button", { name: "Send", exact: true }).click();
+  await expect(queue).toHaveCount(0);
+  await expect(peerQueue).toHaveCount(0);
+  await expect.poll(() => sent().length).toBe(1);
+  const [{ event }] = sent();
+  expect(event.content).toContain("Interrupted row, checked");
+  const imeta = event.tags.find(([name]) => name === "imeta") ?? [];
+  expect(imeta).toContain(`x ${hash}`);
+  expect(imeta).toContain("filename probe.pdf");
+  // The upload is reused, not sent again.
+  expect(uploads()).toBe(1);
+  await expect(composer).toHaveText("Keep my draft");
+  await reopened.screenshot({ path: testInfo.outputPath("sent.png") });
+  await expect.poll(() => sent().length).toBe(1);
+});
+
+// Recover writes only the queued row. Another page's saved draft, and this
+// page's, are never written, even when this page closes while recovering.
+test("Recover leaves every saved draft alone, also when its page closes mid-recovery", async ({
+  page,
+  context,
+  app,
+}) => {
+  const { reopened, composer, row, recover, sent, hash } = await interruptedRow(
+    page,
+    context,
+    app,
+  );
+  const other = Buffer.from("%PDF-1.4\n% the other window's draft\n%%EOF\n");
+  const otherHash = createHash("sha256").update(other).digest("hex");
+  const peer = await context.newPage();
+  await peer.route(/\/api\/relay\/.*\/?upload(\?.*)?$/, (route) =>
+    route.fulfill({
+      contentType: "application/json",
+      body: JSON.stringify({
+        url: `/media/${otherHash}.pdf`,
+        type: "application/pdf",
+        size: other.length,
+        sha256: otherHash,
+      }),
+    }),
+  );
+  let peerForm = await openChat(peer, app);
+  await peerForm.getByLabel("Choose attachments").setInputFiles({
+    name: "other-draft.pdf",
+    mimeType: "application/pdf",
+    buffer: other,
+  });
+  await expect(peerForm.locator("[data-uploading]")).toHaveCount(0);
+  await expect
+    .poll(async () => Object.values(await savedDrafts(reopened)).join())
+    .toContain(otherHash);
+  await expect(composer).toHaveText("");
+  const drafts = await savedDrafts(reopened);
+  await row.hover();
+  await recover.click();
+  await reopened.close({ runBeforeUnload: false });
+
+  const fresh = await context.newPage();
+  await openChat(fresh, app);
+  expect(await savedDrafts(fresh)).toEqual(drafts);
+  const [kept] = await savedRows(fresh);
+  expect(kept.attachments).toEqual([
+    expect.objectContaining({ name: "probe.pdf", sha256: hash }),
+  ]);
+  peerForm = await openChat(peer, app);
+  await expect(peerForm).toContainText("other-draft.pdf");
+  await expect(peerForm).not.toContainText("probe.pdf");
+  expect(sent()).toHaveLength(0);
+});
+
+test("another window's Recover moves focus from this window's Recover to Edit", async ({
+  page,
+  context,
+  app,
+}) => {
+  const { reopened, row, recover, sent } = await interruptedRow(
+    page,
+    context,
+    app,
+  );
+  // A refused Recover here keeps its button, focused.
+  await reopened.evaluate(() => {
+    window.failRowWrite = true;
+  });
+  await row.hover();
+  await recover.click();
+  await expect(row.getByRole("alert")).toHaveText(
+    "Could not save queued message delivery. Try again.",
+  );
+  await expect(recover).toBeFocused();
+  const peer = await context.newPage();
+  await openChat(peer, app);
+  const peerRow = peer
+    .getByRole("region", { name: "Queued follow-ups" })
+    .getByRole("listitem")
+    .filter({ hasText: "Interrupted row" });
+  await peerRow.hover();
+  await peerRow.getByRole("button", { name: "Recover queued message" }).click();
+  await expect(row).toContainText("Recovered. Send when ready.");
+  await expect(recover).toHaveCount(0);
+  await expect(
+    row.getByRole("button", { name: "Edit queued message" }),
+  ).toBeFocused();
+  await expect(reopened.getByRole("alert")).toHaveCount(0);
+  expect(sent()).toHaveLength(0);
+});
+
+// The hold is saved on the row, so a reload and an agent Resume keep it.
+test("a recovered row waits for its own Send through a reload and Resume", async ({
+  page,
+  context,
+  app,
+}) => {
+  const { reopened, composer, queue, row, recover, sent, hash } =
+    await interruptedRow(page, context, app);
+  await row.hover();
+  await recover.click();
+  await expect(row).toContainText("Recovered. Send when ready.");
+  expect(await savedRows(reopened)).toEqual([
+    expect.objectContaining({ sending: true, held: true }),
+  ]);
+  // A separate agent turn in the same Solo.
+  await composer.press("End");
+  await reopened.keyboard.insertText("Another request");
+  await composer.press("Enter");
+  // It queues behind the held row; its own Send starts the turn.
+  const another = queue
+    .getByRole("listitem")
+    .filter({ hasText: "Another request" });
+  await another.hover();
+  await another.getByRole("button", { name: "Send", exact: true }).click();
+  await expect
+    .poll(() =>
+      reopened.evaluate(() => window.localAgentFixture.pending().length),
+    )
+    .toBeGreaterThan(0);
+  expect(sent()).toHaveLength(0);
+  const turn = await reopened.evaluate(() =>
+    window.localAgentFixture.pending().at(-1),
+  );
+  await reopened.reload();
+  const notice = reopened.getByRole("dialog", {
+    name: "Resume interrupted agent?",
+  });
+  await expect(notice).toBeVisible();
+  await notice.getByRole("button", { name: "Resume", exact: true }).click();
+  await expect(notice).toBeHidden();
+  await openPage(reopened, "Messages");
+  await reopened
+    .getByRole("navigation", { name: "Subscribed channels" })
+    .locator(`[data-solo-destination-id="${chat}"]`)
+    .click();
+  await expect(row).toContainText("Recovered. Send when ready.");
+  await expect
+    .poll(() => reopened.evaluate(() => window.localAgentFixture.pending()))
+    .toContain(turn);
+  await reopened.evaluate(
+    (id) => window.localAgentFixture.finish(id, true),
+    turn,
+  );
+  expect(sent()).toHaveLength(0);
+  await expect(row).toContainText("Recovered. Send when ready.");
+  await expect(row).toContainText("Attachment: probe.pdf");
+
+  // A newly opened window holds it too.
+  const peer = await context.newPage();
+  await openChat(peer, app);
+  const peerRow = peer
+    .getByRole("region", { name: "Queued follow-ups" })
+    .getByRole("listitem")
+    .filter({ hasText: "Interrupted row" });
+  await expect(peerRow).toContainText("Recovered. Send when ready.");
+  // Still held after the turn ended: nothing sent it.
+  await expect(row).toContainText("Recovered. Send when ready.");
+  expect(sent()).toHaveLength(0);
+
+  await row.hover();
+  await row.getByRole("button", { name: "Send", exact: true }).click();
+  await expect.poll(() => sent().length).toBe(1);
+  await expect(queue).toHaveCount(0);
+  const [{ event }] = sent();
+  const imeta = event.tags.find(([name]) => name === "imeta") ?? [];
+  expect(imeta).toContain(`x ${hash}`);
+  expect(imeta).toContain("filename probe.pdf");
+});
+
+// The Outbox takes the row in another window after this one marked it
+// interrupted: Recover leaves it there and says where Retry is.
+test("Recover that finds another window's Outbox receipt points to Retry after a reload", async ({
+  page,
+  context,
+  app,
+}) => {
+  const { reopened, composer, row, recover, sent, hash, uploads } =
+    await interruptedRow(page, context, app);
+  // Commit the held write, as another window's Outbox would.
+  await reopened.evaluate(
+    () =>
+      new Promise((resolve, reject) => {
+        const held = indexedDB.open("zz-held-outbox-write", 1);
+        held.onsuccess = () => {
+          const read = held.result
+            .transaction("held")
+            .objectStore("held")
+            .get("write");
+          read.onsuccess = () => {
+            const { value, rest } = read.result;
+            const outbox = indexedDB.open("buzz-outbox-v2");
+            outbox.onsuccess = () => {
+              const tx = outbox.result.transaction("events", "readwrite");
+              tx.objectStore("events").put(value, ...rest);
+              tx.oncomplete = () => resolve(undefined);
+              tx.onerror = () => reject(tx.error);
+            };
+          };
+        };
+      }),
+  );
+  await row.hover();
+  await recover.click();
+  const notice = row.getByRole("alert");
+  await expect(notice).toContainText(
+    "already handed off for delivery in another window",
+  );
+  await expect(notice).toContainText("Reload to see it in the conversation");
+  await expect(notice).toContainText("use Retry there");
+  await expect(row).toContainText("Sending…");
+  // Send stays off while the Outbox owns it, so focus leaves the row for the
+  // composer.
+  const send = row.getByRole("button", { name: "Send", exact: true });
+  await expect(send).toBeDisabled();
+  await expect(composer).toBeFocused();
+  expect(sent()).toHaveLength(0);
+
+  await openChat(reopened, app);
+  // The row waits for that delivery instead of offering Recover again.
+  await expect(row).toContainText("Sending…");
+  await expect(
+    row.getByRole("button", { name: "Recover queued message" }),
+  ).toHaveCount(0);
+  const retry = reopened.getByRole("button", { name: "Retry", exact: true });
+  // Delivery feedback waits 10 seconds before offering Retry.
+  await expect(retry).toBeVisible({ timeout: 15_000 });
+  await expect(reopened.getByText("Delivery not yet confirmed")).toBeVisible();
+  await retry.click();
+  await expect.poll(() => sent().length).toBe(1);
+  const [{ event }] = sent();
+  const imeta = event.tags.find(([name]) => name === "imeta") ?? [];
+  expect(imeta).toContain(`x ${hash}`);
+  expect(uploads()).toBe(1);
+  // Once delivered, the queued row leaves for the conversation.
+  await expect(row).toHaveCount(0);
+  await expect.poll(() => savedRows(reopened)).toEqual([]);
+  expect(sent()).toHaveLength(1);
 });

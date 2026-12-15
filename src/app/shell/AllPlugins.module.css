@@ -83,7 +83,10 @@
 /* Pins mark what's pinned; an unpinned row's pin waits for the pointer or
    keyboard, so a long list doesn't read as a column of pins. Touch keeps it. */
 @media (hover: hover) and (pointer: fine) {
-  .row:not(:hover, :focus-within) .actions[data-unpinned] {
+  /* :focus-within shares its compound with .row so WebKit can key focus
+     invalidation by it; a bare one restyles the whole subtree of every
+     ancestor on each focus change. The repeated .row keeps the specificity. */
+  .row.row:where(:not(.row:hover, .row:focus-within)) .actions[data-unpinned] {
     opacity: 0;
   }
 }
@@ -135,4 +138,10 @@
   box-shadow: var(--shadow-sm);
   color: var(--text-standard);
   cursor: grabbing;
+}
+
+.manage {
+  flex: none;
+  padding: var(--space-1);
+  border-top: 1px solid var(--border-standard);
 }

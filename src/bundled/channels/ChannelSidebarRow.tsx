@@ -1,6 +1,10 @@
 import { FadingLabel } from "./FadingLabel";
+import { sidebarHome } from "./sidebar-sections";
 import { activeChannelRows } from "../../features/channel-navigation/active-channel-rows";
-import { TeamRowControlsContext } from "../../features/channel-navigation/RegionChannelGroup";
+import {
+  TeamRowControlsContext,
+  TeamRowTileAttentionContext,
+} from "../../features/channel-navigation/RegionChannelGroup";
 import {
   captureSidebarDeparture,
   recoverSidebarFocus,
@@ -22,6 +26,7 @@ import {
   type ChannelRowButton,
 } from "../../features/channel-navigation/ChannelNavigationState";
 import { placeAfterName } from "../../features/channel-navigation/place-after-name";
+import { keepPressedRowClick } from "../../features/channel-navigation/pressed-row-click";
 import { useIsPresent } from "motion/react";
 import {
   useCallback,
@@ -43,6 +48,7 @@ export function ChannelSidebarRow({
   tile,
   nameAccessory,
   title,
+  tooltip,
   badge,
   working = false,
   ordinary = false,
@@ -71,6 +77,8 @@ export function ChannelSidebarRow({
   nameAccessory?: ReactNode;
   /** Rendered in place of the channel name, which stays its text. */
   title?: ReactNode;
+  /** The tile's tooltip when `title` isn't plain text; else the title or name. */
+  tooltip?: string | undefined;
   badge?: ReactNode;
   /** Agents are working here; the badge reserves its own trailing space. */
   working?: boolean;
@@ -100,6 +108,9 @@ export function ChannelSidebarRow({
   // A Team row's controls: a tile has no name to follow.
   const teamRowControls = useContext(TeamRowControlsContext);
   const rowControls = tile ? undefined : teamRowControls;
+  // A Team tile shows why its group needs the viewer instead.
+  const teamRowAttention = useContext(TeamRowTileAttentionContext);
+  const tileAttention = tile ? teamRowAttention : undefined;
   // The selected row lends the channel menu's row buttons. Pointing at the
   // row or focusing its button reads their eligibility again, so a button can appear
   // or go away while the row is shown.
@@ -157,6 +168,14 @@ export function ChannelSidebarRow({
     };
   }, [channel.id, channel.channelType, present]);
   const presenceId = useId();
+  const attentionId = useId();
+  const describedBy =
+    [
+      presenceDescription ? presenceId : sharedDescription,
+      tileAttention && attentionId,
+    ]
+      .filter(Boolean)
+      .join(" ") || undefined;
   const activate = () => onSelect(channel.id);
   const soloActivation = useSoloRowActivation(
     navigation,
@@ -176,12 +195,15 @@ export function ChannelSidebarRow({
       data-working={working || undefined}
       aria-current={selected === channel.id ? "page" : undefined}
       data-card-held={held || undefined}
-      aria-describedby={presenceDescription ? presenceId : sharedDescription}
+      aria-describedby={describedBy}
       onPointerEnter={() => onPrepare(channel.id)}
       onFocus={() => {
         onPrepare(channel.id);
         if (rowButtonsLent) refresh();
       }}
+      onPointerDown={
+        sidebarHome(channel) === "channels" ? keepPressedRowClick : undefined
+      }
       {...(onRename ? soloActivation : { onClick: activate })}
       {...springLoaded}
       selected={selected === channel.id}
@@ -254,7 +276,7 @@ export function ChannelSidebarRow({
     />
   );
   if (tile) {
-    const name = typeof title === "string" ? title : channel.name;
+    const name = tooltip ?? (typeof title === "string" ? title : channel.name);
     return (
       <div
         className={styles.tileRow}
@@ -263,11 +285,26 @@ export function ChannelSidebarRow({
         data-selected={selected === channel.id || undefined}
       >
         {/* The activity popover owns the button, so the name hint sits around it. */}
-        <Tooltip content={name} hint="dock">
+        <Tooltip
+          content={tileAttention ? `${name} · ${tileAttention}` : name}
+          hint="dock"
+        >
           <span className={styles.tileTarget}>
             {wrapSelect ? wrapSelect(selectButton) : selectButton}
           </span>
         </Tooltip>
+        {tileAttention && (
+          <>
+            <span
+              className={styles.tileAttention}
+              data-tile-attention=""
+              aria-hidden="true"
+            />
+            <span className="sr-only" id={attentionId}>
+              {tileAttention}
+            </span>
+          </>
+        )}
         {presenceDescription && (
           <span className="sr-only" id={presenceId}>
             {presenceDescription}

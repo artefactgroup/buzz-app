@@ -492,6 +492,35 @@ it("keeps a community pending, sending nothing, until its server is known", asyn
   session.dispose();
 });
 
+it("keeps a community pending while the build's own server can't be read", () => {
+  const build = federatedFixture("build");
+  const peer = federatedFixture("peer");
+  const authority = peer.service.snapshot().authority;
+  if (!authority) throw new Error("Missing fixture authority");
+  build.publish({
+    status: "unavailable",
+    authority: null,
+    failure: "native-unavailable",
+  });
+  peer.publish({
+    status: "signed-in",
+    authority: { ...authority, id: "peer" },
+  });
+  const identity = { ...build.service, forCommunity: () => peer.service };
+  const relay = {
+    snapshot: () => ({}),
+    selected: () => "wss://team.peer.example",
+    subscribe: () => () => {},
+  };
+  const session = createNativeSession(identity);
+  const agents = followCommunity(session, identity, relay);
+  // Unknown, not absent: the build's session must not answer for the peer.
+  expect(agents.snapshot().status).toBe("pending");
+  expect(build.request).not.toHaveBeenCalled();
+  agents.dispose();
+  session.dispose();
+});
+
 it("names the build's site, else the selected server's origin, for usage and billing", () => {
   vi.stubEnv("VITE_BUZZ_BUILDERLAB_URL", "https://builderlab.example/app/");
   const session = {} as BuilderlabSession;

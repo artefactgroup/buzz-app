@@ -216,11 +216,12 @@ export function createSoloRegionFixture(viewer = "a".repeat(64)) {
       };
       for (const listener of relayListeners) listener();
     },
-    cache() {
+    cache(cached = true) {
+      const { cached: _, ...live } = connection;
       connection = {
-        ...connection,
+        ...live,
         generation: connection.generation + 1,
-        cached: true,
+        ...(cached ? { cached } : {}),
       };
       for (const listener of relayListeners) listener();
     },

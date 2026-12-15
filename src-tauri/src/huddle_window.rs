@@ -48,6 +48,8 @@ struct AudioDevice {
 struct Discussion {
     #[serde(default)]
     composer: Option<String>,
+    #[serde(default)]
+    community_origin: Option<String>,
     version: u64,
     history_limited: bool,
     status: String,
@@ -255,6 +257,7 @@ fn validate(view: &View) -> Result<()> {
             d.composer
                 .as_ref()
                 .is_some_and(|t| uuid::Uuid::parse_str(t).is_err())
+                || d.community_origin.as_ref().is_some_and(|o| o.len() > 2048)
                 || !matches!(d.status.as_str(), "loading" | "ready" | "error")
                 || d.error.as_ref().is_some_and(|e| e.len() > 8192)
                 || d.thread.as_ref().is_some_and(|t| !event_id(t))
@@ -816,6 +819,7 @@ mod tests {
         let mut presentation = view("00000000-0000-4000-8000-000000000001");
         presentation.discussion = Some(Discussion {
             composer: None,
+            community_origin: None,
             version: 1,
             history_limited: false,
             status: "ready".into(),

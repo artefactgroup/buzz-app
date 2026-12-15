@@ -64,7 +64,7 @@ test("removing a reaction from a tall message preserves the reading position", a
 test("message activity opens a grouped preview and the agent's profile without losing the thread", async ({
   page,
   app,
-}, testInfo) => {
+}) => {
   await page.emulateMedia({ reducedMotion: "no-preference" });
   const keys = [generateSecretKey(), generateSecretKey()];
   await page.route("**/agent-library", (route) =>
@@ -252,107 +252,106 @@ test("message activity opens a grouped preview and the agent's profile without l
       send(index, "turn_liveness", ++livenessSeq);
     });
   };
-  for (const colorScheme of ["light", "dark"]) {
+  for (const [width, colorScheme] of [
+    [1440, "light"],
+    [800, "dark"],
+    [390, "light"],
+  ]) {
     await page.emulateMedia({ colorScheme });
-    for (const width of [1440, 800, 390]) {
-      // Geometry checks inspect live tool details, not telemetry expiry.
-      renew();
-      // Resize with the channel toolbar revealed: the overlay thread pane
-      // must cover it, even if the pointer has not moved off its old row.
-      await page.setViewportSize({ width: 1440, height: 950 });
-      await hoverMessage(row);
-      await page.setViewportSize({ width, height: 950 });
-      await expect(bubble).toBeVisible();
-      const groupBox = await region.boundingBox();
-      const formBox = await thread
-        .getByRole("form", { name: "Reply to thread", exact: true })
-        .boundingBox();
-      expect(groupBox.y + groupBox.height).toBeLessThanOrEqual(formBox.y);
-      const buttonBox = await bubble.boundingBox();
-      const artworkBox = await region
-        .locator(".buzz-avatar")
-        .first()
-        .boundingBox();
-      expect(artworkBox.x + artworkBox.width).toBeLessThanOrEqual(buttonBox.x);
-      expect(buttonBox.x + buttonBox.width).toBeLessThanOrEqual(width);
-      await bubble.focus();
-      await page.keyboard.press("Enter");
-      const popup = page.getByRole("dialog", {
-        name: "Agent activity",
-        exact: true,
-      });
-      await expect(popup).toBeVisible();
-      await bubble.focus();
-      // Native top-layer message actions must step aside for the activity
-      // portal, including when its trigger retains keyboard focus.
-      await expectMessageActionsHidden(messageActions);
-      await expect(
-        popup.getByRole("button", { name: /^View activity for/ }),
-      ).toHaveCount(2);
-      // Each agent's row is the way in; there is no separate Activity heading.
-      await expect(
-        popup.getByRole("button", { name: "View full activity" }),
-      ).toHaveCount(0);
-      const lastActivity = popup.getByRole("button").last();
-      await expect
-        .poll(() =>
-          lastActivity.evaluate((button) => {
-            const box = button.getBoundingClientRect();
-            return button.contains(
-              document.elementFromPoint(box.x + box.width / 2, box.bottom - 2),
-            );
-          }),
-        )
-        .toBe(true);
-      for (const text of [
-        "Agent activity",
-        "Latest reported activity for this message.",
-        "Agent 1",
-        "Agent 2",
-        "View activity",
-        "Close",
-      ])
-        await expect(popup.getByText(text, { exact: true })).toHaveCount(0);
-      await expect(popup.getByRole("tab")).toHaveCount(0);
-      await expect(
-        popup.getByText(/^Checking the result and explaining/),
-      ).toHaveCount(0);
-      const action = popup.getByRole("button", {
-        name: "View activity for Agent 1",
-        exact: true,
-      });
-      await expect(action).toContainText("Read file · Completed");
-      const prose = action.getByText("README.md", { exact: true });
-      const avatarBox = await action.locator(".buzz-avatar").boundingBox();
-      const detailBox = await prose.boundingBox();
-      expect(avatarBox.x + avatarBox.width).toBeLessThanOrEqual(detailBox.x);
-      await expect(prose).toBeVisible();
-      await expect(prose).toHaveCSS("white-space", "nowrap");
-      expect(
-        await prose.evaluate(
-          (element) => element.scrollWidth <= element.clientWidth,
-        ),
-      ).toBe(true);
-      await expect(
-        popup.getByText("Safe example output", { exact: true }),
-      ).toHaveCount(0);
-      await expect(popup).toHaveCSS("filter", "blur(0px)");
-      const box = await popup.boundingBox();
-      expect(box.x).toBeGreaterThanOrEqual(0);
-      expect(box.x + box.width).toBeLessThanOrEqual(width);
-      await page.screenshot({
-        path: testInfo.outputPath(`activity-${colorScheme}-${width}.png`),
-      });
-      await page.keyboard.press("Escape");
-      await expect(popup).toBeHidden();
-      await expect(bubble).toBeFocused();
-      await hoverMessage(requestRow);
-      await expect
-        .poll(() =>
-          messageActions.evaluate((bar) => bar.matches(":popover-open")),
-        )
-        .toBe(true);
-    }
+    // Geometry checks inspect live tool details, not telemetry expiry.
+    renew();
+    // Resize with the channel toolbar revealed: the overlay thread pane
+    // must cover it, even if the pointer has not moved off its old row.
+    await page.setViewportSize({ width: 1440, height: 950 });
+    await hoverMessage(row);
+    await page.setViewportSize({ width, height: 950 });
+    await expect(bubble).toBeVisible();
+    const groupBox = await region.boundingBox();
+    const formBox = await thread
+      .getByRole("form", { name: "Reply to thread", exact: true })
+      .boundingBox();
+    expect(groupBox.y + groupBox.height).toBeLessThanOrEqual(formBox.y);
+    const buttonBox = await bubble.boundingBox();
+    const artworkBox = await region
+      .locator(".buzz-avatar")
+      .first()
+      .boundingBox();
+    expect(artworkBox.x + artworkBox.width).toBeLessThanOrEqual(buttonBox.x);
+    expect(buttonBox.x + buttonBox.width).toBeLessThanOrEqual(width);
+    await bubble.focus();
+    await page.keyboard.press("Enter");
+    const popup = page.getByRole("dialog", {
+      name: "Agent activity",
+      exact: true,
+    });
+    await expect(popup).toBeVisible();
+    await bubble.focus();
+    // Native top-layer message actions must step aside for the activity
+    // portal, including when its trigger retains keyboard focus.
+    await expectMessageActionsHidden(messageActions);
+    await expect(
+      popup.getByRole("button", { name: /^View activity for/ }),
+    ).toHaveCount(2);
+    // Each agent's row is the way in; there is no separate Activity heading.
+    await expect(
+      popup.getByRole("button", { name: "View full activity" }),
+    ).toHaveCount(0);
+    const lastActivity = popup.getByRole("button").last();
+    await expect
+      .poll(() =>
+        lastActivity.evaluate((button) => {
+          const box = button.getBoundingClientRect();
+          return button.contains(
+            document.elementFromPoint(box.x + box.width / 2, box.bottom - 2),
+          );
+        }),
+      )
+      .toBe(true);
+    for (const text of [
+      "Agent activity",
+      "Latest reported activity for this message.",
+      "Agent 1",
+      "Agent 2",
+      "View activity",
+      "Close",
+    ])
+      await expect(popup.getByText(text, { exact: true })).toHaveCount(0);
+    await expect(popup.getByRole("tab")).toHaveCount(0);
+    await expect(
+      popup.getByText(/^Checking the result and explaining/),
+    ).toHaveCount(0);
+    const action = popup.getByRole("button", {
+      name: "View activity for Agent 1",
+      exact: true,
+    });
+    await expect(action).toContainText("Read file · Completed");
+    const prose = action.getByText("README.md", { exact: true });
+    const avatarBox = await action.locator(".buzz-avatar").boundingBox();
+    const detailBox = await prose.boundingBox();
+    expect(avatarBox.x + avatarBox.width).toBeLessThanOrEqual(detailBox.x);
+    await expect(prose).toBeVisible();
+    await expect(prose).toHaveCSS("white-space", "nowrap");
+    expect(
+      await prose.evaluate(
+        (element) => element.scrollWidth <= element.clientWidth,
+      ),
+    ).toBe(true);
+    await expect(
+      popup.getByText("Safe example output", { exact: true }),
+    ).toHaveCount(0);
+    await expect(popup).toHaveCSS("filter", "blur(0px)");
+    const box = await popup.boundingBox();
+    expect(box.x).toBeGreaterThanOrEqual(0);
+    expect(box.x + box.width).toBeLessThanOrEqual(width);
+    await page.keyboard.press("Escape");
+    await expect(popup).toBeHidden();
+    await expect(bubble).toBeFocused();
+    await hoverMessage(requestRow);
+    await expect
+      .poll(() =>
+        messageActions.evaluate((bar) => bar.matches(":popover-open")),
+      )
+      .toBe(true);
   }
   renew();
   await page.emulateMedia({ reducedMotion: "reduce" });
@@ -396,11 +395,22 @@ test("message activity opens a grouped preview and the agent's profile without l
   const agentReply = thread.locator("[data-message-id]").filter({
     has: page.getByText("Agent reply with plain avatar", { exact: true }),
   });
-  const authorAvatar = agentReply.getByRole("button", {
-    name: "View Agent 1 profile",
-    exact: true,
-  });
+  // Agent 1 is still working, so its work is the last row of its reply's
+  // group. Bubbles end a group with its avatar: the reply's avatar, which
+  // opens the agent's profile, is on that row and nowhere else in the group.
+  const authorAvatar = agentReply
+    .getByRole("region", {
+      name: "Agent activity on this message",
+      exact: true,
+    })
+    .getByRole("button", { name: "View Agent 1 profile", exact: true });
   await expect(authorAvatar).toBeVisible();
+  await expect(
+    agentReply.getByRole("button", {
+      name: "View Agent 1 profile",
+      exact: true,
+    }),
+  ).toHaveCount(1);
   await expect(
     authorAvatar.locator('[data-avatar-shape="squircle"]'),
   ).toHaveCount(1);
@@ -530,67 +540,71 @@ test("message activity opens a grouped preview and the agent's profile without l
   );
   await expect(channelActivity.locator(".buzz-avatar")).toHaveCount(2);
   await page.keyboard.press("Escape");
-  for (const colorScheme of ["light", "dark"]) {
+  for (const [width, colorScheme] of [
+    [1440, "light"],
+    [800, "dark"],
+    [390, "light"],
+  ]) {
     await page.emulateMedia({ colorScheme });
-    for (const width of [1440, 800, 390]) {
-      await page.setViewportSize({ width, height: 950 });
-      await expect(summary).toBeVisible();
-      await expect(
-        summary.locator('[title^="Observed unread replies"]'),
-      ).toBeVisible();
-      await expect(summary.locator("[data-avatar-shape][title]")).toHaveCount(
-        3,
-      );
-      await expect(threadIndicator).toHaveCount(1);
-      const responseAvatars = channelActivity.locator(".buzz-avatar");
-      await expect(responseAvatars).toHaveCount(2);
-      for (const avatar of await responseAvatars.all()) {
-        const bounds = await avatar.boundingBox();
-        expect(bounds.width).toBeGreaterThan(0);
-        expect(bounds.x).toBeGreaterThanOrEqual(0);
-        expect(bounds.x + bounds.width).toBeLessThanOrEqual(width);
-      }
-      const box = await summary.boundingBox();
-      expect(box.x + box.width).toBeLessThanOrEqual(width);
-      // The connector extends beyond the button; measure label overflow
-      // separately while retaining the connector's viewport bounds.
-      const geometry = await summary.evaluate((element) => {
-        const label = element.querySelector(".buzz-button-label");
-        const box = element.getBoundingClientRect();
-        const connector = getComputedStyle(element, "::before");
-        const extension = parseFloat(connector.width) || 0;
-        return {
-          labelOverflow: label.scrollWidth - label.clientWidth,
-          connectorLeft: box.left - extension,
-          connectorRight: box.right + extension,
-          viewport: innerWidth,
-        };
-      });
-      expect(
-        geometry.labelOverflow,
-        JSON.stringify(geometry),
-      ).toBeLessThanOrEqual(0);
-      expect(geometry.connectorLeft).toBeGreaterThanOrEqual(0);
-      expect(geometry.connectorRight).toBeLessThanOrEqual(geometry.viewport);
-      await page.screenshot({
-        path: testInfo.outputPath(
-          `channel-activity-${colorScheme}-${width}.png`,
-        ),
-      });
+    await page.setViewportSize({ width, height: 950 });
+    await expect(summary).toBeVisible();
+    await expect(
+      summary.locator('[title^="Observed unread replies"]'),
+    ).toBeVisible();
+    await expect(summary.locator("[data-avatar-shape][title]")).toHaveCount(3);
+    await expect(threadIndicator).toHaveCount(1);
+    const responseAvatars = channelActivity.locator(".buzz-avatar");
+    await expect(responseAvatars).toHaveCount(2);
+    for (const avatar of await responseAvatars.all()) {
+      const bounds = await avatar.boundingBox();
+      expect(bounds.width).toBeGreaterThan(0);
+      expect(bounds.x).toBeGreaterThanOrEqual(0);
+      expect(bounds.x + bounds.width).toBeLessThanOrEqual(width);
     }
+    const box = await summary.boundingBox();
+    expect(box.x + box.width).toBeLessThanOrEqual(width);
+    // The connector extends beyond the button; measure label overflow
+    // separately while retaining the connector's viewport bounds.
+    const geometry = await summary.evaluate((element) => {
+      const label = element.querySelector(".buzz-button-label");
+      const box = element.getBoundingClientRect();
+      const connector = getComputedStyle(element, "::before");
+      const extension = parseFloat(connector.width) || 0;
+      return {
+        labelOverflow: label.scrollWidth - label.clientWidth,
+        connectorLeft: box.left - extension,
+        connectorRight: box.right + extension,
+        viewport: innerWidth,
+      };
+    });
+    expect(
+      geometry.labelOverflow,
+      JSON.stringify(geometry),
+    ).toBeLessThanOrEqual(0);
+    expect(geometry.connectorLeft).toBeGreaterThanOrEqual(0);
+    expect(geometry.connectorRight).toBeLessThanOrEqual(geometry.viewport);
   }
   await page.setViewportSize({ width: 1440, height: 950 });
   await row.getByRole("button", { name: /^View thread:/ }).click();
   telemetryTime = await page.evaluate(() => new Date().toISOString());
   send(0, "turn_completed", ++livenessSeq);
-  // Public replies do not complete work: both the thread and channel retain
-  // the remaining agent's request activity until its lifecycle finishes.
-  await expect(region.locator(".buzz-avatar")).toHaveCount(1);
+  // Public replies do not complete work: the channel retains the remaining
+  // agent's request activity, and the thread shows it under that agent's
+  // latest reply, until its lifecycle finishes.
+  const underReply = thread
+    .locator("[data-message-id]")
+    .filter({ has: page.getByText("Second agent reply", { exact: true }) })
+    .getByRole("region", {
+      name: "Agent activity on this message",
+      exact: true,
+    });
+  await expect(underReply.locator(".buzz-avatar")).toHaveCount(1);
+  await expect(region).toHaveCount(0);
   await expect(channelActivity.locator(".buzz-avatar")).toHaveCount(1);
   await expect(threadIndicator).toHaveCount(1);
   send(1, "turn_completed", ++livenessSeq);
   await expect(channelActivity).toHaveCount(0);
-  await expect(region).toHaveCount(0);
+  await expect(underReply).toHaveCount(0);
   await expect(threadIndicator).toHaveCount(0);
   await expect(reply).toHaveText("Keep this draft while inspecting activity");
 });

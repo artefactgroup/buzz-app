@@ -663,6 +663,15 @@ it("names an exact-record prompt's author in the turn, as the viewer knows them"
     author((pubkey) => (pubkey === sender ? "Salman" : undefined)),
   ).toMatchObject({ type: "prompt", text: "hi", author: "Salman" });
   expect(author()).not.toHaveProperty("author");
+  // A resolver's labels belong to that resolver; another one asks again.
+  const salman = (pubkey: string) => (pubkey === sender ? "Salman" : undefined);
+  const renamed = (pubkey: string) => (pubkey === sender ? "Sal" : undefined);
+  expect(author(salman)).toMatchObject({ author: "Salman" });
+  expect(author(renamed)).toMatchObject({ author: "Sal" });
+  expect(author(salman)).toMatchObject({ author: "Salman" });
+  expect(activityTranscript(records, { agent }, salman)).toBe(
+    activityTranscript(records, { agent }, salman),
+  );
 });
 
 it("reads an event sent before exact records as one escaped JSON object", () => {
@@ -744,7 +753,10 @@ it("shows a Buzz message a remote tool posted as the agent's reply", () => {
             content: [
               {
                 type: "content",
-                content: { type: "text", text: `sent ${"d".repeat(64)}` },
+                content: {
+                  type: "text",
+                  text: `sent ${"d".repeat(64)} · buzz://message?channel=c&id=${"d".repeat(64)}`,
+                },
               },
             ],
           }),
@@ -934,4 +946,59 @@ it.each([
 it("titles no call that has one of ACP's own kinds", () => {
   for (const kind of ["read", "search", "edit", "delete", "execute", "think"])
     expect(buzzToolTitle({ title: "read", kind }), kind).toBeUndefined();
+});
+
+it("joins a long stream's chunks by message id across tools and thoughts", () => {
+  const chunks = 12_000;
+  const ids = 1_500;
+  const frames: Frame[] = [event("t1", "turn_started", {}, 0)];
+  const expected = new Map<string, { type: string; text: string }>();
+  const order: string[] = [];
+  for (let n = 0; n < chunks; n++) {
+    const thought = n % 4 === 0;
+    const messageId = `m${(n * 7) % ids}`;
+    const key = `${thought ? "thought" : "message"}:${messageId}`;
+    const text = `${n} `;
+    frames.push(
+      event(
+        "t1",
+        "acp_read",
+        update(thought ? "agent_thought_chunk" : "agent_message_chunk", {
+          messageId,
+          content: { type: "text", text },
+        }),
+        0,
+      ),
+    );
+    const seen = expected.get(key);
+    if (seen) seen.text += text;
+    else {
+      expected.set(key, { type: thought ? "thought" : "message", text });
+      order.push(key);
+    }
+    if (n % 3 === 0)
+      frames.push(
+        event(
+          "t1",
+          "acp_read",
+          update("tool_call", { toolCallId: `call-${n}`, title: "Read" }),
+          0,
+        ),
+      );
+  }
+  const { turns } = activityTranscript([record(frames)], {
+    agent,
+    channelId: "alpha",
+  });
+  const streamed = turns[0]?.items.flatMap((item) =>
+    item.type === "message" || item.type === "thought"
+      ? [`${item.type}:${item.messageId}:${item.text}`]
+      : [],
+  );
+  expect(streamed).toEqual(
+    order.map((key) => {
+      const item = expected.get(key);
+      return `${key}:${item?.text}`;
+    }),
+  );
 });

@@ -1,4 +1,4 @@
-import { openPage } from "./navigation.mjs";
+import { clickSidebarHeadingAction, openPage } from "./navigation.mjs";
 import { test, expect } from "./fixture.mjs";
 import { open } from "./timeline.mjs";
 import { holdReadingFocus, readJournal } from "./reading.mjs";
@@ -400,4 +400,52 @@ test("muted bell stays visible while pressing an unselected channel", async ({
     await expect(beta).toHaveAttribute("aria-current", "page");
     await expect(bell).toBeVisible();
   }
+});
+
+test.describe("workspace Mark all as read", () => {
+  test.use({
+    channelIds: ["alpha", "beta", "gamma"],
+    historyCounts: { alpha: 8, beta: 6, gamma: 2 },
+    savedSidebarAssignments: { gamma: "work" },
+  });
+
+  test("marks every conversation in the workspace, even ones its filter hides", async ({
+    page,
+    app,
+  }) => {
+    await holdReadingFocus(page);
+    await open(page, app);
+    const work = page.locator('[data-sidebar-section="group:work"]');
+    const gamma = work.locator('[data-channel-id="gamma"]');
+    // A muted conversation's ordinary traffic doesn't show in Unreads.
+    await gamma.click({ button: "right" });
+    await page.getByRole("menuitem", { name: "Mute", exact: true }).click();
+    const more = page.getByRole("button", { name: "More actions for Work" });
+    await clickSidebarHeadingAction(more);
+    await page.getByRole("menuitem", { name: "Filter", exact: true }).click();
+    await page
+      .getByRole("menuitemradio", { name: "Unreads", exact: true })
+      .click();
+    // Each Escape closes one menu level; a third would read Alpha.
+    const menu = page.getByRole("menu", { name: "More actions for Work" });
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("menu", { name: "Filter Work" })).toBeHidden();
+    await expect(menu).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(menu).toBeHidden();
+    await expect(gamma).toHaveCount(0);
+    await expect(work.locator('[data-channel-id="beta"]')).toBeVisible();
+    await clickSidebarHeadingAction(more);
+    await page
+      .getByRole("menuitem", { name: "Mark all as read", exact: true })
+      .click();
+    await expect(page.getByText("Marked all as read.")).toBeVisible();
+    // Alpha sits outside the workspace and stays unread.
+    await expect
+      .poll(async () => {
+        const frontiers = (await readJournal(page))?.state.frontiers ?? {};
+        return [!!frontiers.beta, !!frontiers.gamma, !!frontiers.alpha];
+      })
+      .toEqual([true, true, false]);
+  });
 });

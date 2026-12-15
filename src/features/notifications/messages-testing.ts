@@ -27,6 +27,7 @@ import {
   type ReadJournal,
 } from "../relay/read-state-storage";
 import { NotificationsService } from "./service";
+import type { QuietAgentRegistry } from "../relay/quiet-agents";
 import { createNotificationPreferences } from "./preferences";
 import { provideNavigation } from "../navigation/service";
 import { bindMessageNotifications, notificationAuthorized } from "./messages";
@@ -53,6 +54,8 @@ export async function setup(
   },
   /** A signing host, so visible rows publish read intent as in production. */
   readIntent = false,
+  /** Conversations plugins made quiet for agents. */
+  quietAgents?: QuietAgentRegistry,
 ) {
   const viewer = keypair(),
     peer = keypair(),
@@ -102,10 +105,19 @@ export async function setup(
       : ([] as ReturnType<typeof message>[]),
   );
   const saved = sidebar?.saved;
+  const identityNames = {
+    register() {},
+    bind: (source: Parameters<typeof bindNames>[0]) =>
+      bindNames(source, {
+        snapshot: () => [createAgentDirectory()],
+        subscribe: () => () => {},
+      }),
+  };
   const owner = createRelaySession(
     {
       viewer: viewer.pubkey,
       relayAuthor: relay.pubkey,
+      ...(quietAgents ? { scope: origin } : {}),
       query,
       ...(remote
         ? {
@@ -144,14 +156,8 @@ export async function setup(
     },
     {
       readStateFloor: () => 0,
-      identityNames: {
-        register() {},
-        bind: (source) =>
-          bindNames(source, {
-            snapshot: () => [createAgentDirectory()],
-            subscribe: () => () => {},
-          }),
-      },
+      ...(quietAgents ? { quietAgents } : {}),
+      identityNames,
       ...(readIntent
         ? {
             readPublisherLock: async (
@@ -209,30 +215,56 @@ export async function setup(
   });
   const permission = vi.fn(async (): Promise<"granted"> => "granted");
   const listeners = new Set<() => void>();
-  let selected: string | null = origin;
-  const snapshot = {
-    status: "ready" as const,
-    generation: 1,
-    viewer: viewer.pubkey,
-    session: owner.session,
+  const changed = () => {
+    for (const listener of listeners) listener();
   };
+  const subscribe = (listener: () => void) => {
+    listeners.add(listener);
+    return () => listeners.delete(listener);
+  };
+  // The held list has its own listeners, as in the service: a session
+  // starting, stopping or changing state reaches no other subscription.
+  const heldListeners = new Set<() => void>();
+  const heldChanged = () => {
+    for (const listener of heldListeners) listener();
+  };
+  let selected: string | null = origin;
+  const ready = (
+    session: typeof owner.session,
+    status: "ready" | "connecting" = "ready",
+  ) => ({ status, generation: 1, viewer: viewer.pubkey, session });
+  // Sessions held, by community: the first one, and any `other` adds.
+  const held = new Map([[origin, ready(owner.session)]]);
+  // What the service's selected relay reads as when no community is selected,
+  // or the selected one's session is not held.
+  const unselected = createRelaySession(null, { identityNames });
+  cleanups.push(unselected.dispose);
+  const disconnected = {
+    status: "disconnected" as const,
+    generation: 0,
+    session: unselected.session,
+  };
+  const memberships = [{ id: origin, name: "Example" }];
   const communities = {
     snapshot: () => ({
       status: "ready",
       viewer: viewer.pubkey,
       selected,
-      memberships: [{ id: origin, name: "Example" }],
+      memberships,
     }),
-    subscribe(listener: () => void) {
-      listeners.add(listener);
-      return () => listeners.delete(listener);
+    subscribe,
+    held: () => [...held.keys()],
+    subscribeHeld(listener: () => void) {
+      heldListeners.add(listener);
+      return () => heldListeners.delete(listener);
     },
+    retained: (scope: { viewer: string; communityOrigin: string }) =>
+      scope.viewer === viewer.pubkey
+        ? held.get(scope.communityOrigin)
+        : undefined,
     relay: {
-      snapshot: () => snapshot,
-      subscribe(listener: () => void) {
-        listeners.add(listener);
-        return () => listeners.delete(listener);
-      },
+      snapshot: () => (selected && held.get(selected)) || disconnected,
+      subscribe,
     },
   } as unknown as Communities;
   const notifications = new NotificationsService(
@@ -251,7 +283,7 @@ export async function setup(
   const discover = () =>
     callbacks.receive([
       roster(relay, "room", [viewer.pubkey]),
-      metadata(relay, "room", "Room"),
+      metadata(relay, "room", "Room", 1_700_000_000, [["t", "stream"]]),
     ]);
   // Channels starts the same shared observation once the roster is ready.
   if (remote?.channelsMounted) {
@@ -299,9 +331,106 @@ export async function setup(
     relay,
     viewer,
     click: () => click(),
+    /** Selects no community; every session stays held. */
     deselect() {
       selected = null;
-      for (const listener of listeners) listener();
+      changed();
+    },
+    /** The selected community's session stops being held, as when it is
+     * closed for another's socket. */
+    release() {
+      held.delete(origin);
+      heldChanged();
+    },
+    /** The first community's connection drops, with its session still held. */
+    drop() {
+      held.set(origin, ready(owner.session, "connecting"));
+      heldChanged();
+    },
+    /** The first community is ready again: on the same session or, with
+     * `replaced`, on a new one. */
+    restore(replaced = false) {
+      let session = owner.session;
+      if (replaced) {
+        const replacement = createRelaySession(null, { identityNames });
+        cleanups.push(replacement.dispose);
+        session = replacement.session;
+      }
+      held.set(origin, ready(session));
+      heldChanged();
+    },
+    /** A second joined community with a held session that is not selected,
+     * and a "room" channel of its own. With `sidebar` it has account
+     * preferences to read; nothing asks for them until it is selected or
+     * connected. */
+    other(sidebar?: { decode: SidebarDecoder }) {
+      const otherOrigin = "https://other.example.com";
+      let live!: LiveCallbacks;
+      let journal: ReadJournal | undefined;
+      const channel = [
+        roster(relay, "room", [viewer.pubkey]),
+        metadata(relay, "room", "Room"),
+      ];
+      const otherOwner = createRelaySession(
+        {
+          viewer: viewer.pubkey,
+          relayAuthor: relay.pubkey,
+          // Its relay knows the channel, so a connection's roster read
+          // keeps it.
+          query: async (filters) =>
+            channel.filter((event) =>
+              filters.some((filter) => filter.kinds?.includes(event.kind)),
+            ),
+          ...(sidebar ? { decodeSidebarPreferences: sidebar.decode } : {}),
+          media: () => undefined,
+          subscribe(value) {
+            live = value;
+            return { update() {}, retry() {}, dispose() {} };
+          },
+        },
+        {
+          readStateFloor: () => 0,
+          identityNames,
+          readStateStorage: {
+            capture: async () => structuredClone(journal),
+            async update(change) {
+              journal = readJournal(change(journal), viewer.pubkey);
+              return journal;
+            },
+            close() {},
+          },
+        },
+      );
+      cleanups.push(otherOwner.dispose);
+      memberships.push({ id: otherOrigin, name: "Other" });
+      held.set(otherOrigin, ready(otherOwner.session));
+      heldChanged();
+      live.receive(channel);
+      return {
+        origin: otherOrigin,
+        session: otherOwner.session,
+        emit: (
+          events: ReturnType<typeof message>[],
+          phase: "replay" | "live" = "live",
+        ) => live.receive(events, { phase, channelId: "room" }),
+        /** The person switches to this community. */
+        select() {
+          selected = otherOrigin;
+          changed();
+        },
+        /** Its relay connection is established, as for any held session. */
+        connect() {
+          live.state({ status: "connected", routes: [] });
+          live.established(undefined, {
+            route: "membership",
+            continuous: false,
+          });
+        },
+        release() {
+          held.delete(otherOrigin);
+          heldChanged();
+        },
+      };
     },
   };
 }

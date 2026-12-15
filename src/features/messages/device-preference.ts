@@ -37,11 +37,10 @@ export function devicePreference(
   function usePreference() {
     return useSyncExternalStore(subscribe, read);
   }
+  const unsaved = () => (unsavedPreference === undefined ? null : unsavedError);
   /** The save failure for the active unsaved choice, until it is saved. */
   function useSaveError() {
-    return useSyncExternalStore(subscribe, () =>
-      unsavedPreference === undefined ? null : unsavedError,
-    );
+    return useSyncExternalStore(subscribe, unsaved);
   }
   function set(enabled: boolean): string | null {
     let error: string | null = null;
@@ -56,5 +55,5 @@ export function devicePreference(
     return error;
   }
 
-  return { read, subscribe, usePreference, useSaveError, set };
+  return { read, unsaved, subscribe, usePreference, useSaveError, set };
 }

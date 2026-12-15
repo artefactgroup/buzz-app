@@ -296,6 +296,8 @@ it.each(["cache", "dispose", "access", "reconnect"] as const)(
         roster(relay, "b", [viewer.pubkey]),
       ]);
       owner.session.agentActivity.activate();
+      // A shown conversation tells subscribers at once, inside the batch.
+      owner.session.channels.subscribeWindow("a", () => {});
       connected();
       live.observer?.(
         {
@@ -376,6 +378,8 @@ it("late retained trigger admission updates message and thread work synchronousl
   });
   try {
     live.receive([roster(relay, "a", [viewer.pubkey, agent.pubkey])]);
+    // A shown conversation tells subscribers at once.
+    owner.session.channels.subscribeWindow("a", () => {});
     owner.session.agentActivity.activate();
     live.state({
       status: "connected",

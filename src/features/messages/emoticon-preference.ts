@@ -49,7 +49,7 @@ export function setEmoticonPreference(enabled: boolean): void {
 }
 
 /** Converting typed emoticons to emoji in messages, as a device setting. */
-export const emoticonSetting: DeviceSetting = {
+export const emoticonSetting = {
   key: "conversations.convert_emoticons",
   description:
     "Turns an emoticon typed as its own word in a message, such as :D or <3, into its emoji when Space or Enter ends it.",
@@ -63,4 +63,4 @@ export const emoticonSetting: DeviceSetting = {
   }),
   write: (value) => setEmoticonPreference(value as boolean),
   subscribe,
-};
+} as const satisfies DeviceSetting;

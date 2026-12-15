@@ -80,23 +80,25 @@ it("folds consecutive activity into one preview and includes different agents in
   expect(activityRuns(rows)).toEqual([rows]);
 });
 
-it.each(["human", "agent", "membership"])(
-  "keeps ordinary messages and membership notices outside groups: %s",
+it.each(["human", "agent", "membership", "agents thread title"])(
+  "keeps ordinary messages, membership notices and thread titles outside groups: %s",
   (kind) => {
     const before = run("before"),
       after = run("after");
     const { audience: _audience, ...ordinary } = activity("separator");
     const separator =
-      kind === "membership"
-        ? {
-            ...ordinary,
-            membership: {
-              type: "member_joined" as const,
-              actor: "human",
-              target: "human",
-            },
-          }
-        : { ...ordinary, authorId: kind };
+      kind === "agents thread title"
+        ? activity("separator", { threadTitle: true })
+        : kind === "membership"
+          ? {
+              ...ordinary,
+              membership: {
+                type: "member_joined" as const,
+                actor: "human",
+                target: "human",
+              },
+            }
+          : { ...ordinary, authorId: kind };
     expect(activityRuns([...before, separator, ...after])).toEqual([
       before,
       after,

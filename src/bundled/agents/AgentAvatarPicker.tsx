@@ -1,3 +1,4 @@
+import { decodeBase64 } from "../../shared/base64";
 import { FfmpegInstall } from "../../features/messages/FfmpegInstall";
 import { UploadError } from "../../features/relay/attachments";
 import { useMediaCorners } from "../../features/messages/use-media-corners";
@@ -222,7 +223,7 @@ async function sourcePicture(image: unknown) {
   const [, type, base64] = sourceImage.exec(picture) ?? [];
   if (!type || !base64 || !avatarSource(picture) || !(await decodes(picture)))
     throw new Error(pickError);
-  const bytes = Uint8Array.from(atob(base64), (char) => char.charCodeAt(0));
+  const bytes = decodeBase64(base64);
   if (bytes.length > maxPickBytes) throw new Error(pickError);
   return { picture, file: new File([bytes], "avatar", { type }) };
 }

@@ -93,7 +93,8 @@ impl AgentState {
         Ok(items)
     }
 
-    /// Reads one key. Only a missing file is absent; other failures stop the read.
+    /// Reads one key. Only a missing file, or a name too long for the file system
+    /// to hold, is absent; other failures stop the read.
     pub(crate) fn read(&self, key: &str) -> Result<Option<String>, String> {
         if key.is_empty() {
             return Err("Invalid agent state key".into());
@@ -103,7 +104,7 @@ impl AgentState {
         for name in std::iter::once(name).chain(other) {
             match fs::read_to_string(dir.join(&name)) {
                 Ok(text) => return stored_value(&name, key, text).map(Some),
-                Err(error) if error.kind() == ErrorKind::NotFound => {}
+                Err(error) if missing(&error) => {}
                 Err(_) => return Err("Could not read agent state".into()),
             }
         }
@@ -138,9 +139,7 @@ impl AgentState {
         // length, as after the folder moved.
         let other = other.map(|other| dir.join(other));
         let remove = |path: &Path| match fs::remove_file(path) {
-            Err(error) if error.kind() != ErrorKind::NotFound => {
-                Err("Could not save agent state".to_owned())
-            }
+            Err(error) if !missing(&error) => Err("Could not save agent state".to_owned()),
             _ => Ok(()),
         };
         // The other name first, so a failed delete never leaves it to
@@ -200,6 +199,15 @@ impl AgentState {
     }
 }
 
+/// Whether `error` means no file is there: missing, or under a name too long
+/// for the file system to hold, as the other name can be.
+fn missing(error: &std::io::Error) -> bool {
+    matches!(
+        error.kind(),
+        ErrorKind::NotFound | ErrorKind::InvalidFilename
+    )
+}
+
 /// The value a file named `name` holds for `key`.
 fn stored_value(name: &str, key: &str, text: String) -> Result<String, String> {
     if !name.starts_with(HASHED) {
@@ -230,7 +238,7 @@ fn names(dir: &Path, key: &str) -> (String, Option<String>) {
 }
 
 fn hashed_name(key: &str) -> String {
-    format!("{HASHED}{:x}", Sha256::digest(key.as_bytes()))
+    format!("{HASHED}{}", hex::encode(Sha256::digest(key.as_bytes())))
 }
 
 /// The file `key` is saved in, in `dir`: its encoded name, or `~` and the
@@ -255,9 +263,19 @@ fn fits(dir: &Path, name: &str) -> bool {
         .count()
         < 260
 }
+/// Whether `name` is within the file name limit of `dir`'s file system, which
+/// is lower than [`NAME_LIMIT`] on some, such as 143 bytes on eCryptfs. A
+/// folder not made yet has its nearest existing parent's limit.
 #[cfg(not(windows))]
-fn fits(_: &Path, _: &str) -> bool {
-    true
+fn fits(dir: &Path, name: &str) -> bool {
+    use std::os::unix::ffi::OsStrExt as _;
+    let limit = dir.ancestors().find_map(|path| {
+        let path = std::ffi::CString::new(path.as_os_str().as_bytes()).ok()?;
+        // SAFETY: `path` is a valid NUL-terminated string for the whole call.
+        let limit = unsafe { libc::pathconf(path.as_ptr(), libc::_PC_NAME_MAX) };
+        usize::try_from(limit).ok().filter(|&limit| limit > 0)
+    });
+    limit.is_none_or(|limit| name.len() <= limit)
 }
 
 /// A file name for `key`: bytes other than `A-Z a-z 0-9 . _ -` become `%XX`.
@@ -429,8 +447,6 @@ mod tests {
         state.set(&long, Some("x")).unwrap();
         let dir = root.path().join("state");
         assert!(dir.join(file_name(&dir, &long)).exists());
-        #[cfg(not(windows))]
-        assert_eq!(file_name(&dir, &long), long);
     }
 
     /// On Windows a name is hashed once its full path would reach `MAX_PATH`.

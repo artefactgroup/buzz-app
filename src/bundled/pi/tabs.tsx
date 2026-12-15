@@ -1,6 +1,8 @@
+import { invoke, isTauri } from "@tauri-apps/api/core";
 import { sessionScope } from "../../features/agent-harness/session-scope";
 // Pi's New agent choices and agent settings. Providers, their keys and their
-// models are Pi's own: listed from it, and keys saved with its login.
+// models are Pi's own: listed from it, and keys and sign-ins saved with its
+// login.
 import {
   useEffect,
   useId,
@@ -11,7 +13,8 @@ import {
 } from "react";
 import { errorText } from "../../buzz-mcp/rpc";
 import { isRetryableRead, retryRead } from "../../features/relay/read-retry";
-import { PiStopped } from "./pi";
+import { safeLinkUrl } from "../../features/relay/message-content";
+import { PiStopped, type SignInEvent, type SignInPrompt } from "./pi";
 import activityStyles from "../../features/agents/ActivityLayout.module.css";
 import {
   TranscriptPanel,
@@ -203,6 +206,16 @@ const effortAfter = (
   return !levels || levels.includes(current.effort) ? current.effort : "";
 };
 
+/** A page a sign-in names, when it is one to open: HTTPS, or HTTP on this
+ * computer, with no credentials in it. */
+const openable = (given: string) => {
+  const url = safeLinkUrl(given);
+  if (!url?.startsWith("http:")) return url;
+  return ["localhost", "127.0.0.1", "[::1]"].includes(new URL(url).hostname)
+    ? url
+    : undefined;
+};
+
 export function createTabs({
   setup,
   runtime,
@@ -242,7 +255,7 @@ export function createTabs({
     const provider = providers?.providers.find((item) => item.id === id);
     const [models] = useRead(
       () => (id ? setup.models(id) : Promise.resolve([] as PiModel[])),
-      id,
+      setup.modelsKey(id, listing.value),
     );
     const named = (key: string | undefined) =>
       providers?.providers.find((item) => item.id === key)?.name ?? key;
@@ -408,8 +421,181 @@ export function createTabs({
     );
   }
 
-  /** A provider's API key, saved with Pi's login. One that signs in without
-   * a key is set up with the `pi` command. */
+  /** Signs in to a provider with Pi's own sign-in: its questions here, and
+   * the page it opens in the browser. */
+  function SignInButton({
+    provider,
+    onSaved,
+  }: Readonly<{ provider: Provider; onSaved(): void }>) {
+    const [running, setRunning] = useState(false);
+    const [asking, setAsking] = useState<{
+      prompt: SignInPrompt;
+      answer(text: string): void;
+    }>();
+    const [answer, setAnswer] = useState("");
+    const [step, setStep] = useState<SignInEvent>();
+    const [error, setError] = useState("");
+    const controller = useRef<AbortController>(undefined);
+    // Leaving the dialog ends the sign-in.
+    useEffect(() => () => controller.current?.abort(), []);
+    const start = async () => {
+      const current = new AbortController();
+      controller.current = current;
+      setRunning(true);
+      setError("");
+      try {
+        await setup.signIn(provider.id, {
+          signal: current.signal,
+          notify(event) {
+            setStep(event);
+            const url = event.type === "auth_url" && openable(event.url);
+            if (url && isTauri())
+              void invoke("plugin:opener|open_url", { url }).catch(
+                () => undefined,
+              );
+          },
+          prompt: (prompt, signal) =>
+            new Promise((resolve, reject) => {
+              if (signal.aborted) return reject(signal.reason);
+              const asked = {
+                prompt,
+                answer: (text: string) => {
+                  settle();
+                  resolve(text);
+                },
+              };
+              const settle = () => {
+                signal.removeEventListener("abort", stop);
+                setAsking((shown) => (shown === asked ? undefined : shown));
+              };
+              const stop = () => {
+                settle();
+                reject(signal.reason);
+              };
+              signal.addEventListener("abort", stop, { once: true });
+              setAnswer(
+                prompt.type === "select" ? (prompt.options[0]?.id ?? "") : "",
+              );
+              setAsking(asked);
+            }),
+        });
+        onSaved();
+      } catch (reason) {
+        if (!current.signal.aborted) setError(errorText(reason));
+      } finally {
+        if (controller.current === current) {
+          setRunning(false);
+          setAsking(undefined);
+          setStep(undefined);
+        }
+      }
+    };
+    // A page a provider names opens only when it is a web page.
+    const link = (given: string, text = given) => {
+      const url = openable(given);
+      if (!url) return <span>{text}</span>;
+      return (
+        <Button
+          variant="link"
+          size="text"
+          nativeButton={false}
+          role="link"
+          render={<a href={url} target="_blank" rel="noreferrer" />}
+        >
+          {text}
+        </Button>
+      );
+    };
+    const prompt = asking?.prompt;
+    // A secret, such as a key, is sent as typed.
+    const given = () => (prompt?.type === "secret" ? answer : answer.trim());
+    return (
+      <>
+        {prompt &&
+          (prompt.type === "select" ? (
+            <Select
+              label={prompt.message}
+              value={answer}
+              groups={[
+                {
+                  label: "",
+                  options: prompt.options.map((option) => ({
+                    value: option.id,
+                    label: option.label,
+                    ...(option.description && {
+                      description: option.description,
+                    }),
+                  })),
+                },
+              ]}
+              onValueChange={setAnswer}
+            />
+          ) : (
+            <Field label={prompt.message}>
+              <Input
+                type={prompt.type === "secret" ? "password" : "text"}
+                autoComplete="off"
+                autoFocus
+                value={answer}
+                placeholder={prompt.placeholder}
+                onValueChange={setAnswer}
+                onKeyDown={(event) => {
+                  if (event.key !== "Enter" || event.nativeEvent.isComposing)
+                    return;
+                  // The sign-in's answer, not the settings form's.
+                  event.preventDefault();
+                  asking.answer(given());
+                }}
+              />
+            </Field>
+          ))}
+        {step && (
+          <p role="status" className="m-0 text-body-sm">
+            {step.type === "auth_url" ? (
+              <>
+                {step.instructions ?? "Finish signing in in your browser."}{" "}
+                {link(step.url, "Open the sign-in page")}
+              </>
+            ) : step.type === "device_code" ? (
+              <>
+                Enter <code>{step.userCode}</code> at{" "}
+                {link(step.verificationUri)}
+              </>
+            ) : (
+              <>
+                {step.message}
+                {step.type === "info" &&
+                  step.links?.map((each) => (
+                    <span key={each.url}> {link(each.url, each.label)}</span>
+                  ))}
+              </>
+            )}
+          </p>
+        )}
+        <div className="flex flex-wrap items-center gap-3">
+          {asking && (
+            <Button variant="prominent" onClick={() => asking.answer(given())}>
+              Continue
+            </Button>
+          )}
+          {running ? (
+            <Button onClick={() => controller.current?.abort()}>
+              Cancel sign-in
+            </Button>
+          ) : (
+            <Button onClick={start}>Sign in to {provider.name}</Button>
+          )}
+          {error && (
+            <p role="alert" className="buzz-field-error m-0">
+              {error}
+            </p>
+          )}
+        </div>
+      </>
+    );
+  }
+
+  /** A provider's API key, saved with Pi's login, or its sign-in. */
   function ProviderKey({
     provider,
     onSaved,
@@ -432,29 +618,30 @@ export function createTabs({
         setSaving(false);
       }
     };
-    if (provider.configured && (!provider.key || !changing))
+    const signedIn = () => {
+      setChanging(false);
+      onSaved();
+    };
+    if (provider.configured && !changing)
       return (
         <div className="flex flex-wrap items-center justify-between gap-3">
           <p className="m-0 text-body-sm text-subtle">
             {provider.name} is set up in Pi.
           </p>
-          {provider.key && (
+          {(provider.key || provider.signsIn) && (
             <Button onClick={() => setChanging(true)}>Change</Button>
           )}
         </div>
       );
     if (!provider.key)
-      return (
-        <p className="m-0 text-body-sm">
-          {provider.name} signs in through Pi. Run <code>pi</code>, then{" "}
-          <code>/login</code>, to set it up, then choose it here.
-        </p>
-      );
+      return provider.signsIn ? (
+        <SignInButton provider={provider} onSaved={signedIn} />
+      ) : null;
     return (
       <>
         <Field
           label="API key"
-          description={`Saved in ~/.pi/agent/auth.json, for every Pi agent and the pi command.${provider.signsIn ? " Or sign in with the pi command's /login." : ""}`}
+          description="Saved in ~/.pi/agent/auth.json, for every Pi agent and the pi command."
         >
           <Input
             type="password"
@@ -481,6 +668,9 @@ export function createTabs({
             </p>
           )}
         </div>
+        {provider.signsIn && (
+          <SignInButton provider={provider} onSaved={signedIn} />
+        )}
       </>
     );
   }
@@ -524,7 +714,7 @@ export function createTabs({
           if (!open) onClose();
         }}
         title="Provider and model"
-        description="Pi's own settings are the default. Keys are saved in Pi, for every Pi agent and the pi command."
+        description="Pi's own settings are the default. Keys and sign-ins are saved in Pi, for every Pi agent and the pi command."
         actions={
           <>
             <Button onClick={onClose}>Cancel</Button>
@@ -574,7 +764,7 @@ export function createTabs({
     const id = current.provider || providers?.defaults.provider || "";
     const [models] = useRead(
       () => (id ? setup.models(id) : Promise.resolve([] as PiModel[])),
-      id,
+      setup.modelsKey(id, listing.value),
     );
     const unknown = unknownProvider(current, providers);
     const fallback = defaultModel(current, providers?.defaults);
@@ -900,7 +1090,7 @@ export function createTabs({
     const id = draft.provider || defaults?.provider || "";
     const [models] = useRead(
       () => (id ? setup.models(id) : Promise.resolve([] as PiModel[])),
-      id,
+      setup.modelsKey(id, listing.value),
     );
     const configChanged = JSON.stringify(draft) !== JSON.stringify(saved);
     const changed = configChanged || Boolean(settingsHost?.pendingSave);

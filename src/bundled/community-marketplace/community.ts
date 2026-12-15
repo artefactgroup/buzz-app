@@ -254,6 +254,7 @@ const list = (value: unknown) =>
 
 const KNOWN_GRANTS = new Set([
   "networkOrigins",
+  "secrets",
   "processes",
   "commands",
   "files",
@@ -295,6 +296,9 @@ function hostOf(raw: unknown): Listing["host"] | null {
     ? host.federatedIdentity
     : undefined;
   const other = [
+    ...(declared(host.secrets)
+      ? ["Use saved credentials for network requests"]
+      : []),
     ...names(host.agentExecution).map(
       (harness) => `Run ${harness} agents on another host`,
     ),

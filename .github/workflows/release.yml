@@ -103,11 +103,12 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-        # Hermit saves exact keys without fallback and doesn't grow; mesh and
-        # Windows native caches aren't rebuilt by this run.
+        # Hermit saves exact keys without fallback and doesn't grow; mesh cache
+        # isn't rebuilt by this run.
         run: |
           for prefix in v0-rust-macos-prerelease- v0-rust-windows-release- v0-rust-linux-release- \
-                        v0-rust-native- v0-rust-agent-protection- v0-rust-browser-fixture- pnpm-; do
+                        v0-rust-native- v0-rust-agent-protection- v0-rust-browser-fixture- \
+                        v0-rust-windows-native- pnpm-; do
             gh cache list --ref refs/heads/main --key "$prefix" --limit 100 --json id,key \
               --jq '.[] | "\(.id) \(.key)"' | while read -r id key; do
               echo "Deleting $key"
@@ -139,6 +140,8 @@ jobs:
     needs: purge_caches
     if: ${{ !cancelled() && needs.purge_caches.result != 'skipped' }}
     uses: $/.github/workflows/ci.yml
+    with:
+      refresh_caches: true
     permissions:
       contents: read
       # The called workflow declares OIDC for its main-push reporting job.

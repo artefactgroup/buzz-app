@@ -1,6 +1,6 @@
 // Browse: the agents this community's members have shared, each importable
-// as a new agent. The catalog is read a page at a time; an over-budget page is
-// retried smaller.
+// as a new agent, and searchable by name, sharer, model and instructions. The
+// catalog is read a page at a time, and to its end while searching.
 import {
   type ReactNode,
   useEffect,
@@ -12,11 +12,20 @@ import {
 import {
   checkText,
   type SharedDefinition,
+  type SnapshotDefinition,
   shareable,
 } from "../../features/agents/agent-share";
+import { plural } from "../../features/agents/attention";
+import type { ImportedAttention } from "../../features/agents/snapshot-attention";
 import { useAgents } from "../../features/agents/react";
 import { flushSync } from "react-dom";
-import { AGENT_CATALOG_KIND } from "../../features/agents/catalog-envelope";
+import {
+  sharedCatalog,
+  useSharedCatalog,
+} from "../../features/agents/shared-catalog";
+import { searchSharedAgents } from "../../features/agents/shared-agent-search";
+import { useSharerNames } from "../../features/agents/use-sharer-names";
+import { MatchedLabel } from "../../features/search/MatchedLabel";
 import { ModelIcon } from "../../features/agents/ModelPicker";
 import type {
   Agent,
@@ -27,8 +36,6 @@ import {
   type SharedAgent,
   sharedAgents,
 } from "../../features/agents/shared-agents";
-import { ReadError } from "../../features/relay/errors";
-import type { EventData } from "../../features/relay/events";
 import {
   useProfileGeneration,
   useRelayConnection,
@@ -38,6 +45,8 @@ import type { RelayData } from "../../features/relay/service";
 import type { RelaySession } from "../../features/relay/session";
 import { Dialog } from "../../shared/design-system/ui/Dialog";
 import { Button } from "../../shared/design-system/ui/Button";
+import { EmptyState } from "../../shared/design-system/ui/EmptyState";
+import { RobotIcon } from "../../shared/design-system/icons";
 import { Avatar } from "../../shared/design-system/ui/Avatar";
 import { Select } from "../../shared/design-system/ui/Select";
 import { Tooltip } from "../../shared/design-system/ui/Tooltip";
@@ -61,8 +70,6 @@ import pageStyles from "./AgentsPage.module.css";
 import cardStyles from "./AgentCard.module.css";
 import styles from "./AgentBrowse.module.css";
 
-const pageSize = 200;
-
 type Importing = Readonly<{
   agents: Agents;
   /** The types an import can be, which run on this computer. */
@@ -83,11 +90,15 @@ type Selection = {
   selectedId?: string | undefined;
   onSelect(selection: SharedAgentSelection, trigger: HTMLButtonElement): void;
 };
+type Search = {
+  /** What the Marketplace's search field holds. */
+  query?: string;
+};
 
 export function AgentBrowse({
   relay,
   ...selection
-}: Selection & { relay: RelayData }) {
+}: Selection & Search & { relay: RelayData }) {
   const connection = useRelayConnection(relay);
   if (connection.status !== "ready")
     return <p>Connect to a community to browse shared agents.</p>;
@@ -105,73 +116,59 @@ export function AgentBrowse({
 function SharedAgentList({
   session,
   community,
+  query = "",
   selectedId,
   onSelect,
-}: Selection & {
-  session: RelaySession;
-  community: string | undefined;
-}) {
-  const [events, setEvents] = useState<readonly EventData[]>([]);
-  const [cursor, setCursor] = useState<{ until: number; before_id: string }>();
-  const [more, setMore] = useState(false);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState(false);
+}: Selection &
+  Search & {
+    session: RelaySession;
+    community: string | undefined;
+  }) {
+  const catalog = sharedCatalog(session);
+  const { events, loading, failed, complete } = useSharedCatalog(catalog);
+  const searching = !!query.trim();
+  // Retrying reads where the failed read stopped: on to the end while
+  // searching, else the page that failed.
   const [attempt, setAttempt] = useState(0);
-  // A catalog opened while signed out loads once sign-in lands.
   const reauthorized = useReauthorizedRetry(session.recovery, () =>
     setAttempt((value) => value + 1),
   );
-  // biome-ignore lint/correctness/useExhaustiveDependencies: An explicit retry reruns this finite read.
+  const read = (load: () => Promise<unknown>) => {
+    const refused = reauthorized.begin();
+    void load().then((problem) => problem && refused(problem));
+  };
+  // Each visit reads the catalog afresh, from its first page.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: Runs once per session.
+  useEffect(() => read(() => catalog.refresh()), [catalog]);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: A retry or a new search reruns this read.
   useEffect(() => {
-    const controller = new AbortController();
-    setLoading(true);
-    setError(false);
-    const failed = reauthorized.begin();
-    const readPage = async () => {
-      let limit = pageSize;
-      for (;;) {
-        controller.signal.throwIfAborted();
-        try {
-          const page = await session.read(
-            [{ kinds: [AGENT_CATALOG_KIND], limit, ...cursor }],
-            { signal: controller.signal },
-          );
-          if (controller.signal.aborted) return;
-          setEvents((previous) => (cursor ? [...previous, ...page] : page));
-          setMore(page.length === limit);
-          return;
-        } catch (problem) {
-          // Match the community catalog's bounded retry at the same cursor.
-          if (
-            problem instanceof ReadError &&
-            problem.kind === "invalid-response" &&
-            problem.message === "Relay response exceeds the read budget" &&
-            limit > 1
-          ) {
-            limit = Math.floor(limit / 2);
-            continue;
-          }
-          throw problem;
-        }
-      }
-    };
-    void readPage()
-      .catch((problem) => {
-        if (controller.signal.aborted) return;
-        setError(true);
-        failed(problem);
-      })
-      .finally(() => {
-        if (!controller.signal.aborted) setLoading(false);
-      });
-    return () => controller.abort();
-  }, [session, cursor, attempt]);
+    if (!attempt && !searching) return;
+    read(() =>
+      searching
+        ? catalog.all()
+        : events.length
+          ? catalog.more()
+          : catalog.refresh(),
+    );
+    // A search cleared or left stops reading the rest of the catalog.
+    return searching ? () => catalog.release() : undefined;
+  }, [catalog, searching, attempt]);
   const agents = sharedAgents(events);
+  const sharers = useSharerNames(
+    session,
+    agents.map((agent) => agent.owner),
+  );
+  const results = searchSharedAgents(agents, query, (pubkey) => {
+    const profile = sharers.profile(pubkey);
+    return (
+      profile && [profile.name, profile.username].filter(Boolean).join(" ")
+    );
+  });
   const grid = useRef<HTMLDivElement>(null);
   // A selection made elsewhere, such as View on a published agent, scrolls to
   // its card once the card is here; one chosen in the grid is in view already.
   const shown = useRef<string>(undefined);
-  const present = agents.some((agent) => agent.id === selectedId);
+  const present = results.some(({ agent }) => agent.id === selectedId);
   useEffect(() => {
     if (!present || shown.current === selectedId) return;
     shown.current = selectedId;
@@ -179,50 +176,77 @@ function SharedAgentList({
       ?.querySelector<HTMLElement>("[data-selected]")
       ?.scrollIntoView({ block: "center" });
   }, [present, selectedId]);
+  // "No match" waits for the whole catalog and for who shared it, so it is
+  // never said of listings or creators not read yet.
+  const answered = complete && sharers.settled && !sharers.failed;
+  const noMatch = searching && answered && !results.length;
+  const problem = failed
+    ? events.length
+      ? "Some shared agents didn’t load."
+      : "Couldn’t load shared agents."
+    : searching && sharers.failed
+      ? "Couldn’t check who shared these agents."
+      : undefined;
   return (
     <div className="flex flex-col gap-section-gap">
-      {loading && <p role="status">Loading shared agents…</p>}
-      {error && (
+      {loading && !events.length && <p role="status">Loading shared agents…</p>}
+      {searching && (
+        <p role="status" className="sr-only">
+          {answered || problem
+            ? `${results.length} ${results.length === 1 ? "agent" : "agents"}`
+            : "Searching all shared agents…"}
+        </p>
+      )}
+      {problem && (
         <div role="alert">
-          <p>Couldn’t load shared agents.</p>
-          <Button onClick={() => setAttempt((value) => value + 1)}>
+          <p>{problem}</p>
+          <Button
+            onClick={() =>
+              failed ? setAttempt((value) => value + 1) : sharers.retry()
+            }
+          >
             Try again
           </Button>
         </div>
       )}
-      {!loading && !error && !agents.length && (
+      {!searching && !loading && !failed && !agents.length && (
         <p>No shared agents found in this community yet.</p>
       )}
+      {noMatch && (
+        <EmptyState
+          icon={<RobotIcon size={24} />}
+          title="No agents match"
+          description="Try another name, creator, or what it does."
+        />
+      )}
       <div ref={grid} className={cardStyles.grid}>
-        {agents.map((agent) => (
-          <SurfaceButton
-            key={agent.id}
-            className={`${cardStyles.card} ${cardStyles.agentCard}`}
-            aria-label={agent.name}
-            aria-current={selectedId === agent.id || undefined}
-            data-selected={selectedId === agent.id || undefined}
-            onClick={(event) => {
-              shown.current = agent.id;
-              onSelect({ agent, session, community }, event.currentTarget);
-            }}
-          >
-            <SharedAgentCardContent agent={agent} community={community} />
-          </SurfaceButton>
-        ))}
+        {results.map(({ agent, positions }) => {
+          const sharer = sharers.profile(agent.owner)?.name;
+          return (
+            <SurfaceButton
+              key={agent.id}
+              className={`${cardStyles.card} ${cardStyles.agentCard}`}
+              // Who shared it tells apart agents with the same name.
+              aria-label={sharer ? `${agent.name}, by ${sharer}` : agent.name}
+              aria-current={selectedId === agent.id || undefined}
+              data-selected={selectedId === agent.id || undefined}
+              onClick={(event) => {
+                shown.current = agent.id;
+                onSelect({ agent, session, community }, event.currentTarget);
+              }}
+            >
+              <SharedAgentCardContent
+                agent={agent}
+                community={community}
+                name={<MatchedLabel label={agent.name} positions={positions} />}
+                sharer={sharer}
+              />
+            </SurfaceButton>
+          );
+        })}
       </div>
-      {more && !error && (
-        <Button
-          disabled={loading}
-          onClick={() => {
-            const last = [...events]
-              .sort(
-                (a, b) =>
-                  b.created_at - a.created_at || a.id.localeCompare(b.id),
-              )
-              .at(-1);
-            if (last) setCursor({ until: last.created_at, before_id: last.id });
-          }}
-        >
+      {!searching && !complete && !failed && events.length > 0 && (
+        <Button disabled={loading} onClick={() => read(() => catalog.more())}>
           Load more
         </Button>
       )}
@@ -402,11 +426,17 @@ export function SharedAgentCardContent({
   agent,
   community,
   action,
+  name,
+  sharer,
 }: {
   agent: Pick<SharedDefinition, "name" | "picture" | "model">;
   community: string | undefined;
   /** Conversation cards offer an action in place of model metadata. */
   action?: ReactNode;
+  /** The name as shown, such as with a search's match underlined. */
+  name?: ReactNode;
+  /** Who shared it, when known. */
+  sharer?: string | undefined;
 }) {
   return (
     <>
@@ -415,7 +445,14 @@ export function SharedAgentCardContent({
         <AgentPortrait agent={agent} community={community} />
       </span>
       <span className={cardStyles.identity}>
-        <span className={`${cardStyles.name} text-label`}>{agent.name}</span>
+        <span className={`${cardStyles.name} text-label`}>
+          {name ?? agent.name}
+        </span>
+        {sharer && (
+          <span className={`${cardStyles.sharer} text-body-sm`}>
+            by {sharer}
+          </span>
+        )}
         {action ?? (
           <span className={cardStyles.detail}>
             <ModelIcon model={agent.model} />
@@ -426,6 +463,23 @@ export function SharedAgentCardContent({
         )}
       </span>
     </>
+  );
+}
+
+/** What a snapshot's attention will wake the imported agent for. */
+function ImportedWakes({ attention }: { attention: ImportedAttention }) {
+  const values = Object.entries(attention);
+  const interests = values.filter(([, value]) => value.type === "interest");
+  const watches = values.length - interests.length;
+  const titles = interests.map(
+    ([slug, value]) =>
+      (value.type === "interest" && value.title) ||
+      slug.slice("interest/".length),
+  );
+  return (
+    <p className="m-0 text-body-sm text-secondary">
+      {`Also imports ${plural(interests.length, "Interest")} (${titles.join(", ")}) and ${plural(watches, "watch")}. Its timers start over from now, and its watches match only new events.`}
+    </p>
   );
 }
 
@@ -499,7 +553,7 @@ export function SharedImportDialog({
   onClose,
   finalFocus,
 }: Importing & {
-  shared: SharedDefinition;
+  shared: SnapshotDefinition;
   onClose(): void;
   finalFocus: React.RefObject<HTMLButtonElement | null>;
 }) {
@@ -568,6 +622,7 @@ export function SharedImportDialog({
         ...(shared.picture ? { picture: shared.picture } : {}),
         instructions,
         ...(config !== undefined ? { config } : {}),
+        ...(shared.attention ? { attention: shared.attention } : {}),
       });
       onImported(agent);
     } catch (reason) {
@@ -687,6 +742,7 @@ export function SharedImportDialog({
           disabled={pending}
           onChange={setInstructions}
         />
+        {shared.attention && <ImportedWakes attention={shared.attention} />}
         {(refused || error) && (
           <p role="alert" className="m-0 text-body-sm text-danger">
             {refused || error}

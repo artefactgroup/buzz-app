@@ -1,0 +1,542 @@
+@reference "../../shared/styles/globals.css";
+
+.run {
+  position: relative;
+  width: min(100%, var(--timeline-measure));
+  margin-inline: auto;
+  z-index: 2;
+  padding-block: var(--gutter-before, 0) var(--gutter-after, 0);
+  --gutter-center: calc(var(--size-message-avatar) / 2 + var(--space-2));
+}
+.mark {
+  position: absolute;
+  top: calc(var(--gutter-before, 0px) + var(--gutter-slide, 0px));
+  left: var(--gutter-center);
+  translate: -50% -50%;
+  display: flex;
+  align-items: center;
+  /* Every shape keeps the same inset, so the selected ring stays concentric. */
+  padding: var(--space-half);
+  border: 0;
+  border-radius: var(--radius-pill);
+  background: var(--surface-panel);
+  color: var(--text-subtle);
+  cursor: pointer;
+  z-index: 2;
+}
+.mark[data-gutter-side="right"] {
+  left: auto;
+  right: var(--gutter-center);
+  translate: 50% -50%;
+}
+.faces {
+  display: flex;
+}
+.face {
+  /* A grid item, not an inline box that vertical-align moves off the pill. */
+  display: grid;
+  width: var(--space-5);
+  height: var(--space-5);
+}
+.face + .face {
+  margin-left: calc(-1 * var(--space-2));
+}
+.mark:hover .face + .face {
+  margin-left: calc(-1 * var(--space-1));
+}
+.badge {
+  position: absolute;
+  bottom: calc(-1 * var(--space-half));
+  right: calc(-1 * var(--space-half));
+  width: calc(var(--space-3) + 1px);
+  height: calc(var(--space-3) + 1px);
+  display: grid;
+  place-items: center;
+  border-radius: var(--radius-pill);
+  background: var(--surface-panel);
+}
+.badge svg,
+.previewBadge svg {
+  width: 100%;
+  height: 100%;
+}
+.mark[data-gutter-side="right"] .badge {
+  right: auto;
+  left: calc(-1 * var(--space-half));
+}
+:where(html[data-message-density="compact"])
+  .mark[data-gutter-side="right"]
+  .badge {
+  left: auto;
+  right: calc(-1 * var(--space-half));
+}
+/* Round for one digit, a capsule for more; the caption's cap height is
+ * centered in the chip rather than its line box. */
+.count {
+  @apply text-caption;
+  position: absolute;
+  bottom: calc(-1 * var(--space-1));
+  right: calc(-1 * var(--space-1h));
+  display: grid;
+  place-items: center;
+  box-sizing: border-box;
+  min-width: var(--space-4);
+  height: var(--space-4);
+  padding-inline: var(--space-half);
+  border-radius: var(--radius-pill);
+  background: var(--surface-inverse);
+  color: var(--text-inverse);
+  font-variant-numeric: tabular-nums;
+  text-box: trim-both cap alphabetic;
+  box-shadow: 0 0 0 1.5px var(--surface-panel);
+}
+.mark[data-gutter-side="right"] .count {
+  right: auto;
+  left: calc(-1 * var(--space-1h));
+}
+:where(html[data-message-density="compact"])
+  .mark[data-gutter-side="right"]
+  .count {
+  left: auto;
+  right: calc(-1 * var(--space-1h));
+}
+.mark[aria-expanded="true"] {
+  box-shadow: 0 0 0 var(--space-half) var(--border-accent);
+}
+/* Resting marks recede into the gutter on hover-capable pointers until hovered,
+ * keyboard-focused, expanded, or holding their preview card open. Text, icons,
+ * and count pills step down through opaque semantic roles so contrast clears AA
+ * at rest, while ready avatar artwork fades against its opaque backing fill via
+ * Avatar's shared custom properties. Touch keeps full prominence since it has
+ * no hover state. */
+@media (hover: hover) and (pointer: fine) {
+  .mark {
+    --avatar-artwork-opacity: 0.55;
+    --avatar-fallback-color: var(--text-metadata);
+  }
+  .mark .badge {
+    color: var(--text-quiet-control);
+  }
+  .mark .count {
+    background: var(--affordance-selected);
+    color: var(--text-metadata);
+  }
+  .mark:is(:hover, [aria-expanded="true"], [data-popup-open]),
+  html[data-keyboard-navigation] .mark:focus-visible {
+    --avatar-artwork-opacity: 1;
+    --avatar-fallback-color: var(--text-subtle);
+  }
+  .mark:is(:hover, [aria-expanded="true"], [data-popup-open]) .badge,
+  html[data-keyboard-navigation] .mark:focus-visible .badge {
+    color: var(--text-subtle);
+  }
+  .mark:is(:hover, [aria-expanded="true"], [data-popup-open]) .count,
+  html[data-keyboard-navigation] .mark:focus-visible .count {
+    background: var(--surface-inverse);
+    color: var(--text-inverse);
+  }
+}
+@media (hover: hover) and (pointer: fine) and (
+    prefers-reduced-motion: no-preference
+  ) {
+  .mark {
+    --avatar-transition-duration: var(--duration-state);
+  }
+  .mark .badge {
+    transition: color var(--duration-state) var(--easing-state);
+  }
+  .mark .count {
+    transition:
+      background-color var(--duration-state) var(--easing-state),
+      color var(--duration-state) var(--easing-state);
+  }
+}
+.tray {
+  margin-inline: calc(var(--size-message-avatar) + var(--space-3));
+  padding-block: var(--space-3);
+}
+.preview {
+  width: min(22rem, var(--available-width, 100vw));
+  max-width: calc(100vw - var(--space-4));
+  padding: var(--space-1);
+  gap: 0;
+}
+.previewRow {
+  @apply text-body-sm;
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+  padding: var(--space-1) var(--space-2);
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+  white-space: nowrap;
+}
+.previewRow:hover {
+  background: var(--affordance-subtle-hover);
+}
+.previewBadge {
+  display: grid;
+  flex: none;
+  width: var(--space-4);
+  height: var(--space-4);
+  color: var(--text-subtle);
+}
+.previewTitle {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.previewTime {
+  @apply text-caption;
+  flex: none;
+  margin-inline-start: auto;
+  color: var(--text-subtle);
+}
+
+:where(html[data-message-density="compact"]) .run {
+  --gutter-center: calc(
+    var(--size-message-avatar) /
+    2 +
+    var(--space-2) +
+    var(--space-half)
+  );
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .mark[data-arrival-pulse] {
+    animation: gutterMarkSettlePulse
+      calc(var(--duration-panel-enter) + var(--duration-fast))
+      var(--easing-enter);
+  }
+}
+
+@keyframes gutterMarkSettlePulse {
+  0% {
+    transform: scale(1);
+  }
+  45% {
+    transform: scale(1.12);
+    box-shadow: 0 0 0 var(--space-half) var(--border-prominent);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+.arrivalPositioner {
+  position: fixed;
+  z-index: var(--layer-popover);
+  margin: 0;
+  padding: 0;
+  border: 0;
+  overflow: visible;
+  background: transparent;
+  color: inherit;
+  pointer-events: none;
+}
+
+.arrivalPositioner[data-anchor-hidden] {
+  visibility: hidden;
+  pointer-events: none;
+}
+
+.arrivalCallout {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-half);
+  width: max-content;
+  min-width: 15rem;
+  max-width: min(
+    27.5rem,
+    var(--available-width, 100vw),
+    calc(100vw - var(--space-4))
+  );
+  padding: var(--space-1);
+  @apply floating-surface;
+  border: 0;
+  box-shadow: var(--shadow-popover);
+
+  @media (forced-colors: active) {
+    border: 1px solid CanvasText;
+  }
+  overflow: hidden;
+  pointer-events: auto;
+  transform-origin: left var(--arrival-origin-y, 18px);
+}
+
+.arrivalCallout[data-side="right"] {
+  transform-origin: right var(--arrival-origin-y, 18px);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .arrivalCallout[data-phase="enter"] {
+    animation: arrivalEnterLeft var(--duration-panel-enter) var(--easing-enter)
+      forwards;
+  }
+
+  .arrivalCallout[data-side="right"][data-phase="enter"] {
+    animation-name: arrivalEnterRight;
+  }
+
+  .arrivalCallout[data-phase="exit"] {
+    animation: arrivalExitLeft var(--duration-glide) var(--easing-settle)
+      forwards;
+  }
+
+  .arrivalCallout[data-side="right"][data-phase="exit"] {
+    animation-name: arrivalExitRight;
+  }
+
+  .arrivalCallout[data-phase="settling"] {
+    animation: arrivalExitLeft var(--duration-settle) var(--easing-settle)
+      forwards;
+    pointer-events: none;
+  }
+
+  .arrivalCallout[data-side="right"][data-phase="settling"] {
+    animation-name: arrivalExitRight;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .arrivalCallout[data-phase="enter"] {
+    animation: arrivalFadeIn var(--duration-fast) linear forwards;
+  }
+
+  .arrivalCallout[data-phase="exit"],
+  .arrivalCallout[data-phase="settling"] {
+    animation: arrivalFadeOut var(--duration-state) linear forwards;
+  }
+
+  .arrivalCallout[data-phase="settling"] {
+    pointer-events: none;
+  }
+}
+
+@keyframes arrivalEnterLeft {
+  from {
+    opacity: 0;
+    transform: translateX(-10px) scale(0.94);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0) scale(1);
+  }
+}
+
+@keyframes arrivalEnterRight {
+  from {
+    opacity: 0;
+    transform: translateX(10px) scale(0.94);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0) scale(1);
+  }
+}
+
+@keyframes arrivalExitLeft {
+  from {
+    opacity: 1;
+    transform: translateX(0) scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: translateX(-18px) scaleX(0.32) scaleY(0.55);
+  }
+}
+
+@keyframes arrivalExitRight {
+  from {
+    opacity: 1;
+    transform: translateX(0) scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: translateX(18px) scaleX(0.32) scaleY(0.55);
+  }
+}
+
+@keyframes arrivalFadeIn {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes arrivalFadeOut {
+  from {
+    opacity: 1;
+  }
+  to {
+    opacity: 0;
+  }
+}
+
+.arrivalRim {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  z-index: 2;
+  display: block;
+}
+
+.arrivalRimTrack {
+  stroke: var(--border-standard);
+}
+
+.arrivalRimArc {
+  stroke: var(--border-floating-control);
+}
+
+.arrivalItem {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: var(--space-1);
+  width: 100%;
+  min-width: 0;
+  text-align: left;
+  padding: var(--space-1h) var(--space-2);
+  border-radius: var(--floating-inner-radius);
+  cursor: pointer;
+}
+
+.arrivalItem:hover {
+  background: var(--interaction-row-hover);
+}
+
+.arrivalLine1 {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1h);
+  min-width: 0;
+}
+
+.arrivalAuthor {
+  @apply text-label-sm;
+  flex: none;
+  color: var(--text-standard);
+}
+
+.arrivalKind {
+  @apply text-caption;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-half);
+  flex: none;
+  padding: var(--space-half) var(--space-1h);
+  border-radius: var(--radius-sm);
+  background: var(--affordance-subtle);
+  color: var(--text-subtle);
+}
+
+.arrivalKindIcon {
+  display: grid;
+  place-items: center;
+  width: var(--space-3);
+  height: var(--space-3);
+  flex: none;
+}
+
+.arrivalKindIcon svg {
+  width: 100%;
+  height: 100%;
+}
+
+.arrivalTitleClamp {
+  @apply text-card-title;
+  flex: 1;
+  min-width: 0;
+  color: var(--text-standard);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.arrivalFullText {
+  @apply text-body-sm;
+  padding-inline-start: calc(var(--space-4) + var(--space-1h));
+  color: var(--text-standard);
+  overflow-wrap: anywhere;
+}
+
+.arrivalBoundedText {
+  @apply text-body-sm;
+  padding-inline-start: calc(var(--space-4) + var(--space-1h));
+  color: var(--text-standard);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+
+.arrivalExcerptRow {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding-inline-start: calc(var(--space-4) + var(--space-1h));
+  min-width: 0;
+}
+
+.arrivalExcerpt {
+  @apply text-body-sm;
+  flex: 1;
+  min-width: 0;
+  color: var(--text-subtle);
+  display: -webkit-box;
+  -webkit-line-clamp: 1;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.arrivalAttachment {
+  @apply text-caption;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  flex: none;
+  max-width: 100%;
+  padding: var(--space-half) var(--space-1h) var(--space-half) var(--space-1);
+  border: 1px solid var(--border-standard);
+  border-radius: var(--radius-sm);
+  background: var(--affordance-subtle);
+  color: var(--text-subtle);
+}
+
+.arrivalThumb {
+  width: 18px;
+  height: 18px;
+  flex: none;
+  object-fit: cover;
+  border-radius: var(--space-1);
+}
+
+.arrivalClip {
+  width: var(--space-3);
+  height: var(--space-3);
+  flex: none;
+}
+
+.arrivalAttachmentLabel {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.arrivalBurstFooter {
+  @apply text-caption;
+  position: relative;
+  z-index: 1;
+  padding: var(--space-1) var(--space-2) var(--space-half);
+  border-top: 1px solid var(--border-standard);
+  color: var(--text-metadata);
+}

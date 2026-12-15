@@ -1,8 +1,9 @@
+import { setThreadTitlePresentation } from "./thread-title-preference";
 // @vitest-environment jsdom
 import "../../../tests/sonner-dom";
 import "@testing-library/jest-dom/vitest";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { act, cleanup, render, screen } from "@testing-library/react";
+import { act, cleanup, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { StrictMode, type ComponentProps } from "react";
 import { ToastProvider } from "../../shared/design-system/ui/Toast";
@@ -17,6 +18,7 @@ import {
   scriptedTransport,
 } from "../relay/testing";
 import { ChannelTimeline } from "./ChannelTimeline";
+import { selectNewestMessage, selectedMessage } from "./message-selection";
 
 // The real Virtua Virtualizer, driven by a ResizeObserver that reports sizes,
 // so a list item can be re-rendered by Virtua alone and by the Timeline.
@@ -111,7 +113,8 @@ function resizeVirtualizer(viewport: number) {
   });
 }
 
-async function mount() {
+async function mount({ gutter = false, titleLast = false } = {}) {
+  if (gutter) setThreadTitlePresentation("viewer", "c", "gutter");
   let live: LiveCallbacks | undefined;
   const wire = scriptedTransport(viewer.pubkey, relay.pubkey);
   const owner = createRelaySession(
@@ -131,7 +134,14 @@ async function mount() {
     ["audience", "agents"],
   ]);
   const last = message(other, "c", "Last message", 3);
-  const events = [first, coordination, last];
+  const title = message(
+    other,
+    "c",
+    "A title in the gutter",
+    titleLast ? 4 : 2,
+    [["thread-title", "1"]],
+  );
+  const events = [first, gutter ? title : coordination, last];
   live?.receive([roster(relay, "c", [viewer.pubkey], 1), ...events]);
   completeHeads(wire, relay, events);
   await flush();
@@ -145,6 +155,7 @@ async function mount() {
           queries={owner.session}
           window={rows}
           onOpenLink={() => false}
+          {...(gutter ? { onOpenThread() {} } : {})}
           {...props}
         />
       </ToastProvider>
@@ -157,7 +168,7 @@ async function mount() {
   }
   const row = (id: string) =>
     document.querySelector<HTMLElement>(`[data-message-id="${id}"]`);
-  return { first, last, rows, row, tree, rerender: result.rerender };
+  return { first, last, title, rows, row, tree, rerender: result.rerender };
 }
 
 it("renders the timeline rows through the real Virtualizer", async () => {
@@ -202,4 +213,43 @@ it("keeps the rendered list items when only the Virtualizer re-renders", async (
 
   h.rerender(h.tree({ openThreadRootId: h.first.id }));
   expect(rowRenders.ids.length).toBeGreaterThan(0);
+});
+
+it("measures a gutter disclosure and keeps its title controls current through a virtualizer resize", async () => {
+  const user = userEvent.setup();
+  const h = await mount({ gutter: true });
+  const mark = screen.getByRole("button", {
+    name: /thread: A title in the gutter/,
+  });
+  expect(h.row(h.title.id)).toBeNull();
+  await user.click(mark);
+  expect(h.row(h.title.id)).not.toBeNull();
+  const tray = screen.getByRole("region", { name: "1 update" });
+  resizeVirtualizer(602);
+  expect(
+    within(tray).getByRole("button", {
+      name: /^Thread by .*: A title in the gutter/,
+    }),
+  ).toBeVisible();
+  await user.click(mark);
+  expect(h.row(h.title.id)).toBeNull();
+});
+
+it("selects the newest visible message while gutter titles are collapsed and includes open tray rows", async () => {
+  const user = userEvent.setup();
+  const h = await mount({ gutter: true, titleLast: true });
+  const history = screen.getByRole("region", {
+    name: "Channel message history",
+  });
+  expect(selectNewestMessage(history)).toBe(true);
+  expect(selectedMessage()?.row.id).toBe(h.last.id);
+  const mark = screen.getByRole("button", {
+    name: /thread: A title in the gutter/,
+  });
+  await user.click(mark);
+  expect(selectNewestMessage(history)).toBe(true);
+  expect(selectedMessage()?.row.id).toBe(h.title.id);
+  await user.click(mark);
+  expect(selectNewestMessage(history)).toBe(true);
+  expect(selectedMessage()?.row.id).toBe(h.last.id);
 });

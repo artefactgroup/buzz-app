@@ -15,12 +15,22 @@ import { attachmentGroups } from "./attachment-groups";
 import { AttachmentImage } from "./AttachmentImage";
 import { isNativeMediaSource, isProxySource } from "./attachment-source";
 import { AudioAttachment } from "./AudioAttachment";
+import { CollapsibleMediaGroup } from "./CollapsibleMediaGroup";
+import { mediaGroupKey, type MediaSeek } from "./collapsed-media";
 import { FileAttachment } from "./FileAttachment";
 import { MediaAttachment, type MediaPlayback } from "./MediaAttachment";
+import { RailSlot } from "./LinkPreviews";
+import { PhotoMasonry } from "./PhotoMasonry";
+import { tileRatio } from "./tile-ratio";
 import styles from "./Messages.module.css";
 import { briefOf, quietBriefs } from "./live-media";
+import type { MediaSize } from "../relay/transport";
 
 type Attachment = ChannelMessage["attachments"][number];
+/** How a group draws its items: each in its own frame, as square tiles in a
+ * grid, or as tiles in a `PhotoMasonry`. */
+type Tile = "list" | "grid" | "masonry";
+type ItemShape = Readonly<{ tile: Tile; overlayCount: number; label: string }>;
 const none: readonly never[] = [];
 const noSubscribe = () => () => {};
 
@@ -74,14 +84,107 @@ export function useReaderAttachments(
   });
 }
 
-/** A message's attachments, as its row lists them under its text and as a
- * details message's reader lists them under the whole message: one list, so
- * the two cannot differ. */
+/** Files and audio clips go in the message's preview rail, ahead of its link
+ * cards; images and videos stay in its attachment list, above the rail. */
+export const inRail = (group: readonly Attachment[]) =>
+  group[0]?.kind === "file" || group[0]?.kind === "audio";
+
+const handoffOf = (row: ChannelMessage, reader: boolean) =>
+  reader
+    ? { messageId: row.id, reader: true }
+    : row.audience === "details"
+      ? { messageId: row.id }
+      : undefined;
+
+/** The message's file and audio cards for its preview rail, in the order it
+ * lists them, one block each so a copied selection puts each on its own line.
+ * The host's file card and the renderers that set `rail` get the small slot. */
+export function attachmentCards({
+  row,
+  attachments,
+  reader = false,
+  extensions,
+  media,
+  onOpenLink,
+  onLent,
+}: {
+  row: ChannelMessage;
+  attachments: readonly Attachment[];
+  reader?: boolean;
+  extensions?: ConversationExtensions | undefined;
+  media(url: string): string | undefined;
+  onOpenLink(url: string): boolean;
+  onLent?: ((lent: boolean) => void) | undefined;
+}) {
+  const handoff = handoffOf(row, reader);
+  return attachments.flatMap((item) => {
+    const url = safeMessageUrl(item.url);
+    if (!url) return [];
+    const attachment = { ...item, url };
+    const source = media(url);
+    const file = (
+      <RailSlot key={url}>
+        <FileAttachment
+          attachment={attachment}
+          source={source}
+          onOpenLink={onOpenLink}
+        />
+      </RailSlot>
+    );
+    if (attachment.kind === "file")
+      return source && extensions?.attachments ? (
+        <AttachmentView
+          key={url}
+          rail
+          registry={extensions.attachments}
+          attachment={attachment}
+          source={source}
+          placement="message"
+          message={row}
+          FileCard={FileAttachment}
+          fallback={file}
+        />
+      ) : (
+        file
+      );
+    if (!source || !(isProxySource(source) || isNativeMediaSource(source)))
+      return file;
+    const player = (
+      <RailSlot key={url}>
+        <AudioAttachment
+          attachment={attachment}
+          source={source}
+          {...(handoff ? { handoff, onLent } : {})}
+        />
+      </RailSlot>
+    );
+    return extensions?.attachments ? (
+      <AttachmentDownloadContext key={url} value={true}>
+        <AttachmentView
+          rail
+          registry={extensions.attachments}
+          attachment={attachment}
+          source={source}
+          placement="message"
+          message={row}
+          fallback={player}
+        />
+      </AttachmentDownloadContext>
+    ) : (
+      player
+    );
+  });
+}
+
+/** A message's images and videos, as its row lists them under its text and
+ * as a details message's reader lists them under the whole message: one list,
+ * so the two cannot differ. Its files and audio clips go in `attachmentCards`. */
 export function MessageAttachments({
   row,
   groups,
   drawn,
   reader = false,
+  forwarded = false,
   session,
   extensions,
   media: attachmentMedia,
@@ -90,13 +193,15 @@ export function MessageAttachments({
   cached = false,
   keepMounted,
   mode,
-  seekTo,
-  seekRequest,
+  scope,
+  mediaSeek,
+  seekGroup,
   onPlayback,
   onOpenMediaReview,
   onLent,
   list,
   onMedia,
+  masonry = false,
 }: {
   row: ChannelMessage;
   /** The groups to list, from `useAttachmentGroups`. */
@@ -105,9 +210,11 @@ export function MessageAttachments({
   drawn(attachment: Attachment): boolean;
   /** Listed in the reader of a details message rather than in its row. */
   reader?: boolean;
+  /** Listed inside the forwarded message card. */
+  forwarded?: boolean;
   session?: RelaySession | undefined;
   extensions?: ConversationExtensions | undefined;
-  media(url: string, size?: "small"): string | undefined;
+  media(url: string, size?: MediaSize): string | undefined;
   onOpenLink(url: string): boolean;
   canOpenLink?: ((target: string) => boolean) | undefined;
   /** The channel is saved for offline reading. */
@@ -115,8 +222,9 @@ export function MessageAttachments({
   /** Pins the owning row in a virtualized list; returns the release. */
   keepMounted?: (() => () => void) | undefined;
   mode?: "inline" | "thread" | undefined;
-  seekTo?: number | undefined;
-  seekRequest?: number | undefined;
+  scope?: string | undefined;
+  mediaSeek?: MediaSeek | undefined;
+  seekGroup?: readonly Attachment[] | undefined;
   onPlayback?: ((playback: MediaPlayback) => void) | undefined;
   onOpenMediaReview?:
     | ((
@@ -133,15 +241,14 @@ export function MessageAttachments({
   list?: Ref<HTMLDivElement> | undefined;
   /** Media events from the list's players, plugin ones included. */
   onMedia?: ((event: SyntheticEvent<HTMLDivElement>) => void) | undefined;
+  /** Lays a group of two or more photos, with any videos among them, out in
+   * a `PhotoMasonry` when the host opens a gallery. */
+  masonry?: boolean;
 }) {
   // A details message's reader takes the playback of its videos and audio
   // clips over from its row, and hands it back. A gallery's tiles never play,
   // so they hand nothing.
-  const handoff = reader
-    ? { messageId: row.id, reader: true }
-    : row.audience === "details"
-      ? { messageId: row.id }
-      : undefined;
+  const handoff = handoffOf(row, reader);
   // What its players do not take over, a plugin's player in the row, stops:
   // nothing in the row plays on under a reader on screen.
   const active = useConversationPresentation();
@@ -149,10 +256,196 @@ export function MessageAttachments({
     if (reader && active) quietBriefs(row.id);
   }, [reader, active, row.id]);
   if (!groups.length) return null;
+  const openReview = onOpenMediaReview
+    ? {
+        onOpenReview: (item: Attachment, seconds: number) =>
+          onOpenMediaReview(
+            row.id,
+            item,
+            seconds,
+            row.replyCount > 0 ||
+              (!!row.threadRootId && row.threadRootId !== row.id),
+            row.attachments,
+          ),
+      }
+    : {};
+  const imageOf = (
+    attachment: Attachment,
+    url: string,
+    { label, tile, overlayCount }: ItemShape,
+  ) => {
+    const source = attachmentMedia(url);
+    const small = attachmentMedia(url, "small");
+    // Third-party URLs map to themselves: no thumbnail. JPEG drops alpha, so
+    // these formats use the WebP variant.
+    const alpha = /^(.+\/[0-9a-f]{64})\.(?:png|gif|webp|avif)$/.exec(url);
+    const thumbnail =
+      small === source
+        ? undefined
+        : alpha
+          ? attachmentMedia(`${alpha[1]}.thumb.webp`)
+          : small;
+    const image = (
+      <AttachmentImage
+        onOpenLink={canOpenLink?.(attachment.url) ? onOpenLink : undefined}
+        key={url}
+        session={session}
+        attachment={{ ...attachment, url }}
+        source={source}
+        preview={attachmentMedia(url, "medium")}
+        thumbnail={thumbnail}
+        cached={cached}
+        compact={tile !== "list"}
+        fill={tile === "masonry"}
+        overlayCount={overlayCount}
+        keepMounted={keepMounted}
+        label={label}
+        {...openReview}
+      />
+    );
+    return source && extensions?.attachments && drawn(attachment) ? (
+      <AttachmentView
+        key={url}
+        registry={extensions.attachments}
+        attachment={{ ...attachment, url }}
+        source={source}
+        placement="message"
+        message={row}
+        fallback={image}
+      />
+    ) : (
+      image
+    );
+  };
+  const videoOf = (
+    attachment: Attachment,
+    url: string,
+    { label, tile, overlayCount }: ItemShape,
+    seek: MediaSeek | undefined,
+  ) => (
+    <MediaAttachment
+      key={url}
+      attachment={{ ...attachment, url }}
+      media={attachmentMedia}
+      // A masonry tile plays in place, unless it covers the photos left over.
+      compact={
+        !!onOpenMediaReview &&
+        (tile === "grid" || (tile === "masonry" && overlayCount > 0))
+      }
+      fill={tile === "masonry"}
+      overlayCount={overlayCount}
+      label={label}
+      {...(mode ? { mode } : {})}
+      {...(handoff ? { handoff, onLent } : {})}
+      {...(attachment.kind === "video" && seek
+        ? {
+            seekTo: seek.seconds,
+            ...(seek.request !== undefined && { seekRequest: seek.request }),
+          }
+        : {})}
+      {...(onPlayback ? { onPlayback } : {})}
+      {...openReview}
+    />
+  );
+  const groupOf = (group: readonly Attachment[]) => {
+    const first = group[0];
+    const images = first?.kind === "image" || first?.kind === "video";
+    const imageOnly = group.every((item) => item.kind === "image");
+    const groupLabel = `${group.length} ${imageOnly ? (group.length === 1 ? "image" : "images") : "photos and videos"}`;
+    const own = images && !(first && drawn(first));
+    // Opening the gallery is what shows the rest, so only a host with one
+    // leaves any out.
+    const gallery = images && !!onOpenMediaReview;
+    // A lone photo keeps its own frame, which neither enlarges a small one
+    // nor crops a panorama; videos without a photo keep their players.
+    const inMasonry =
+      masonry &&
+      !reader &&
+      own &&
+      gallery &&
+      group.length > 1 &&
+      group.some((item) => item.kind === "image");
+    const collapsed = !inMasonry && gallery && group.length > 4;
+    const tile: Tile = inMasonry
+      ? "masonry"
+      : group.length >= 4
+        ? "grid"
+        : "list";
+    const item = (
+      attachment: Attachment,
+      index: number,
+      covered: boolean,
+      seek: MediaSeek | undefined,
+    ) => {
+      const url = safeMessageUrl(attachment.url);
+      if (!url) return null;
+      const shape: ItemShape = {
+        tile,
+        overlayCount: covered ? group.length - index : 0,
+        label: covered
+          ? `View all ${groupLabel}, starting at ${imageOnly ? "image" : "item"} ${index + 1}`
+          : attachment.kind !== "image"
+            ? `Open video ${index + 1} of ${group.length}`
+            : group.length > 1
+              ? `Open image ${index + 1} of ${group.length}`
+              : "Open image attachment",
+      };
+      return attachment.kind === "image"
+        ? imageOf(attachment, url, shape)
+        : videoOf(attachment, url, shape, seek);
+    };
+    const items = (seek: MediaSeek | undefined) =>
+      inMasonry ? (
+        <PhotoMasonry
+          ratios={group.map(tileRatio)}
+          tile={(index, covered) => {
+            const attachment = group[index];
+            return attachment && item(attachment, index, covered, seek);
+          }}
+        />
+      ) : (
+        (collapsed ? group.slice(0, 4) : group).map((attachment, index) =>
+          item(attachment, index, collapsed && index === 3, seek),
+        )
+      );
+    if (!reader && first && own)
+      return (
+        <CollapsibleMediaGroup
+          key={first.url}
+          groupKey={mediaGroupKey(row.id, first.url)}
+          scope={scope}
+          label={
+            group.length === 1 ? (imageOnly ? "Image" : "Video") : groupLabel
+          }
+          imageList={!inMasonry && (imageOnly || group.length >= 4)}
+          grid={!inMasonry && group.length >= 4}
+          seek={mediaSeek}
+          openOnSeek={group === seekGroup}
+        >
+          {(allowSeek) => items(allowSeek ? mediaSeek : undefined)}
+        </CollapsibleMediaGroup>
+      );
+    return own && (imageOnly || group.length >= 4) ? (
+      <div className={styles.imageGroup} key={first?.url}>
+        {/* biome-ignore lint/a11y/useSemanticElements: This labels related media links, not a fieldset of form controls. */}
+        <div
+          className={`${styles.imageList} ${group.length >= 4 ? styles.imageGrid : ""}`}
+          data-image-grid={group.length >= 4 || undefined}
+          role="group"
+          aria-label={groupLabel}
+        >
+          {items(undefined)}
+        </div>
+      </div>
+    ) : (
+      items(undefined)
+    );
+  };
   return (
     <div
       className={styles.messageAttachments}
       data-message-attachments={reader ? undefined : true}
+      data-forwarded-attachments={forwarded || undefined}
       {...(handoff && !reader ? { [briefOf]: row.id } : {})}
       ref={list}
       onPlay={onMedia}
@@ -161,205 +454,7 @@ export function MessageAttachments({
       onEmptied={onMedia}
       onError={onMedia}
     >
-      {groups.map((group) => {
-        const images = group[0]?.kind === "image" || group[0]?.kind === "video";
-        const imageOnly = group.every((item) => item.kind === "image");
-        const mediaLabel = imageOnly ? "images" : "photos and videos";
-        const files = group[0]?.kind === "file";
-        // Only collapse when the host can open the complete gallery.
-        const collapsed = images && group.length > 4 && !!onOpenMediaReview;
-        const previews = collapsed ? group.slice(0, 4) : group;
-        const items = previews.map((attachment, index) => {
-          const url = safeMessageUrl(attachment.url);
-          if (!url) return null;
-          const source = attachmentMedia(url);
-          if (attachment.kind === "file") {
-            const fallback = (
-              <FileAttachment
-                key={url}
-                attachment={{ ...attachment, url }}
-                source={source}
-                onOpenLink={onOpenLink}
-              />
-            );
-            return source && extensions?.attachments ? (
-              <AttachmentView
-                key={url}
-                registry={extensions.attachments}
-                attachment={{ ...attachment, url }}
-                source={source}
-                placement="message"
-                message={row}
-                FileCard={FileAttachment}
-                fallback={fallback}
-              />
-            ) : (
-              fallback
-            );
-          }
-          if (attachment.kind === "audio") {
-            if (
-              source &&
-              (isProxySource(source) || isNativeMediaSource(source))
-            )
-              return extensions?.attachments ? (
-                <AttachmentDownloadContext key={url} value={true}>
-                  <AttachmentView
-                    registry={extensions.attachments}
-                    attachment={{ ...attachment, url }}
-                    source={source}
-                    placement="message"
-                    message={row}
-                    fallback={
-                      <AudioAttachment
-                        attachment={{ ...attachment, url }}
-                        source={source}
-                        {...(handoff ? { handoff, onLent } : {})}
-                      />
-                    }
-                  />
-                </AttachmentDownloadContext>
-              ) : (
-                <AudioAttachment
-                  key={url}
-                  attachment={{ ...attachment, url }}
-                  source={source}
-                  {...(handoff ? { handoff, onLent } : {})}
-                />
-              );
-            return (
-              <FileAttachment
-                key={url}
-                attachment={{ ...attachment, url }}
-                source={source}
-                onOpenLink={onOpenLink}
-              />
-            );
-          }
-          if (attachment.kind === "image") {
-            const small = attachmentMedia(url, "small");
-            // Third-party URLs map to themselves: no thumbnail. JPEG
-            // drops alpha, so these formats use the WebP variant.
-            const alpha = /^(.+\/[0-9a-f]{64})\.(?:png|gif|webp|avif)$/.exec(
-              url,
-            );
-            const thumbnail =
-              small === source
-                ? undefined
-                : alpha
-                  ? attachmentMedia(`${alpha[1]}.thumb.webp`)
-                  : small;
-            const image = (
-              <AttachmentImage
-                onOpenLink={
-                  canOpenLink?.(attachment.url) ? onOpenLink : undefined
-                }
-                key={url}
-                session={session}
-                attachment={{ ...attachment, url }}
-                source={source}
-                thumbnail={thumbnail}
-                cached={cached}
-                compact={group.length >= 4}
-                overlayCount={collapsed && index === 3 ? group.length - 3 : 0}
-                keepMounted={keepMounted}
-                label={
-                  collapsed && index === 3
-                    ? `View all ${group.length} ${mediaLabel}, starting at ${imageOnly ? "image" : "item"} 4`
-                    : group.length > 1
-                      ? `Open image ${index + 1} of ${group.length}`
-                      : "Open image attachment"
-                }
-                {...(onOpenMediaReview
-                  ? {
-                      onOpenReview: (item, seconds) =>
-                        onOpenMediaReview(
-                          row.id,
-                          item,
-                          seconds,
-                          row.replyCount > 0 ||
-                            (!!row.threadRootId && row.threadRootId !== row.id),
-                          row.attachments,
-                        ),
-                    }
-                  : {})}
-              />
-            );
-            return source && extensions?.attachments && drawn(attachment) ? (
-              <AttachmentView
-                key={url}
-                registry={extensions.attachments}
-                attachment={{ ...attachment, url }}
-                source={source}
-                placement="message"
-                message={row}
-                fallback={image}
-              />
-            ) : (
-              image
-            );
-          }
-          return (
-            <MediaAttachment
-              key={url}
-              attachment={{ ...attachment, url }}
-              media={attachmentMedia}
-              compact={images && group.length >= 4 && !!onOpenMediaReview}
-              overlayCount={collapsed && index === 3 ? group.length - 3 : 0}
-              label={
-                collapsed && index === 3
-                  ? `View all ${group.length} ${mediaLabel}, starting at item 4`
-                  : `Open video ${index + 1} of ${group.length}`
-              }
-              {...(mode ? { mode } : {})}
-              {...(handoff ? { handoff, onLent } : {})}
-              {...(attachment.kind === "video" && seekTo !== undefined
-                ? {
-                    seekTo,
-                    ...(seekRequest !== undefined ? { seekRequest } : {}),
-                  }
-                : {})}
-              {...(onPlayback ? { onPlayback } : {})}
-              {...(onOpenMediaReview
-                ? {
-                    onOpenReview: (item, seconds) =>
-                      onOpenMediaReview(
-                        row.id,
-                        item,
-                        seconds,
-                        row.replyCount > 0 ||
-                          (!!row.threadRootId && row.threadRootId !== row.id),
-                        row.attachments,
-                      ),
-                  }
-                : {})}
-            />
-          );
-        });
-        return images &&
-          !(group[0] && drawn(group[0])) &&
-          (imageOnly || group.length >= 4) ? (
-          <div className={styles.imageGroup} key={group[0]?.url}>
-            {/* biome-ignore lint/a11y/useSemanticElements: This labels related media links, not a fieldset of form controls. */}
-            <div
-              className={`${styles.imageList} ${group.length >= 4 ? styles.imageGrid : ""}`}
-              data-image-grid={group.length >= 4 || undefined}
-              role="group"
-              aria-label={`${group.length} ${imageOnly ? (group.length === 1 ? "image" : "images") : "photos and videos"}`}
-            >
-              {items}
-            </div>
-          </div>
-        ) : files ? (
-          <div className={styles.fileGroup} key={group[0]?.url}>
-            {/* A block each, so a copied selection puts every
-                card on its own line. */}
-            {items.map((item) => item && <div key={item.key}>{item}</div>)}
-          </div>
-        ) : (
-          items
-        );
-      })}
+      {groups.map(groupOf)}
     </div>
   );
 }

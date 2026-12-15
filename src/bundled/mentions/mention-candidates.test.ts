@@ -337,3 +337,25 @@ it("says an agent outside a DM that adds agents is not in it, and a person is no
   expect(outsideMentionDetail(dm, undefined, true)).toBe("Not in DM");
   expect(outsideMentionDetail(dm)).toBe("Not in DM · Will not be notified");
 });
+
+it("matches kind:0's own handle only when no verified profile overrides it", () => {
+  const session = fresh();
+  const handles = new Map<string, unknown>([
+    ...profiles,
+    [key(2), { name: "John Doe", username: "jdoe" }],
+    [
+      key(4),
+      {
+        name: "Cy",
+        username: "squat",
+        verified: { displayName: "Cy", username: "cy" },
+      },
+    ],
+  ]);
+  Object.assign(session, { profiles: { snapshot: () => handles } });
+  const found = new Map(
+    rows(undefined, session).map((row) => [row.recipient.pubkey, row]),
+  );
+  expect(found.get(key(2))?.aliases).toContain("jdoe");
+  expect(found.get(key(4))?.aliases).not.toContain("squat");
+});

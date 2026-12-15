@@ -59,19 +59,21 @@ function fixture(available = true, dm = true) {
       },
     },
   };
-  /** Makes `person` a known agent with local control or hosted DM evidence. */
-  const agent = (eligibility: boolean | "hosted", notify = true) => {
+  /** Makes `person` one of the viewer's agents, or not. */
+  const agent = (owned: boolean | "deleting", notify = true) => {
     choices = {
       ...choices,
       status: "ready",
-      identities: [
-        {
-          pubkey: person,
-          name: "Agent",
-          managed: eligibility === true,
-          ...(eligibility === "hosted" ? { messageable: true as const } : {}),
-        },
-      ],
+      identities: owned
+        ? [
+            {
+              pubkey: person,
+              name: "Agent",
+              managed: false,
+              ...(owned === "deleting" ? { deleting: true as const } : {}),
+            },
+          ]
+        : [],
     };
     if (notify)
       act(() => {
@@ -168,21 +170,26 @@ it("offers Message only for a foreign profile on a DM-capable connection", () =>
   f.owner.dispose();
 });
 
-it.each([true, "hosted"] as const)(
-  "offers Message to a known agent with current eligibility (%s)",
-  (eligibility) => {
-    const f = fixture();
-    f.agent(false);
-    const view = render(f.panel(person));
-    expect(message()).toBeNull();
-    f.agent(eligibility);
-    expect(message()).toBeTruthy();
-    f.agent(false);
-    expect(message()).toBeNull();
-    view.unmount();
-    f.owner.dispose();
-  },
-);
+it("offers Message to an owned agent only while it stays owned", () => {
+  const f = fixture();
+  f.agent(false);
+  const view = render(f.panel(person, true));
+  expect(message()).toBeNull();
+  f.agent(true);
+  expect(message()).toBeTruthy();
+  f.agent(false);
+  expect(message()).toBeNull();
+  view.unmount();
+  f.owner.dispose();
+});
+
+it("does not offer Message to an owned agent whose Delete started", () => {
+  const f = fixture();
+  f.agent("deleting");
+  render(f.panel(person, true));
+  expect(message()).toBeNull();
+  f.owner.dispose();
+});
 
 it("does not offer Message for an agent-hinted profile after native choices fail", () => {
   const f = fixture();
@@ -196,23 +203,20 @@ it("does not offer Message for an agent-hinted profile after native choices fail
   f.owner.dispose();
 });
 
-it.each([true, "hosted"] as const)(
-  "rechecks agent messaging eligibility on activation (%s)",
-  async (eligibility) => {
-    const f = fixture();
-    f.agent(eligibility);
-    f.open.mockResolvedValue("dm-1");
-    render(f.panel(person));
-    f.agent(false, false);
-    fireEvent.click(message() as HTMLElement);
-    expect(f.open).not.toHaveBeenCalled();
-    f.agent(eligibility, false);
-    fireEvent.click(message() as HTMLElement);
-    expect(f.open).toHaveBeenCalledWith([person], expect.any(AbortSignal));
-    await waitFor(() => expect(f.navigate).toHaveBeenCalledOnce());
-    f.owner.dispose();
-  },
-);
+it("rechecks agent ownership on activation", async () => {
+  const f = fixture();
+  f.agent(true);
+  f.open.mockResolvedValue("dm-1");
+  render(f.panel(person, true));
+  f.agent(false, false);
+  fireEvent.click(message() as HTMLElement);
+  expect(f.open).not.toHaveBeenCalled();
+  f.agent(true, false);
+  fireEvent.click(message() as HTMLElement);
+  expect(f.open).toHaveBeenCalledWith([person], expect.any(AbortSignal));
+  await waitFor(() => expect(f.navigate).toHaveBeenCalledOnce());
+  f.owner.dispose();
+});
 
 it("opens the DM, shows pending state, then navigates in the captured scope", async () => {
   const f = fixture();

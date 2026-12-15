@@ -341,10 +341,21 @@ it.each(["superseded", "missing"])(
       about: "After",
     };
     journal().begin(community, draft);
-    if (result === "missing")
-      publish = async () => {
-        profile = undefined;
-      };
+    const head = profile;
+    // The write signs after the head, so only a later write supersedes it.
+    publish =
+      result === "missing"
+        ? async () => {
+            profile = undefined;
+          }
+        : async () => {
+            profile = signed(viewer, {
+              kind: 0,
+              created_at: future + 120,
+              tags: [],
+              content: head.content,
+            });
+          };
     const user = userEvent.setup();
     const first = await open();
     await user.click(screen.getByRole("button", { name: "Continue" }));

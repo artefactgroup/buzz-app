@@ -10,7 +10,11 @@ import type {
 import {
   IDENTITY_ALREADY_BOUND,
   PUBKEY_ALREADY_BOUND,
+  ApiFailure,
 } from "../communities/api";
+import type { HostedAttention } from "../../../features/agents/types";
+import type { LinkOutcomes } from "../link-outcomes";
+import { hostedAttention } from "./attention";
 import { managementTimestamp } from "../management-date";
 import {
   sessionTarget,
@@ -162,6 +166,8 @@ export function createAgentClient(
   // Without native identity (the dev viewer), owner proofs come from the
   // dev broker, which has no binding signer, so linking is skipped.
   owner: OwnerIdentity | null = nativeIdentityEnabled() ? nativeOwner : null,
+  /** Told how each link attempt ended, for the sign-in it ran as. */
+  outcomes?: Pick<LinkOutcomes, "settled">,
 ) {
   /** The sign-in's credential, once its permissions are fresh and allow
    * remote agents. Stop is urgent: it acts on the permissions already known. */
@@ -239,7 +245,8 @@ export function createAgentClient(
       | "list-agents"
       | "get-agent-turn-status"
       | "list-agent-sessions"
-      | "get-agent-session-messages",
+      | "get-agent-session-messages"
+      | "get-agent-attention",
     body: unknown,
     signal: AbortSignal,
   ) {
@@ -299,7 +306,10 @@ export function createAgentClient(
     if (response.status >= 200 && response.status < 300 && result && !code)
       return result;
     if (typeof code === "string" && Object.hasOwn(LINK_ERRORS, code))
-      throw new Error(LINK_ERRORS[code]);
+      throw new ApiFailure(
+        code,
+        LINK_ERRORS[code] ?? "Could not link your Buzz identity.",
+      );
     throw new Error(
       `Could not link your Buzz identity to Builderlab (${
         typeof code === "string" ? code : `HTTP ${response.status}`
@@ -317,9 +327,17 @@ export function createAgentClient(
     const credential = session.credential();
     const running = linking.get(credential);
     if (running) return running;
-    const done = bind(owner, signal).finally(() => {
-      if (linking.get(credential) === done) linking.delete(credential);
-    });
+    const done = bind(owner, signal)
+      .then(
+        () => outcomes?.settled(credential),
+        (error: unknown) => {
+          outcomes?.settled(credential, error);
+          throw error;
+        },
+      )
+      .finally(() => {
+        if (linking.get(credential) === done) linking.delete(credential);
+      });
     linking.set(credential, done);
     return done;
   }
@@ -651,6 +669,33 @@ export function createAgentClient(
           ? "Agent deletion is disabled on this server."
           : "Agent deletion was not confirmed. Retry Delete.",
       );
+    },
+    /** The agent's attention in its community, as Builderlab holds and runs
+     * it; whether to show it to this owner is Builderlab's answer, and so is
+     * a refusal of this account. */
+    async attention(
+      agent: Pick<RemoteAgent, "id">,
+      community: string,
+      signal: AbortSignal,
+    ): Promise<HostedAttention> {
+      let result: Record<string, unknown>;
+      try {
+        result = await readRequest(
+          "get-agent-attention",
+          {
+            agent_id: agent.id,
+            // Beekeeper keys attention by the community's host.
+            community: communityHost(community),
+          },
+          signal,
+        );
+      } catch (error) {
+        const status = (error as { status?: unknown } | null)?.status;
+        if (status === 401 || status === 403 || status === 404)
+          return { shown: false };
+        throw error;
+      }
+      return hostedAttention(result);
     },
     /** Stops the agent's turn in one conversation. False when nothing there
      * was running. */

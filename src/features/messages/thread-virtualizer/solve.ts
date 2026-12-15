@@ -20,7 +20,6 @@ export type ScrollTransitionInput = Readonly<{
   total: number;
   activeInput: boolean;
   deferCorrection: boolean;
-  followPaused: boolean;
   upward: number;
   /** Absolute scroll offset (in current shifted coordinates) placing the landmark at its desired top. */
   desiredLandmark: number;
@@ -55,8 +54,6 @@ export function nearShiftEdge(
  *
  * - While reading during active native input, absorbs anchor corrections into
  *   `scrollShift` so native macOS WebKit momentum is not interrupted.
- * - While `followPaused` is true in `"following"`, holds `desiredLandmark`
- *   without snapping to `legalMax` and without mutating `mode`.
  * - Never allows a shrink near the bottom to flip `"reading"` into `"following"`.
  */
 export function solveScrollTransition(
@@ -69,7 +66,6 @@ export function solveScrollTransition(
   if (
     line &&
     mode === "following" &&
-    !g.followPaused &&
     line.tailGrew &&
     line.top >= line.cover - 0.5 &&
     line.top < line.viewport &&
@@ -79,7 +75,6 @@ export function solveScrollTransition(
   } else if (
     line &&
     mode === "reading" &&
-    !g.followPaused &&
     !g.activeInput &&
     !g.upward &&
     line.measuredToEnd &&
@@ -89,9 +84,7 @@ export function solveScrollTransition(
   }
 
   let shift = g.scrollShift;
-  const holdingReading =
-    mode === "reading" || (mode === "following" && g.followPaused);
-  let target = holdingReading ? g.desiredLandmark : top;
+  let target = mode === "reading" ? g.desiredLandmark : top;
 
   // Compare clamp bounds in natural (unshifted) coordinates so a deferred
   // positive prepend does not reject negative measurement deltas near top.
@@ -121,7 +114,7 @@ export function solveScrollTransition(
   }
 
   // The physical maximum grows by the amount of translation released.
-  if (mode === "following" && !g.followPaused && !g.upward) {
+  if (mode === "following" && !g.upward) {
     target = g.legalMax + g.scrollShift;
   }
 

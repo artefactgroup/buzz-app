@@ -25,6 +25,7 @@ export type ThreadReplyItemsOptions = Readonly<{
   lineRow: string | null | undefined;
   joinsLive: boolean;
   lastMessageId: string | undefined;
+  rowOwnsSurface?: ((row: ChannelMessage) => boolean) | undefined;
   unread: (id: string) => boolean;
 }>;
 
@@ -91,16 +92,22 @@ export function projectThreadReplyItems(
           ? siblings[index + 1]
           : publicMessageNeighbor(siblings, index, 1);
       const children = tree.children.get(row.id);
+      const previousRow =
+        row.audience === "agents"
+          ? previousReply
+          : publicMessageNeighbor(siblings, index, -1);
       const continuation =
         !!previousReply &&
         previousReply !== root &&
         previousParent === parent &&
-        continuesMessageGroup(
-          row.audience === "agents"
-            ? previousReply
-            : publicMessageNeighbor(siblings, index, -1),
-          row,
-        );
+        continuesMessageGroup(previousRow, row);
+      // Only the directly rendered row above: an activity group drawn in
+      // between keeps its own gap.
+      const previousOwnsSurface =
+        continuation &&
+        !!previousRow &&
+        previousRow === previousReply &&
+        (options.rowOwnsSurface?.(previousRow) ?? false);
       // Day dividers mark only the top level. A branch's replies can be later
       // than the next top-level reply, so dividers inside one would read out of
       // order; the top level compares with its own previous row.
@@ -142,6 +149,7 @@ export function projectThreadReplyItems(
         row,
         depth,
         continuation,
+        previousOwnsSurface,
         stackNext,
         day,
         unreadLine,

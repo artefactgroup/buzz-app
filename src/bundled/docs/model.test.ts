@@ -673,13 +673,12 @@ it("falls back to signed Doc reads when an older relay rejects the advertised su
     status: 400,
     error: 'artifact must be "current", "history" or "head"',
   };
-  const reader = createArtifactSummaryReader((_filter, signal, priority) =>
+  const reader = createArtifactSummaryReader((_filter, signal) =>
     admittedApiRequest(
       lane,
       async () =>
         Response.json({ error: response.error }, { status: response.status }),
       signal,
-      priority,
     ),
   );
   const workspace = createDocsWorkspace({

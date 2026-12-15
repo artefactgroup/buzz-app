@@ -148,6 +148,8 @@ export type DocumentEditorProps = {
   onLinkOpenChange?(open: boolean): void;
   onSave?(): void;
   toolbarTarget?: HTMLElement | null;
+  toolbarAction?: ReactNode;
+  tabFocus?: boolean;
   source?: boolean;
   onSourceChange?(source: boolean): void;
 };
@@ -155,9 +157,11 @@ export type DocumentEditorProps = {
 function DocumentFormattingToolbar({
   surfaceRef,
   children,
+  action,
 }: {
   surfaceRef: Ref<HTMLFieldSetElement>;
   children: ReactNode;
+  action?: ReactNode;
 }) {
   const present = useIsPresent();
   const instant: boolean = usePresenceData();
@@ -166,6 +170,7 @@ function DocumentFormattingToolbar({
     <div className={styles.toolbarAnchor}>
       <motion.fieldset
         ref={surfaceRef}
+        layout={instant ? false : "position"}
         className={styles.editorToolbar}
         aria-label="Document formatting"
         aria-hidden={!present || undefined}
@@ -179,8 +184,42 @@ function DocumentFormattingToolbar({
         }}
       >
         {children}
+        <AnimatePresence initial={false} mode="popLayout">
+          {action && (
+            <FormattingToolbarAction key="action" instant={instant}>
+              {action}
+            </FormattingToolbarAction>
+          )}
+        </AnimatePresence>
       </motion.fieldset>
     </div>
+  );
+}
+
+function FormattingToolbarAction({
+  children,
+  instant,
+  ref,
+}: {
+  children: ReactNode;
+  instant: boolean;
+  ref?: Ref<HTMLDivElement>;
+}) {
+  const present = useIsPresent();
+  return (
+    <motion.div
+      ref={ref}
+      className={styles.toolbarAction}
+      layout={instant ? false : "position"}
+      initial={instant ? false : { opacity: 0, scale: 0.9 }}
+      animate={{ opacity: 1, scale: 1 }}
+      exit={{ opacity: 0, scale: instant ? 1 : 0.9 }}
+      transition={{ duration: instant ? 0 : 0.22 }}
+      aria-hidden={!present || undefined}
+      inert={!present}
+    >
+      {children}
+    </motion.div>
   );
 }
 
@@ -220,6 +259,8 @@ export function DocumentEditor({
   onLinkOpenChange: setControlledLinkOpen,
   onSave,
   toolbarTarget = null,
+  toolbarAction,
+  tabFocus,
   source: sourceMode = false,
   onSourceChange,
   linkVisit = false,
@@ -387,7 +428,10 @@ export function DocumentEditor({
   const toolbar = (
     <AnimatePresence custom={instant}>
       {showFormatting && (
-        <DocumentFormattingToolbar surfaceRef={toolbarSurface}>
+        <DocumentFormattingToolbar
+          surfaceRef={toolbarSurface}
+          action={toolbarAction}
+        >
           <ComposerFormattingTools
             persistent
             markdownMode="document"
@@ -453,6 +497,7 @@ export function DocumentEditor({
                 aria-label={label}
                 aria-describedby={describedBy}
                 aria-invalid={invalid || undefined}
+                data-tab-focus={tabFocus || undefined}
                 maxLength={Math.min(
                   maxLength,
                   allowOversizedDraft

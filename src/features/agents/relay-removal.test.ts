@@ -455,3 +455,127 @@ it("keeps the settings and tags of the record it replaces", async () => {
     ],
   });
 });
+
+it("has the agent leave by itself a channel its owner isn't in, naming the channel when it can't", async () => {
+  const shared = `${"a".repeat(8)}-channel`,
+    foreign = `${"c".repeat(8)}-channel`;
+  const { fixture, instance } = setup(viewer, {
+    [shared]: [agent.pubkey, viewer.pubkey],
+    [foreign]: [agent.pubkey],
+  });
+  const leave = vi.fn(async (id: string): Promise<void> => {
+    throw new Error(`restricted: cannot remove the last owner of ${id}.`);
+  });
+  const removeFromChannels = () =>
+    removeAgentFromChannels(
+      instance.session,
+      agent.pubkey,
+      new AbortController().signal,
+      leave,
+    );
+  await expect(removeFromChannels()).rejects.toThrow(
+    `It couldn't leave #${"c".repeat(8)}: restricted: cannot remove the last owner of ${foreign}`,
+  );
+  leave.mockImplementation(async (id) => {
+    fixture.channels[id] = (fixture.channels[id] ?? []).filter(
+      (member) => member !== agent.pubkey,
+    );
+  });
+  await removeFromChannels();
+  expect(leave.mock.calls.map(([id]) => id)).toEqual([foreign, foreign]);
+  expect(fixture.published.map((event) => event.tags[0])).toEqual([
+    ["h", shared],
+  ]);
+  expect(Object.values(fixture.channels).flat()).not.toContain(agent.pubkey);
+});
+
+it("settles every leave it started before failing, handling each refusal as it starts", async () => {
+  const shared = `${"a".repeat(8)}-channel`,
+    fast = `${"c".repeat(8)}-channel`,
+    slow = `${"d".repeat(8)}-channel`;
+  const { instance } = setup(viewer, {
+    [shared]: [agent.pubkey, viewer.pubkey],
+    [fast]: [agent.pubkey],
+    [slow]: [agent.pubkey],
+  });
+  const unhandled = vi.fn();
+  process.on("unhandledRejection", unhandled);
+  let finishSlow = () => {};
+  let slowSettled = false;
+  const leave = vi.fn((id: string) =>
+    id === fast
+      ? Promise.reject(new Error("restricted: cannot remove the last owner"))
+      : new Promise<void>((resolve) => {
+          finishSlow = () => {
+            slowSettled = true;
+            resolve();
+          };
+        }),
+  );
+  try {
+    const removing = removeAgentFromChannels(
+      instance.session,
+      agent.pubkey,
+      new AbortController().signal,
+      leave,
+    );
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    finishSlow();
+    await expect(removing).rejects.toThrow(
+      `It couldn't leave #${"c".repeat(8)}: restricted: cannot remove the last owner`,
+    );
+    expect(slowSettled).toBe(true);
+    expect(unhandled).not.toHaveBeenCalled();
+  } finally {
+    process.off("unhandledRejection", unhandled);
+  }
+  // Cancelled while a leave runs, it still waits for that leave to settle.
+  const cancelled = setup(viewer, { [slow]: [agent.pubkey] });
+  const controller = new AbortController();
+  let done = false;
+  let finish = () => {};
+  const pending = vi.fn(
+    () =>
+      new Promise<void>((resolve) => {
+        finish = () => {
+          done = true;
+          resolve();
+        };
+      }),
+  );
+  const stopping = removeAgentFromChannels(
+    cancelled.instance.session,
+    agent.pubkey,
+    controller.signal,
+    pending,
+  );
+  await vi.waitFor(() => expect(pending).toHaveBeenCalledOnce());
+  controller.abort();
+  setTimeout(finish, 20);
+  await expect(stopping).rejects.toThrow();
+  expect(done).toBe(true);
+});
+
+it("drops an earlier Delete's unsent owner removal once the agent leaves that channel itself", async () => {
+  const foreign = `${"c".repeat(8)}-channel`;
+  const { fixture, instance } = setup(viewer, { [foreign]: [agent.pubkey] });
+  fixture.removal.fail = new Error("restricted: not authorized");
+  fixture.removal.failKind = 9001;
+  await expect(
+    removeAgentFromChannels(
+      instance.session,
+      agent.pubkey,
+      new AbortController().signal,
+    ),
+  ).rejects.toThrow();
+  expect(instance.session.outbox?.snapshot()).toHaveLength(1);
+  await removeAgentFromChannels(
+    instance.session,
+    agent.pubkey,
+    new AbortController().signal,
+    async (id) => {
+      fixture.channels[id] = [];
+    },
+  );
+  expect(instance.session.outbox?.snapshot()).toEqual([]);
+});

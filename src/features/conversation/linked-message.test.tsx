@@ -495,3 +495,27 @@ it("runs a few lookups at once, cancels unmounted ones and remembers found autho
   expect(screen.getByRole("link", { name: "Alice in #design" })).toBeTruthy();
   expect(app.thread).toHaveBeenCalledTimes(5);
 });
+
+it("resolves same-community HTTPS /open/ message links to author in #channel and skips other origins", async () => {
+  const origin = "https://community.example";
+  const scope = `${origin}:${"f".repeat(64)}`;
+  const app = fixture();
+  (app.session as { scope?: string }).scope = scope;
+  const messageId = id(99);
+  const sameHref = `${origin}/open/message?channel=design&id=${messageId}`;
+  const otherHref = `https://other.example/open/message?channel=design&id=${messageId}`;
+  const view = render(
+    <>
+      {link(app.session, sameHref)}
+      {link(app.session, otherHref)}
+    </>,
+  );
+  await started();
+  expect(app.thread).toHaveBeenCalledTimes(1);
+  await app.views[0]?.publish(ready(message(messageId)));
+  const sameLink = screen.getByRole("link", { name: "Alice in #design" });
+  expect(sameLink.getAttribute("href")).toBe(sameHref);
+  expect(sameLink.querySelector('[data-link-kind="message"]')).toBeTruthy();
+  // The other community's link stayed a web link with no lookup.
+  expect(view.container.querySelector('[data-link-kind="web"]')).toBeTruthy();
+});

@@ -46,6 +46,27 @@ describe("NIP-ER reminder parsing", () => {
     expect(
       parseReminder(tagged, { target, status: "pending", extra: 1 }),
     ).toBeDefined();
+    // Label ids mirror the native rule: 1-64 of `a-z`, `0-9` and `-`.
+    for (const label of [
+      "reply",
+      "0b8e2a3c-1d4f-4a5b-8c6d-7e8f9a0b1c2d",
+      "a".repeat(64),
+    ])
+      expect(
+        parseReminder(tagged, { target, status: "pending", label })?.label,
+      ).toBe(label);
+  });
+
+  it("rejects a due time it can't read rather than treat the item as undated", () => {
+    const content = { target, status: "pending" };
+    const due = (...values: string[]) =>
+      event([["d", "abc"], ...values.map((value) => ["not_before", value])]);
+    expect(parseReminder(due(), content)).toBeDefined();
+    expect(parseReminder(due(), content)).not.toHaveProperty("notBefore");
+    for (const raw of ["", "soon", "-1", "01", "1.5", "9".repeat(17)])
+      expect(parseReminder(due(raw), content)).toBeUndefined();
+    expect(parseReminder(due("100", "100"), content)).toBeUndefined();
+    expect(parseReminder(due("100", "200"), content)).toBeUndefined();
   });
 
   it("fails closed on off-shape plaintext", () => {
@@ -59,6 +80,15 @@ describe("NIP-ER reminder parsing", () => {
       { note: 3, status: "pending" },
       { target: { ...target, eventId: 1 }, status: "pending" },
       { target: { id: "x", a: "y", relays: [] }, status: "pending" },
+      ...[
+        "",
+        "a".repeat(65),
+        "Reply",
+        "0B8E2A3C-1D4F-4A5B-8C6D-7E8F9A0B1C2D",
+        "café",
+        null,
+        1,
+      ].map((label) => ({ target, status: "pending", label })),
     ])
       expect(parseReminder(tagged, content)).toBeUndefined();
     expect(
@@ -88,14 +118,19 @@ const wire = (
   createdAt: number,
   status: string,
   d = "r1",
+  label?: string,
+  notBefore?: number,
 ): RelayEvent =>
   ({
     id,
     pubkey: viewer,
     kind: 30300,
     created_at: createdAt,
-    tags: [["d", d]],
-    content: JSON.stringify({ target, status }),
+    tags: [
+      ["d", d],
+      ...(notBefore !== undefined ? [["not_before", String(notBefore)]] : []),
+    ],
+    content: JSON.stringify({ target, status, label }),
     sig: "",
   }) as unknown as RelayEvent;
 
@@ -116,6 +151,8 @@ function harness(history: RelayEvent[] = []) {
           intent.createdAt,
           intent.content.status,
           intent.d,
+          intent.content.label,
+          intent.notBefore,
         );
       },
     },
@@ -173,19 +210,169 @@ describe("reminder writes and reconciliation", () => {
     expect(h.head()).toMatchObject({ eventId: "0000", status: "pending" });
   });
 
-  it("runs overlapping Done and Snooze one after the other", async () => {
+  it("runs overlapping Done and Snooze one after the other, keeping the label", async () => {
     vi.useFakeTimers({ toFake: ["Date"], now: 100_000 });
-    const h = harness([wire("e0", 90, "pending")]);
+    const h = harness([wire("e0", 90, "pending", "r1", "bookmark")]);
     await h.model.capability.refresh();
     await Promise.all([
       h.model.capability.complete("r1"),
       h.model.capability.snooze("r1", 500),
     ]);
-    expect(h.signed.map((i) => [i.createdAt, i.content.status])).toEqual([
-      [100, "done"],
-      [101, "pending"],
+    expect(
+      h.signed.map((i) => [i.createdAt, i.content.status, i.content.label]),
+    ).toEqual([
+      [100, "done", "bookmark"],
+      [101, "pending", "bookmark"],
     ]);
-    expect(h.head()).toMatchObject({ createdAt: 101, status: "pending" });
+    expect(h.head()).toMatchObject({
+      createdAt: 101,
+      status: "pending",
+      label: "bookmark",
+    });
+  });
+
+  it("saves undated labeled items and keeps the due time across relabels", async () => {
+    vi.useFakeTimers({ toFake: ["Date"], now: 100_000 });
+    const h = harness();
+    await h.model.capability.refresh();
+    await h.model.capability.create(target, undefined, undefined, "bookmark");
+    const [created] = h.signed;
+    expect(created).toMatchObject({
+      content: { target, status: "pending", label: "bookmark" },
+    });
+    expect(created).not.toHaveProperty("notBefore");
+    const id = created?.d ?? "";
+    await h.model.capability.snooze(id, 500);
+    await h.model.capability.relabel(id, "reply");
+    await h.model.capability.relabel(id, undefined);
+    await h.model.capability.snooze(id, undefined);
+    expect(
+      h.signed.slice(1).map((i) => [i.notBefore, i.content.label]),
+    ).toEqual([
+      [500, "bookmark"],
+      [500, "reply"],
+      [500, undefined],
+      [undefined, undefined],
+    ]);
+  });
+
+  it("applies a suggestion in one write, and only its label once the user has changed the item", async () => {
+    vi.useFakeTimers({ toFake: ["Date"], now: 100_000 });
+    const h = harness();
+    await h.model.capability.refresh();
+    const revisionOf = (id: string) =>
+      h.model.capability.snapshot().reminders.find((r) => r.id === id)
+        ?.eventId ?? "";
+    const id = await h.model.capability.create(target);
+    const asked = revisionOf(id);
+    await h.model.capability.suggest(id, asked, {
+      label: "reply",
+      notBefore: 700,
+    });
+    expect(h.signed[1]).toMatchObject({
+      d: id,
+      notBefore: 700,
+      content: { status: "pending", label: "reply" },
+    });
+    // A second answer for the same save changes nothing.
+    await h.model.capability.suggest(id, asked, { label: "bookmark" });
+    expect(h.signed).toHaveLength(2);
+    // One that arrives after the user's edit files the label but keeps the
+    // edit's due time: one set, and one taken away.
+    const snoozed = await h.model.capability.create(target);
+    const asked1 = revisionOf(snoozed);
+    await h.model.capability.snooze(snoozed, 900);
+    await h.model.capability.suggest(snoozed, asked1, {
+      label: "reply",
+      notBefore: 1,
+    });
+    expect(h.signed[4]).toMatchObject({
+      d: snoozed,
+      notBefore: 900,
+      content: { label: "reply" },
+    });
+    const cleared = await h.model.capability.create(target, 900);
+    const before = revisionOf(cleared);
+    await h.model.capability.snooze(cleared, undefined);
+    await h.model.capability.suggest(cleared, before, {
+      label: "bookmark",
+      notBefore: 1,
+    });
+    expect(h.signed[7]).toMatchObject({
+      d: cleared,
+      content: { label: "bookmark" },
+    });
+    expect(h.signed[7]?.notBefore).toBeUndefined();
+    // Nor after another device's edit that only the relay has seen yet.
+    const elsewhere = await h.model.capability.create(target);
+    const asked2 = revisionOf(elsewhere);
+    h.setHistory([wire("other", 100_500, "cancelled", elsewhere)]);
+    await h.model.capability.suggest(elsewhere, asked2, { label: "reply" });
+    expect(h.signed).toHaveLength(9);
+    expect(revisionOf(elsewhere)).toBe("other");
+    h.setHistory([]);
+    // A dated save keeps its own due time.
+    const dated = await h.model.capability.create(target, 900);
+    await h.model.capability.suggest(dated, revisionOf(dated), {
+      label: "bookmark",
+      notBefore: 1,
+    });
+    expect(h.signed[10]).toMatchObject({
+      notBefore: 900,
+      content: { label: "bookmark" },
+    });
+  });
+
+  it("never applies a suggestion to a closed or labeled item, even at the revision it names", async () => {
+    vi.useFakeTimers({ toFake: ["Date"], now: 100_000 });
+    const h = harness();
+    await h.model.capability.refresh();
+    const revisionOf = (id: string) =>
+      h.model.capability.snapshot().reminders.find((r) => r.id === id)
+        ?.eventId ?? "";
+    // Done or dismissed elsewhere while the save was in flight: the caller
+    // reads the newer head, so the revision matches.
+    const done = await h.model.capability.create(target);
+    await h.model.capability.complete(done);
+    const dismissed = await h.model.capability.create(target);
+    await h.model.capability.cancel(dismissed);
+    // Filed by hand before the answer arrived.
+    const labeled = await h.model.capability.create(target);
+    await h.model.capability.relabel(labeled, "keep");
+    const written = h.signed.length;
+    for (const id of [done, dismissed, labeled])
+      await h.model.capability.suggest(id, revisionOf(id), {
+        label: "to-do",
+        notBefore: 700,
+      });
+    expect(h.signed).toHaveLength(written);
+    expect(
+      [done, dismissed, labeled].map((id) => {
+        const item = h.model.capability
+          .snapshot()
+          .reminders.find((r) => r.id === id);
+        return [item?.status, item?.label];
+      }),
+    ).toEqual([
+      ["done", undefined],
+      ["cancelled", undefined],
+      ["pending", "keep"],
+    ]);
+  });
+
+  it("restores a dismissed item as undated and pending", async () => {
+    vi.useFakeTimers({ toFake: ["Date"], now: 100_000 });
+    const h = harness([wire("e0", 90, "cancelled", "r1", "reply")]);
+    await h.model.capability.refresh();
+    await h.model.capability.restore("r1");
+    expect(h.signed).toEqual([
+      expect.objectContaining({
+        d: "r1",
+        content: { target, status: "pending", label: "reply" },
+      }),
+    ]);
+    expect(h.signed[0]).not.toHaveProperty("expiration");
+    expect(h.head()).toMatchObject({ status: "pending", label: "reply" });
   });
 
   it("recovers after a failed write", async () => {

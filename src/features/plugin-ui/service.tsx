@@ -7,6 +7,7 @@ import {
   createElement,
   isValidElement,
   type ReactElement,
+  type ReactNode,
   type RefObject,
   useRef,
   useSyncExternalStore,
@@ -51,6 +52,7 @@ import {
 import { Field, plugin as field } from "../../shared/design-system/ui/Field";
 import {
   IconButton,
+  type IconButtonProps,
   plugin as iconButton,
 } from "../../shared/design-system/ui/IconButton";
 import { Input, plugin as input } from "../../shared/design-system/ui/Input";
@@ -118,6 +120,10 @@ import {
 } from "../../shared/design-system/ui/SwitchPreferenceRow";
 import { Tabs, plugin as tabs } from "../../shared/design-system/ui/Tabs";
 import {
+  dismissHostToast,
+  showHostToast,
+} from "../../shared/design-system/ui/Toast";
+import {
   Tooltip,
   plugin as tooltip,
 } from "../../shared/design-system/ui/Tooltip";
@@ -176,6 +182,7 @@ import type {
   PluginSwitchPreferenceRowProps,
   PluginSwitchProps,
   PluginTabsProps,
+  PluginToastOptions,
   PluginTooltipProps,
   PluginUi,
   PluginUserStatusProps,
@@ -256,8 +263,27 @@ function checked<Contract, Extra extends PropertyKey = never>() {
 }
 
 /**
+ * An icon trigger with its hint on the button itself, as `Button`'s `title`
+ * puts it, so the hint describes the button and hides under its open popup.
+ */
+function HintedIconButton({
+  tooltip,
+  ...props
+}: IconButtonProps & { tooltip: ReactNode }) {
+  const button = <IconButton {...props} />;
+  return tooltip ? (
+    <Tooltip content={tooltip} disableHoverablePopup>
+      {button}
+    </Tooltip>
+  ) : (
+    button
+  );
+}
+
+/**
  * A popup's own trigger: a quiet button with `label`, else an icon button
- * named by `aria-label`, else a quiet button showing that name.
+ * named by `aria-label` with a tooltip (`tooltip`, else that name, or none for
+ * `false`), else a quiet button showing that name.
  */
 function triggerButton(
   props: Readonly<{
@@ -265,6 +291,7 @@ function triggerButton(
     "aria-label"?: unknown;
     icon?: unknown;
     disabled?: unknown;
+    tooltip?: unknown;
   }>,
   fallbackIcon?: ReactElement,
 ) {
@@ -272,10 +299,15 @@ function triggerButton(
   const name = str(props["aria-label"]);
   const disabled = props.disabled === true;
   const icon = isValidElement(props.icon) ? props.icon : fallbackIcon;
+  const { tooltip } = props;
+  const own =
+    (typeof tooltip === "string" && tooltip.trim() !== "") ||
+    isValidElement(tooltip);
+  const hint = tooltip === false ? undefined : own ? tooltip : name;
   return label === undefined && icon !== undefined ? (
-    <IconButton
+    <HintedIconButton
       aria-label={name ?? ""}
-      title={name}
+      tooltip={hint}
       icon={icon}
       disabled={disabled}
     />
@@ -292,7 +324,7 @@ function triggerButton(
   );
 }
 
-type Trigger = "label" | "aria-label" | "icon" | "disabled";
+type Trigger = "label" | "aria-label" | "icon" | "disabled" | "tooltip";
 const dialogProps = checked<PluginDialogProps>()(dialog);
 const menuProps = checked<PluginMenuProps, Trigger>()(menu);
 const popoverProps = checked<PluginPopoverProps, Trigger>()(popover);
@@ -322,6 +354,27 @@ function named<Controls extends Record<string, ComponentType<never> | true>>(
   for (const [key, control] of Object.entries(controls))
     if (control !== true) control.displayName ??= `Plugin${key}`;
   return Object.freeze(controls);
+}
+
+/** A host toast from untrusted options: anything malformed is left out. */
+function toast(options: PluginToastOptions) {
+  const text = (value: unknown) =>
+    typeof value === "string" ? value.trim() : "";
+  const message = text(options?.message);
+  if (!message) return undefined;
+  const label = text(options.action?.label);
+  const onClick = options.action?.onClick;
+  const id = showHostToast(
+    message,
+    options.tone === "success" || options.tone === "error"
+      ? options.tone
+      : "info",
+    label && typeof onClick === "function" ? { label, onClick } : undefined,
+    typeof options.duration === "number" && options.duration > 0
+      ? options.duration
+      : undefined,
+  );
+  return id === undefined ? undefined : () => dismissHostToast(id);
 }
 
 // Each control in `pluginUi` below, but `UserStatus`, which reads a community.
@@ -467,7 +520,7 @@ const controls = {
 export function createPluginUi(
   relay: () => PluginUiRelay | undefined = () => undefined,
 ): PluginUi {
-  return named({
+  const views = named({
     ...controls,
     UserStatus: function PluginUserStatus(props: PluginUserStatusProps) {
       const source = relay();
@@ -481,6 +534,7 @@ export function createPluginUi(
       ) : null;
     },
   });
+  return Object.freeze({ ...views, toast });
 }
 
 /** The controls without a community, as on a host that has none. */

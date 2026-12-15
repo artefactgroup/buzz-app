@@ -5,19 +5,29 @@ import type { Reminder, Reminders } from "../../features/relay/reminders";
 import type { OpenTarget } from "../../features/navigation/targets";
 import { plainText } from "../../features/markdown/plain-text";
 import { CountBadge } from "../../shared/design-system/ui/CountBadge";
-import { AlarmIcon } from "../../shared/design-system/icons/index";
+import {
+  AlarmIcon,
+  BookmarkFilledIcon,
+  BookmarkIcon,
+} from "../../shared/design-system/icons/index";
 import {
   countDue,
   dueSince,
   navigableTarget,
   nextDelay,
   nowSeconds,
-  pendingMessageIds,
+  savedForMessages,
 } from "./model";
-import { RemindDialog } from "./RemindDialog";
+import { RemindMenu } from "./RemindMenu";
 import { RemindersPage } from "./RemindersPage";
+import { SaveToggle } from "./SaveToggle";
+import { suggestFor } from "./suggest";
+import type { Decisions } from "../../features/decisions/service";
+import type { ChannelMessage } from "../../features/relay/contracts";
+import { canMarkMessageUnread } from "../../features/messages/MessageManagement";
 import styles from "./Reminders.module.css";
 import { noState, noSubscribe, scopeOf, useReminders } from "./react";
+import { savedItemAddTool } from "./tools";
 
 export const inject = [
   "pages",
@@ -50,8 +60,27 @@ function writeChecked(scope: string, at: number) {
   }
 }
 
+/** Whether a save in this channel goes to the decisions provider for a
+ * label. Direct messages, Solo chats and system channels stay on the device,
+ * and so does a channel not in the list yet or whose metadata hasn't arrived
+ * (its type is unknown until then): their saves are filed by hand. */
+export function suggestsIn(session: RelaySession, channelId: string) {
+  const channel = session.channels
+    .list()
+    .channels.find((item) => item.id === channelId);
+  return (
+    channel !== undefined &&
+    !channel.metadataPending &&
+    !["dm", "solo", "system"].includes(channel.channelType ?? "stream")
+  );
+}
+
 export const apply: PluginModule["apply"] = (ctx) => {
   const relay = ctx.relay;
+  // Where agents run here, they can save to their owner's list.
+  ctx.inject(["agents"], ({ agents }) => {
+    agents.addTool(savedItemAddTool((key) => agents.relay(key)));
+  });
   // Checks, and a tick while the page is open, advance `now` for the badge and
   // page.
   let now = nowSeconds();
@@ -239,7 +268,7 @@ export const apply: PluginModule["apply"] = (ctx) => {
 
   ctx.pages.register({
     id: "reminders",
-    title: "Reminders",
+    title: "Saved",
     layout: "workspace",
     primary: true,
     badge: Badge,
@@ -252,6 +281,63 @@ export const apply: PluginModule["apply"] = (ctx) => {
     ),
   });
 
+  // Saves are filed by the decisions provider while one can answer; without
+  // one, or when it fails, they stay unlabeled under All. Not in `inject`,
+  // where a device without a provider would fail its startup.
+  let decisions: Decisions | undefined;
+  ctx.inject(["decisions", "decisionsAnswerable"], (scope) => {
+    scope.effect(() => {
+      decisions = scope.decisions;
+      return () => {
+        decisions = undefined;
+      };
+    });
+  });
+  /** Files a new save under the suggested label, written after the save so
+   * saving never waits on the model. */
+  const file =
+    (session: RelaySession, message: ChannelMessage) => (id: string) => {
+      const reminders = session.reminders;
+      const item = reminders?.snapshot().reminders.find((r) => r.id === id);
+      if (!decisions || !reminders || !item) return;
+      if (!suggestsIn(session, message.channelId)) return;
+      const connection = relay.snapshot();
+      void suggestFor(decisions, {
+        content: message.content,
+        own: message.authorId === session.viewer,
+        dated: item.notBefore !== undefined,
+        community:
+          connection.session === session ? connection.origin : undefined,
+      })
+        .then(
+          (suggestion) =>
+            suggestion && reminders.suggest(id, item.eventId, suggestion),
+        )
+        .catch(() => {
+          // The save stands unlabeled; the user can still file it by hand.
+        });
+    };
+  function SaveAction(props: Parameters<typeof SaveToggle>[0]) {
+    return (
+      <SaveToggle {...props} onSaved={file(props.session, props.message)} />
+    );
+  }
+  function SaveUnreadAction(props: Parameters<typeof SaveToggle>[0]) {
+    return (
+      <SaveToggle
+        {...props}
+        markUnread
+        onSaved={file(props.session, props.message)}
+      />
+    );
+  }
+  function RemindAction(props: Parameters<typeof RemindMenu>[0]) {
+    return (
+      <RemindMenu {...props} onSaved={file(props.session, props.message)} />
+    );
+  }
+
+  /** A saved message's mark: an alarm while it has a due time. */
   function Marker({
     message,
     session,
@@ -265,25 +351,87 @@ export const apply: PluginModule["apply"] = (ctx) => {
       reminders?.snapshot ?? noState,
       reminders?.snapshot ?? noState,
     );
-    return pendingMessageIds(state).has(message.id) ? (
+    const saved = savedForMessages(state).get(message.id);
+    if (!saved) return null;
+    const dated = saved.some((item) => item.notBefore !== undefined);
+    const label = dated ? "Saved with a reminder" : "Saved";
+    const Icon = dated ? AlarmIcon : BookmarkFilledIcon;
+    return (
       <span
         className={styles.marker}
         role="img"
-        title="Reminder set"
-        aria-label="Reminder set"
+        title={label}
+        aria-label={label}
       >
-        <AlarmIcon size={14} aria-hidden="true" />
+        <Icon size={14} aria-hidden="true" />
       </span>
-    ) : null;
+    );
   }
+
+  const isSaved = (message: { id: string }, session: RelaySession) =>
+    !!session.reminders &&
+    savedForMessages(session.reminders.snapshot()).has(message.id);
+  // Rows read the saved state again whenever the ready session's list changes.
+  const subscribeSaved = (listener: () => void) => {
+    let bound: Reminders | undefined;
+    let off: (() => void) | undefined;
+    const bind = () => {
+      const connection = relay.snapshot();
+      const next =
+        connection.status === "ready"
+          ? connection.session.reminders
+          : undefined;
+      if (next === bound) return;
+      off?.();
+      bound = next;
+      off = next?.subscribe(listener);
+      if (stop) listener();
+    };
+    let stop: (() => void) | undefined;
+    bind();
+    stop = relay.subscribe(bind);
+    return () => {
+      stop?.();
+      off?.();
+    };
+  };
+
+  ctx.conversation.registerMessageAction({
+    id: "save",
+    title: "Save",
+    placement: "toolbar",
+    order: -1,
+    icon: ({ pressed }) =>
+      pressed ? (
+        <BookmarkFilledIcon size={16} aria-hidden="true" />
+      ) : (
+        <BookmarkIcon size={16} aria-hidden="true" />
+      ),
+    matches: (_message, session) => !!session.reminders,
+    pressed: isSaved,
+    subscribe: subscribeSaved,
+    component: SaveAction,
+    marker: Marker,
+  });
+
+  ctx.conversation.registerMessageAction({
+    id: "save-unread",
+    title: "Save and mark unread",
+    group: "primary",
+    icon: () => <BookmarkIcon size={16} aria-hidden="true" />,
+    // Only messages the host's Mark as unread accepts, so the mark can't fail
+    // after the save lands.
+    matches: (message, session) =>
+      !!session.reminders && canMarkMessageUnread(message, session),
+    component: SaveUnreadAction,
+  });
 
   ctx.conversation.registerMessageAction({
     id: "remind-me",
     title: "Remind me",
     group: "primary",
-    icon: () => <AlarmIcon size={16} aria-hidden="true" />,
+    placement: "menu",
     matches: (_message, session) => !!session.reminders,
-    component: RemindDialog,
-    marker: Marker,
+    component: RemindAction,
   });
 };

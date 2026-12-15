@@ -288,8 +288,11 @@ test("channel sidebar resizes from the full gutter and persists", async ({
   await expect
     .poll(() =>
       page.evaluate(() => {
-        const hovered = document.querySelector(":hover");
-        return hovered ? getComputedStyle(hovered).cursor : undefined;
+        const hovered = [...document.querySelectorAll(":hover")].at(-1);
+        // Only the full-window drag overlay leaves the root innermost.
+        return hovered === document.documentElement
+          ? getComputedStyle(hovered, "::after").cursor
+          : hovered && getComputedStyle(hovered).cursor;
       }),
     )
     .toBe("ew-resize");

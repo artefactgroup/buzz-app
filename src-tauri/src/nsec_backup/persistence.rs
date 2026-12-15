@@ -114,7 +114,7 @@ impl LockedRecord {
             digest.update((field.len() as u64).to_be_bytes());
             digest.update(field.as_bytes());
         }
-        let name = format!("{:x}", digest.finalize());
+        let name = hex::encode(digest.finalize());
         let lock = OpenOptions::new()
             .read(true)
             .write(true)

@@ -500,3 +500,73 @@ test("highlight radio choices keep single-selection semantics without a check ic
   expect(all).not.toBeChecked();
   expect(change).toHaveBeenLastCalledWith("threads");
 });
+
+test("nested submenus inherit their parent submenu side while first-level submenus keep right default", async () => {
+  const user = userEvent.setup();
+  render(
+    <MenuRoot>
+      <MenuTrigger render={<Button>Actions</Button>} />
+      <MenuPopup side="left">
+        <MenuSubmenu>
+          <MenuSubmenuTrigger>Default branch</MenuSubmenuTrigger>
+          <MenuSubmenuPopup aria-label="Default branch">
+            <MenuItem>Leaf</MenuItem>
+          </MenuSubmenuPopup>
+        </MenuSubmenu>
+        <MenuSubmenu>
+          <MenuSubmenuTrigger>Left branch</MenuSubmenuTrigger>
+          <MenuSubmenuPopup aria-label="Left branch" side="left">
+            <MenuSubmenu>
+              <MenuSubmenuTrigger>Inherited child</MenuSubmenuTrigger>
+              <MenuSubmenuPopup aria-label="Inherited child">
+                <MenuItem>Deep leaf</MenuItem>
+              </MenuSubmenuPopup>
+            </MenuSubmenu>
+            <MenuSubmenu>
+              <MenuSubmenuTrigger>Explicit child</MenuSubmenuTrigger>
+              <MenuSubmenuPopup aria-label="Explicit child" side="right">
+                <MenuItem>Pinned leaf</MenuItem>
+              </MenuSubmenuPopup>
+            </MenuSubmenu>
+          </MenuSubmenuPopup>
+        </MenuSubmenu>
+      </MenuPopup>
+    </MenuRoot>,
+  );
+
+  await user.click(screen.getByRole("button", { name: "Actions" }));
+  const defaultTrigger = await screen.findByRole("menuitem", {
+    name: "Default branch",
+  });
+  defaultTrigger.focus();
+  await user.keyboard("{ArrowRight}");
+  expect(
+    await screen.findByRole("menu", { name: "Default branch" }),
+  ).toHaveAttribute("data-side", "right");
+  await user.keyboard("{ArrowLeft}");
+
+  const leftTrigger = screen.getByRole("menuitem", { name: "Left branch" });
+  leftTrigger.focus();
+  await user.keyboard("{ArrowRight}");
+  const leftBranch = await screen.findByRole("menu", { name: "Left branch" });
+  expect(leftBranch).toHaveAttribute("data-side", "left");
+
+  const inheritedTrigger = screen.getByRole("menuitem", {
+    name: "Inherited child",
+  });
+  inheritedTrigger.focus();
+  await user.keyboard("{ArrowRight}");
+  expect(
+    await screen.findByRole("menu", { name: "Inherited child" }),
+  ).toHaveAttribute("data-side", "left");
+  await user.keyboard("{ArrowLeft}");
+
+  const explicitTrigger = screen.getByRole("menuitem", {
+    name: "Explicit child",
+  });
+  explicitTrigger.focus();
+  await user.keyboard("{ArrowRight}");
+  expect(
+    await screen.findByRole("menu", { name: "Explicit child" }),
+  ).toHaveAttribute("data-side", "right");
+});

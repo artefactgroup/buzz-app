@@ -179,6 +179,11 @@ list instead with `ctx.agents.gatewayHarnesses(source)`.
 **When it can't.**
 - While an access check is pending, a turn waits up to 5 seconds, then fails
   and asks the user to try again.
+- A goose turn whose route changes before its gateway connection opens, as it
+  does during a reload, waits for the reload (up to 10 seconds) and the new
+  access check (up to 5 seconds), then opens at the new route if it still lists
+  goose for the same identity. A route that keeps changing fails the turn after
+  two tries.
 - A 401 or 403, from the check or from inference, fails the turn and asks the
   user to sign in again. It never falls back, and it holds until a check
   succeeds or the identity, community or relay session changes.

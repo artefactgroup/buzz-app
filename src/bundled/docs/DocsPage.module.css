@@ -165,10 +165,25 @@
 .docGroup + .docGroup {
   margin-block-start: var(--space-6);
 }
+.titleList {
+  --size-row: var(--size-control);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+.rowMetadata {
+  display: flex;
+  flex-direction: row-reverse;
+  align-items: center;
+  gap: var(--space-2);
+}
+.titleList,
 .docGrid {
   list-style: none;
   padding: 0;
   margin: 0;
+}
+.docGrid {
   display: grid;
   /* Keep two columns on compact panels that can fit them. */
   grid-template-columns: repeat(
@@ -176,11 +191,6 @@
       minmax(min(100%, clamp(8rem, (100% - var(--space-4)) / 2, 11rem)), 1fr)
     );
   gap: var(--space-4);
-}
-.newDoc {
-  display: grid;
-  place-content: center;
-  color: var(--text-standard);
 }
 .docPreview {
   display: grid;
@@ -192,17 +202,13 @@
 .thumbnail {
   display: block;
   margin-block-end: var(--space-1);
-}
-.thumbnail,
-.newDoc {
   width: 100%;
   aspect-ratio: 8 / 5;
   overflow: hidden;
   border-radius: var(--radius-row);
   background: var(--affordance-subtle);
 }
-.docPreview:is(:hover, :focus-visible) .thumbnail,
-.newDoc:is(:hover, :focus-visible) {
+.docPreview:is(:hover, :focus-visible) .thumbnail {
   background: var(--affordance-subtle-hover);
 }
 .thumbnailPage {

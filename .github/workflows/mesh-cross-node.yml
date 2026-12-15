@@ -34,6 +34,14 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install --no-install-recommends -y libwebkit2gtk-4.1-dev build-essential libssl-dev librsvg2-dev libayatana-appindicator3-dev
+      - name: Install isolated pinned Rust toolchain
+        # rust-cache hashes every installed toolchain. The hosted image's unused
+        # stable compiler must not split caches for our pinned compiler.
+        run: |
+          export RUSTUP_HOME="$RUNNER_TEMP/buzz-rustup"
+          echo "RUSTUP_HOME=$RUSTUP_HOME" >> "$GITHUB_ENV"
+          ./bin/rustup toolchain install
+          ./bin/rustup default "$(./bin/rustup show active-toolchain | cut -d ' ' -f1)"
       - uses: $/.github/actions/rust-cache
         with:
           key: mesh-cross-node
@@ -42,8 +50,8 @@ jobs:
         with:
           path: .cache/mesh-cross-node
           key: mesh-smoke-assets-linux-v0.79.0-8030f045
-      - name: Full mesh crate tests
-        run: ./bin/cargo test --locked -p buzz-mesh-compute
+      # ci.yml's native job already runs buzz-mesh-compute unit tests across the
+      # workspace; scripts/ci-mesh-cross-node.sh builds only --test cross_node_worker.
       - name: Remote-only completion and provider outage
         run: scripts/ci-mesh-cross-node.sh
       - name: Evidence (includes ephemeral test identities only)

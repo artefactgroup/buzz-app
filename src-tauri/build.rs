@@ -144,6 +144,8 @@ fn main() {
             "federated_identity_cancel_sign_in",
             "federated_identity_sign_in_link",
             "federated_identity_sign_out",
+            "federated_identity_relink_candidates",
+            "federated_identity_relink_agents",
             "credential_pair_answer",
             "credential_pair_prompt",
             "credential_pairings_list",
@@ -214,6 +216,7 @@ fn main() {
             "media_lift_subject",
             "media_lift_subject_supported",
             "clipboard_write_text",
+            "clipboard_read_pasted_image",
             "draft_diagnostics_save",
             "web_inspector",
             "get_build_identity",
@@ -238,6 +241,14 @@ fn main() {
             "plugin_reload",
             "plugin_module",
             "plugin_recover",
+            "plugin_host_secret_status",
+            "plugin_host_secret_open_entry",
+            "plugin_host_secret_request_entry",
+            "plugin_host_secret_clear",
+            "plugin_host_secret_reset",
+            "plugin_host_secret_entry_context",
+            "plugin_host_secret_submit",
+            "plugin_host_secret_cancel",
             "plugin_host_run_command",
             "plugin_host_call_context",
             "plugin_host_request",
@@ -305,6 +316,9 @@ fn main() {
             "app_agent_join",
             "app_agent_forget",
             "app_agent_publish",
+            "app_agent_sign_message",
+            "app_agent_post_message",
+            "app_agent_dispatch_message",
             "app_agent_control_decode",
             "app_agent_control_answer",
             "app_agent_publish_profile",
@@ -327,6 +341,7 @@ fn main() {
             "jev_classifier_status",
             "jev_classifier_set_key",
             "jev_classifier_clear_key",
+            "jev_classifier_adopt",
             "app_agent_state_load",
             "app_agent_state_set",
             "decide",
@@ -492,5 +507,24 @@ mod tests {
             let ids: Vec<_> = servers.iter().map(|config| config.id.as_str()).collect();
             assert_eq!(ids, fi, "{mode}");
         }
+    }
+
+    #[test]
+    fn federated_identity_servers_cover_added_and_opt_out_configs() {
+        let directory = tempfile::tempdir().unwrap();
+        let local = directory.path().join(".env.local");
+        let fixture = r#"{"version":1,"id":"ci-fi","identityOrigin":"https://identity.example.test","communityHosts":["relay.example.test"],"adapterBase":"https://identity.example.test/api/goose/nip-fa","apiBasePath":"/api/goose/"}"#;
+        let added = super::federated_identity_servers(&local, |key| match key {
+            super::FEDERATED_IDENTITY => Some(fixture.to_string()),
+            "BUZZ_BUILDERLAB_URL" => Some(String::new()),
+            _ => None,
+        });
+        let added_ids: Vec<_> = added.iter().map(|config| config.id.as_str()).collect();
+        assert_eq!(added_ids, ["ci-fi", "bb-public"]);
+
+        let opt_out = super::federated_identity_servers(&local, |key| {
+            (key == super::FEDERATED_IDENTITY).then(String::new)
+        });
+        assert!(opt_out.is_empty());
     }
 }

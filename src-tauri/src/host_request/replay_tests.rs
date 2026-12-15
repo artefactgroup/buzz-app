@@ -25,6 +25,7 @@ fn input() -> HostRequest {
         headers: BTreeMap::new(),
         body: Some("{}".into()),
         timeout_ms: Some(1000),
+        secret_slot: None,
     }
 }
 fn ipc(

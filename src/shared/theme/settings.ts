@@ -12,7 +12,7 @@ import {
 } from "./service";
 
 /** Appearance as device settings, through the one live `appearance`. */
-export function appearanceSettings(appearance: Appearance): DeviceSetting[] {
+export function appearanceSettings(appearance: Appearance) {
   const live = () => !appearance.isDisposed();
   const now = () => appearance.snapshot();
   const subscribe = (listener: () => void) => appearance.subscribe(listener);
@@ -94,5 +94,5 @@ export function appearanceSettings(appearance: Appearance): DeviceSetting[] {
       live,
       subscribe,
     },
-  ];
+  ] as const satisfies readonly DeviceSetting[];
 }

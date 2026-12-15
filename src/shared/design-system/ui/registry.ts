@@ -194,6 +194,20 @@ export const COMPONENTS: readonly ComponentDefinition[] = [
     composes: [],
   },
   {
+    slug: "date-time-picker",
+    name: "DateTimePicker",
+    purpose:
+      "Choose a day and a time within a range, such as when to send a message.",
+    behavior:
+      "Calendar for the day and a menu of times every `step` minutes; days and times outside `min`/`max` are disabled, so a choice is never refused after the fact.",
+    variants: ["default", "min and max", "disabled"],
+    status: "proposed",
+    collection: "components",
+    source: "shared/design-system/ui/DateTimePicker.tsx",
+    baseUi: [BASE_UI_PARTS.menu],
+    composes: ["calendar", "field-button", "menu"],
+  },
+  {
     slug: "field-button",
     name: "FieldButton",
     purpose: "Open a picker with the same shape and inset as a text field.",

@@ -47,6 +47,9 @@ import {
 type Demand = {
   generation: number;
   evictions: number;
+  cancelledReads: number;
+  limit: number;
+  pending: number;
   ids: Set<string>;
   failed: Set<string>;
 };
@@ -58,8 +61,12 @@ function settle(
   ids: readonly string[],
   failed: boolean,
 ) {
-  // A reset demand (purge, eviction) starts over; its old outcome is stale.
+  // A reset demand starts over; its old outcome is stale.
   if (demands.get(session) !== demand) return;
+  // Don't restart on evictions from this read. At capacity, a page can trade
+  // one roster name for another without making any room for the rest.
+  if (--demand.pending === 0)
+    demand.evictions = session.profiles.evictions?.() ?? 0;
   for (const id of ids) {
     // A batch that failed may still have answered for some of its names.
     if (failed && !session.profiles.snapshot().has(id)) demand.failed.add(id);
@@ -111,6 +118,7 @@ export function MentionCompletion({
     ids: string[];
   }>(undefined);
   const [attempt, retry] = useState(0);
+  const handledAttempt = useRef(0);
   // A failed read reports only names still unresolved: a member loaded since
   // (by any reader) or known unnamed, or one no longer in the roster, is not.
   const error = useSyncExternalStore(
@@ -138,7 +146,7 @@ export function MentionCompletion({
     },
   );
   const profileGeneration = useProfileGeneration(session.profiles);
-  // Evictions also count cancelled reads, so a shrink asks again for this roster.
+  // A shrink already notifies through evictions(), which includes cancellations.
   const readEvictions = () => session.profiles.evictions?.() ?? 0;
   const evictions = useSyncExternalStore(
     session.profiles.subscribe,
@@ -148,17 +156,27 @@ export function MentionCompletion({
   useEffect(() => {
     if (draftRoster) return;
     session.channels.ensureList();
-    // An access purge, an eviction or a cancelled read drops names, so its
-    // reads start a new budget. Names still loaded cost no read when requested
-    // again.
+    // An open channel reserves room for its whole roster (ConversationChannel).
+    // The base stays free for names outside this roster.
+    const cacheLimit = session.profiles.limit?.() ?? PROFILE_CACHE_BASE;
+    const limit = profileRosterRoom(cacheLimit);
+    // A shrink can cancel an active read even if the limit returns to its
+    // previous value. Unlike cache churn, cancellation invalidates in-flight
+    // demand and must survive settle() absorbing the combined eviction count.
+    const cancelledReads = session.profiles.cancelledReads?.() ?? 0;
     let demand = demands.get(session);
     if (
       demand?.generation !== profileGeneration ||
-      demand.evictions !== evictions
+      demand.limit !== cacheLimit ||
+      demand.cancelledReads !== cancelledReads ||
+      (!demand.pending && demand.evictions < evictions)
     ) {
       demand = {
         generation: profileGeneration,
         evictions,
+        cancelledReads,
+        limit: cacheLimit,
+        pending: 0,
         ids: new Set(),
         failed: new Set(),
       };
@@ -166,11 +184,6 @@ export function MentionCompletion({
       for (const listener of failureListeners.get(session) ?? []) listener();
     }
     const requested = demand.ids;
-    // An open channel reserves room for its whole roster (ConversationChannel).
-    // The base stays free for names outside this roster.
-    const limit = profileRosterRoom(
-      session.profiles.limit?.() ?? PROFILE_CACHE_BASE,
-    );
     // A member a completed read found no profile for stays known unnamed, so
     // reopening the menu does not read it again; Retry does.
     const unnamed = session.profiles.unnamed?.();
@@ -178,16 +191,19 @@ export function MentionCompletion({
     // Only this roster's earlier requests use its allowance: another channel's
     // members must not stop this one from loading.
     const asked = roster.filter((id) => requested.has(id)).length;
+    const explicit = attempt !== handledAttempt.current;
+    handledAttempt.current = attempt;
     const ids = roster
-      .filter((id) => attempt > 0 || (!requested.has(id) && !unnamed?.has(id)))
-      .slice(0, attempt > 0 ? limit : Math.max(0, limit - asked));
+      .filter((id) => explicit || (!requested.has(id) && !unnamed?.has(id)))
+      .slice(0, explicit ? limit : Math.max(0, limit - asked));
     if (!ids.length) return;
     for (const id of ids) requested.add(id);
     // Retry is explicit: a foreground read rereads known absences. The
     // outcome belongs to the session's demand, not this keystroke's mount.
     const current = demand;
+    current.pending++;
     void session.profiles
-      .ensure(ids, attempt > 0 ? "foreground" : "background")
+      .ensure(ids, explicit ? "foreground" : "background")
       .then(
         () => settle(session, current, ids, false),
         () => settle(session, current, ids, true),

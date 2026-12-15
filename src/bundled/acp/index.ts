@@ -35,6 +35,7 @@ export const apply: PluginModule["apply"] = (ctx) => {
     cache,
     localStorage,
     agents.storage,
+    agents.conversationReads,
   );
   const sync = () => {
     const snapshot = agents.snapshot();

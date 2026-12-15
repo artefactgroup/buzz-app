@@ -736,7 +736,7 @@ it("prepares a channel's status images with its avatars", async () => {
     {
       viewer: bob.pubkey,
       relayAuthor: relay.pubkey,
-      media: (url) => `https://media.test/?url=${encodeURIComponent(url)}`,
+      media: (url, size) => `${size}:${url}`,
       async query(filters) {
         const kinds = filters.flatMap((filter) => filter.kinds ?? []);
         if (kinds.includes(39002))
@@ -764,9 +764,7 @@ it("prepares a channel's status images with its avatars", async () => {
       expect(statuses.snapshot().get(alice.pubkey)?.emojiUrl).toBe(beeUrl),
     );
     channels.prepare?.("c");
-    expect(created).toContain(
-      `https://media.test/?url=${encodeURIComponent(beeUrl)}`,
-    );
+    expect(created).toContain(`emoji:${beeUrl}`);
   } finally {
     owner.dispose();
     vi.unstubAllGlobals();
@@ -827,7 +825,7 @@ it("leaves a failed profile read's statuses to their rows and skips statuses row
   expect(read.mock.calls[1]?.[0][0]?.authors).toEqual([bob.pubkey]);
 });
 
-it("reads bylines' statuses after their background names, so their rows read nothing more", async () => {
+it("reads bylines' statuses beside their background names, so their rows read nothing more", async () => {
   const relay = keypair();
   const carol = keypair();
   const queries: (readonly { kinds?: readonly number[] }[])[] = [];
@@ -866,13 +864,12 @@ it("reads bylines' statuses after their background names, so their rows read not
       .map((filters) => filters.map((f) => f.kinds));
   try {
     const { profiles, statuses } = owner.session;
-    // The callers' priority: background reads run one at a time.
     const read = profiles.ensure([bob.pubkey], "background", {
       withStatuses: true,
     });
     await vi.advanceTimersByTimeAsync(0);
-    expect(kinds()).toEqual([[[0]]]);
-    // The names publish without waiting on the status, which then follows.
+    expect(kinds()).toEqual([[[0]], [[30315]]]);
+    // The names publish without waiting on the status.
     answer();
     await vi.advanceTimersByTimeAsync(0);
     expect(profiles.snapshot().get(bob.pubkey)?.name).toBe("Bob");

@@ -36,7 +36,7 @@ test("dropping outside All plugins leaves pins alone", async ({
   await launcher.press("Enter");
   const popup = page.getByRole("dialog", { name: "Your plugins" });
   const reminders = popup.getByRole("button", {
-    name: "Reminders",
+    name: "Saved",
     exact: true,
   });
   const agents = popup.getByRole("button", { name: "Agents", exact: true });
@@ -59,13 +59,13 @@ test("dropping outside All plugins leaves pins alone", async ({
   };
   await dragReminders(true);
   await expect(
-    popup.getByRole("button", { name: "Unpin Reminders", exact: true }),
+    popup.getByRole("button", { name: "Unpin Saved", exact: true }),
   ).toBeVisible();
 
   // The same drag lands when it ends over a plugin row.
   await dragReminders(false);
   await expect(
-    popup.getByRole("button", { name: "Pin Reminders", exact: true }),
+    popup.getByRole("button", { name: "Pin Saved", exact: true }),
   ).toBeVisible();
 });
 
@@ -91,7 +91,7 @@ test("a hover-opened All plugins closes after a drop outside it", async ({
   });
   await launcher.hover();
   const popup = page.getByRole("dialog", { name: "Your plugins" });
-  const row = popup.getByRole("button", { name: "Reminders", exact: true });
+  const row = popup.getByRole("button", { name: "Saved", exact: true });
   const box = await row.boundingBox();
   const y = box.y + box.height / 2;
   // Cross straight over to the popover beside the launcher, then down to the
@@ -140,8 +140,8 @@ test("shared navigation preserves drafts and history across Solo and header page
   const pages = page.getByRole("navigation", { name: "Pages", exact: true });
   const row = (name) => pages.getByRole("button", { name, exact: true });
   await expect(
-    pages.getByRole("button", { name: /^(Reminders|Agents|Workflows)$/ }),
-  ).toHaveText(["Agents", "Reminders", "Workflows"]);
+    pages.getByRole("button", { name: /^(Saved|Agents|Workflows)$/ }),
+  ).toHaveText(["Agents", "Saved", "Workflows"]);
   const sidebar = page.getByRole("complementary", {
     name: "Sidebar",
     exact: true,
@@ -172,13 +172,13 @@ test("shared navigation preserves drafts and history across Solo and header page
     .getByRole("button", { name: "Alpha", exact: true });
   await alpha.click();
   await expect(composer).toHaveText("Keep this draft");
-  const reminders = row("Reminders");
+  const reminders = row("Saved");
   // Activate the page rows through the keyboard, as well as the pointer.
   for (const activation of ["Enter", "Space"]) {
     await reminders.focus();
     await reminders.press(activation);
     const newComposer = page.getByRole("heading", {
-      name: "Reminders",
+      name: "Saved",
       exact: true,
     });
     await expect(newComposer).toBeVisible();
@@ -198,7 +198,7 @@ test("shared navigation preserves drafts and history across Solo and header page
   }
   await reminders.click();
   await expect(
-    page.getByRole("heading", { name: "Reminders", exact: true }),
+    page.getByRole("heading", { name: "Saved", exact: true }),
   ).toBeVisible();
   await expect(reminders).toHaveAttribute("aria-current", "page");
   await alpha.click();
@@ -645,6 +645,22 @@ test("sidebar page rows and titlebar controls remain reachable through scale and
   await page
     .locator(".shell-header")
     .evaluate((header) => header.classList.add("shell-header-mac"));
+  // The native traffic lights don't scale with text, so the first history
+  // control starts at the same window position at every text scale, and
+  // smaller text keeps it centered on them.
+  for (const scale of [0.8, 1, 2]) {
+    await page.evaluate((scale) => {
+      document.documentElement.style.fontSize = `${scale * 100}%`;
+    }, scale);
+    await expect
+      .poll(() =>
+        page.locator(".shell-history").evaluate((history) => {
+          const box = history.firstElementChild.getBoundingClientRect();
+          return [Math.round(box.x), Math.round(box.y + box.height / 2)];
+        }),
+      )
+      .toEqual(scale > 1 ? [88, expect.any(Number)] : [88, 22]);
+  }
   for (const scale of [1, 2]) {
     await page.evaluate((scale) => {
       document.documentElement.style.fontSize = `${scale * 100}%`;

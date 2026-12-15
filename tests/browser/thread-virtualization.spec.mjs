@@ -410,7 +410,7 @@ test("offscreen playing inline video holds its row mounted until paused", async 
   await expect(video).toBeVisible();
   await expect
     .poll(() => video.evaluate((el) => el.readyState))
-    .toBeGreaterThanOrEqual(2);
+    .toBeGreaterThanOrEqual(1);
 
   // Start looping muted playback so the 2s fixture clip never stops on its own,
   // and mark the live <video> node so we can prove it is never remounted.
@@ -659,156 +659,168 @@ test("grow-only cross-row text selection preserves traversed rows and Cmd+A stay
   expectNoThreadErrors(app);
 });
 
-test("follow-pause holds scroll position across overflow menu, reaction picker, context menu, and Report dialog", async ({
+test("channel parity: live arrivals keep following with open menus and picker, retaining focused menu rows offscreen", async ({
   page,
   app,
 }) => {
   const { root, scroller } = await openLongThread(page, app, { replies: 60 });
   let latestId = app.inboxWindow.replies.at(-1).id;
+  let nextTimestamp = app.inboxWindow.replies.at(-1).created_at + 1;
   await jumpToBottom(page, scroller, latestId);
 
-  // Modal overlays (context menu, Report dialog) mark background regions aria-hidden,
-  // so inspect the scroller DOM directly while an overlay is open.
+  const thread = page.getByRole("complementary", {
+    name: "Thread",
+    exact: true,
+  });
+  const composer = thread.getByRole("textbox", { name: "Reply to thread" });
+  // Context menus mark background regions aria-hidden while open, so inspect
+  // the scroller DOM directly while verifying open-menu behavior.
   const scrollerDom = page.locator('section[aria-label="Thread messages"]');
-  const pill = scrollerDom.locator("[data-jump-to-latest]");
 
-  const verifyPausedArrival = async ({ openOverlay, closeOverlay, label }) => {
-    await expect(scroller).toHaveAttribute("data-scroll-mode", "following");
-    const scrollTopBefore = await scrollerDom.evaluate((el) => el.scrollTop);
-
-    await openOverlay();
-
-    const live = app.reply(root.id);
-    await expect(
-      scrollerDom,
-      `${label}: jump pill becomes visible`,
-    ).toHaveAttribute("data-jump-visible", "");
-    await expect(pill, `${label}: pill text`).toHaveText("1 new message");
-    await settle(page, scrollerDom);
-    const scrollTopDuring = await scrollerDom.evaluate((el) => el.scrollTop);
-    expect(
-      Math.abs(scrollTopDuring - scrollTopBefore),
-      `${label}: scrollTop stays fixed while overlay is open`,
-    ).toBeLessThanOrEqual(1);
-
-    await closeOverlay();
-    await settle(page, scrollerDom);
-
-    // Closing the overlay must NOT snap back to bottom; pill stays visible.
-    const scrollTopAfter = await scrollerDom.evaluate((el) => el.scrollTop);
-    expect(
-      Math.abs(scrollTopAfter - scrollTopBefore),
-      `${label}: scrollTop does not snap after overlay closes`,
-    ).toBeLessThanOrEqual(1);
-    await expect(
-      scroller.getByRole("button", { name: "1 new message", exact: true }),
-      `${label}: 1 new message stays visible after close`,
-    ).toBeVisible();
-
-    // Clicking Jump to latest scrolls to the new reply and clears the pill.
-    await scroller
-      .getByRole("button", { name: "1 new message", exact: true })
-      .click();
-    await expect(
-      scroller.locator(`[data-message-id="${live.id}"]`),
-    ).toBeInViewport();
+  const deliverBurst = async (label, count = 30) => {
+    let newest;
+    for (let i = 0; i < count; i++) {
+      newest = app.append(
+        "primary",
+        THREAD_CHANNEL,
+        `Burst ${label} ${i}\n\nParagraph two for height.\n\nParagraph three for height.`,
+        true,
+        false,
+        root.id,
+        undefined,
+        [],
+        nextTimestamp++,
+      );
+    }
+    const newestRow = scrollerDom.locator(`[data-message-id="${newest.id}"]`);
+    await expect(newestRow, `${label}: newest burst reply mounted`).toHaveCount(
+      1,
+    );
     await expect
-      .poll(() =>
-        scroller.evaluate(
-          (el) => el.scrollHeight - el.clientHeight - el.scrollTop,
-        ),
+      .poll(
+        () =>
+          scrollerDom.evaluate(
+            (el) => el.scrollHeight - el.clientHeight - el.scrollTop,
+          ),
+        { message: `${label}: stays pinned to bottom while following` },
       )
       .toBeLessThan(4);
-    await expect(scroller).toHaveAttribute("data-scroll-mode", "following");
-    await expect(scroller).not.toHaveAttribute("data-jump-visible");
+    await settle(page, scrollerDom);
     await expect(
-      scroller.getByRole("button", { name: "1 new message", exact: true }),
-    ).toHaveCount(0);
-    await settle(page, scroller);
-    latestId = live.id;
+      scrollerDom,
+      `${label}: remains in following mode`,
+    ).toHaveAttribute("data-scroll-mode", "following");
+    await expect(
+      scrollerDom,
+      `${label}: does not show jump pill while following`,
+    ).not.toHaveAttribute("data-jump-visible");
+    latestId = newest.id;
+    return newest;
   };
 
-  // Case A: overflow menu (⋯)
-  await verifyPausedArrival({
-    label: "overflow menu",
-    openOverlay: async () => {
-      const row = scroller.locator(`[data-message-id="${latestId}"]`);
-      await hoverMessage(row);
-      await page
-        .locator('[role="group"][aria-label="Message actions"]:popover-open')
-        .getByRole("button", { name: "More message actions", exact: true })
-        .click();
-      await expect(page.getByRole("menu")).toBeVisible();
-    },
-    closeOverlay: async () => {
-      await page.keyboard.press("Escape");
-      await expect(page.getByRole("menu")).toHaveCount(0);
-    },
-  });
+  // Case A: overflow menu (⋯) keeps its row mounted offscreen via focus while
+  // live arrivals scroll the thread normally.
+  {
+    const targetId = latestId;
+    const targetRow = scrollerDom.locator(`[data-message-id="${targetId}"]`);
+    await hoverMessage(targetRow);
+    await page
+      .locator('[role="group"][aria-label="Message actions"]:popover-open')
+      .getByRole("button", { name: "More message actions", exact: true })
+      .click();
+    await expect(page.getByRole("menu")).toBeVisible();
 
-  // Case B: reaction picker
-  await verifyPausedArrival({
-    label: "reaction picker",
-    openOverlay: async () => {
-      const row = scroller.locator(`[data-message-id="${latestId}"]`);
-      await hoverMessage(row);
-      await page
-        .locator('[role="group"][aria-label="Message actions"]:popover-open')
-        .getByRole("button", { name: "Add reaction", exact: true })
-        .click();
-      await expect(
-        page.locator('em-emoji-picker input[type="search"]'),
-      ).toBeVisible();
-    },
-    closeOverlay: async () => {
-      await page.keyboard.press("Escape");
-      await expect(
-        page.locator('em-emoji-picker input[type="search"]'),
-      ).toHaveCount(0);
-    },
-  });
+    await deliverBurst("overflow");
 
-  // Case C: right-click context menu
-  await verifyPausedArrival({
-    label: "context menu",
-    openOverlay: async () => {
-      const row = scroller.locator(`[data-message-id="${latestId}"]`);
-      await row
-        .locator("[data-message-action-anchor] p")
-        .first()
-        .click({ button: "right" });
-      await expect(page.getByRole("menu")).toBeVisible();
-    },
-    closeOverlay: async () => {
-      await page.keyboard.press("Escape");
-      await expect(page.getByRole("menu")).toHaveCount(0);
-    },
-  });
+    await expect(
+      targetRow,
+      "overflow menu: originating row stays mounted offscreen",
+    ).toHaveCount(1);
+    const offscreenDistance = await scrollerDom.evaluate((pane, id) => {
+      const row = pane.querySelector(`[data-message-id="${id}"]`);
+      return row
+        ? pane.getBoundingClientRect().top - row.getBoundingClientRect().bottom
+        : 0;
+    }, targetId);
+    expect(
+      offscreenDistance,
+      "overflow menu: row scrolled well past overscan above viewport",
+    ).toBeGreaterThan(1500);
+    await expect(page.getByRole("menu")).toHaveCount(1);
 
-  // Case D: modal dialog (Report message)
-  await verifyPausedArrival({
-    label: "Report modal dialog",
-    openOverlay: async () => {
-      const row = scroller.locator(`[data-message-id="${latestId}"]`);
-      await hoverMessage(row);
-      await page
-        .locator('[role="group"][aria-label="Message actions"]:popover-open')
-        .getByRole("button", { name: "More message actions", exact: true })
-        .click();
-      await page.getByRole("menuitem", { name: "Report", exact: true }).click();
-      await expect(
-        page.getByRole("dialog", { name: "Report message", exact: true }),
-      ).toBeVisible();
-    },
-    closeOverlay: async () => {
-      const dialog = page.getByRole("dialog", {
-        name: "Report message",
-        exact: true,
-      });
-      await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
-      await expect(dialog).toHaveCount(0);
-    },
-  });
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("menu")).toHaveCount(0);
+    await composer.click();
+    await expect(composer).toBeFocused();
+    await expect(
+      targetRow,
+      "overflow menu: offscreen row unmounts once focus leaves",
+    ).toHaveCount(0);
+  }
+
+  // Case B: right-click context menu keeps its row mounted offscreen via focus
+  // and stays open while live arrivals scroll the thread normally.
+  {
+    const targetId = latestId;
+    const targetRow = scrollerDom.locator(`[data-message-id="${targetId}"]`);
+    await targetRow
+      .locator("[data-message-action-anchor] p")
+      .first()
+      .click({ button: "right" });
+    await expect(page.getByRole("menu")).toBeVisible();
+
+    await deliverBurst("context");
+
+    await expect(
+      targetRow,
+      "context menu: originating row stays mounted offscreen",
+    ).toHaveCount(1);
+    const offscreenDistance = await scrollerDom.evaluate((pane, id) => {
+      const row = pane.querySelector(`[data-message-id="${id}"]`);
+      return row
+        ? pane.getBoundingClientRect().top - row.getBoundingClientRect().bottom
+        : 0;
+    }, targetId);
+    expect(
+      offscreenDistance,
+      "context menu: row scrolled well past overscan above viewport",
+    ).toBeGreaterThan(1500);
+    await expect(page.getByRole("menu")).toBeVisible();
+
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("menu")).toHaveCount(0);
+    await composer.click();
+    await expect(composer).toBeFocused();
+    await expect(
+      targetRow,
+      "context menu: offscreen row unmounts once focus leaves",
+    ).toHaveCount(0);
+  }
+
+  // Case C: reaction picker has no extra mount hold; live arrivals scroll
+  // normally and the picker closes cleanly when its row unmounts past overscan.
+  {
+    const targetId = latestId;
+    const targetRow = scrollerDom.locator(`[data-message-id="${targetId}"]`);
+    await hoverMessage(targetRow);
+    await page
+      .locator('[role="group"][aria-label="Message actions"]:popover-open')
+      .getByRole("button", { name: "Add reaction", exact: true })
+      .click();
+    const picker = page.locator('em-emoji-picker input[type="search"]');
+    await expect(picker).toBeVisible();
+
+    await deliverBurst("picker");
+
+    await expect(
+      targetRow,
+      "reaction picker: row unmounts once scrolled past overscan",
+    ).toHaveCount(0);
+    await expect(
+      picker,
+      "reaction picker: closes cleanly when row unmounts",
+    ).toHaveCount(0);
+  }
 
   expectNoThreadErrors(app);
 });

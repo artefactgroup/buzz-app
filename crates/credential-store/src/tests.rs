@@ -33,6 +33,12 @@ impl Backend for Memory {
         }
         Ok(())
     }
+    fn read_secret(&self) -> Result<Zeroizing<Vec<u8>>> {
+        self.read()
+    }
+    fn write_secret(&self, value: &[u8]) -> Result<()> {
+        self.write(std::str::from_utf8(value).unwrap())
+    }
     fn delete(&self) -> Result<()> {
         *self.deletes.lock().unwrap() += 1;
         self.value
@@ -88,6 +94,12 @@ fn add_holds_the_lock_through_the_fresh_read_and_write() {
         fn write(&self, value: &str) -> Result<()> {
             self.assert_competing_add_is_busy();
             self.memory.write(value)
+        }
+        fn read_secret(&self) -> Result<Zeroizing<Vec<u8>>> {
+            panic!("add reads text");
+        }
+        fn write_secret(&self, _: &[u8]) -> Result<()> {
+            panic!("add writes text");
         }
         fn delete(&self) -> Result<()> {
             panic!("add must never delete");
@@ -314,6 +326,38 @@ fn replace_overwrites_or_creates_under_the_shared_lock() {
         Err(Error::Busy)
     );
     assert_eq!(store.read().unwrap().as_slice(), b"second");
+}
+
+#[test]
+fn update_changes_what_its_locked_read_found() {
+    let root = tempfile::tempdir().unwrap();
+    let store = Memory::default();
+    let append = |current: Option<&[u8]>, write: Write<'_>| -> Result<()> {
+        let mut next = current.unwrap_or_default().to_vec();
+        next.push(b'x');
+        write(&next)
+    };
+    update_entry(&store, root.path(), SERVICE, ACCOUNT, append).unwrap();
+    update_entry(&store, root.path(), SERVICE, ACCOUNT, append).unwrap();
+    assert_eq!(store.read().unwrap().as_slice(), b"xx");
+    // Nothing to write leaves the item alone.
+    update_entry(&store, root.path(), SERVICE, ACCOUNT, |_, _| {
+        Ok::<_, Error>(())
+    })
+    .unwrap();
+    assert_eq!(*store.writes.lock().unwrap(), 2);
+    // A failed read is never mistaken for absence.
+    *store.read_error.lock().unwrap() = Some(Error::Denied);
+    assert_eq!(
+        update_entry(&store, root.path(), SERVICE, ACCOUNT, append),
+        Err(Error::Denied)
+    );
+    let _held = acquire(root.path(), SERVICE, ACCOUNT).unwrap();
+    *store.read_error.lock().unwrap() = None;
+    assert_eq!(
+        update_entry(&store, root.path(), SERVICE, ACCOUNT, append),
+        Err(Error::Busy)
+    );
 }
 
 #[test]

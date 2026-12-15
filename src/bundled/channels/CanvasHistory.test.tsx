@@ -49,11 +49,10 @@ it.each([
         head={revision}
         busy={false}
         loaded
-        dirty={false}
         readOnly={readOnly}
         refreshHead={async () => {}}
         retryHead={() => {}}
-        restore={async () => {}}
+        onUseRevision={() => {}}
       />
     );
     try {
@@ -97,10 +96,9 @@ function mount(
       head={head}
       busy={false}
       loaded
-      dirty={false}
       refreshHead={async () => {}}
       retryHead={() => {}}
-      restore={async () => {}}
+      onUseRevision={() => {}}
     />,
   );
   return () => {
@@ -275,10 +273,9 @@ it("never compares against a current Canvas that could not be read", async () =>
       head={head}
       busy={busy}
       loaded={loaded}
-      dirty={false}
       refreshHead={async () => {}}
       retryHead={retryHead}
-      restore={async () => {}}
+      onUseRevision={() => {}}
     />
   );
   try {

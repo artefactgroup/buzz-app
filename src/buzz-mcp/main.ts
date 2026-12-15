@@ -24,7 +24,8 @@ const env = (name: string) => {
 const auth = process.env.BUZZ_AUTH_TAG?.trim();
 const channel = process.env.BUZZ_CHANNEL?.trim();
 const relay = env("BUZZ_RELAY_URL");
-const relayAuthorLookup = relayAuthorityLookup(relay);
+const lookup = relayAuthorityLookup(relay);
+const relayAuthorLookup = lookup.author;
 const client = nodeClient({
   relay,
   key: env("BUZZ_PRIVATE_KEY"),
@@ -67,7 +68,11 @@ serveStdio(() => {
                     args,
                   )
                 : callTool(
-                    { ...client, relayAuthorLookup },
+                    {
+                      ...client,
+                      relayAuthorLookup,
+                      verifiedProfileAuthority: lookup.verifiedProfileAuthority,
+                    },
                     context,
                     tool.name,
                     args,

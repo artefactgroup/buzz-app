@@ -1,4 +1,6 @@
 import type { ChannelMessage } from "../relay/contracts";
+import { safeMessageUrl } from "../relay/message-content";
+import type { MessageRenderer } from "../conversation/contracts";
 import { calendarDay } from "../../shared/datetime";
 
 export function continuesMessageGroup(
@@ -36,6 +38,7 @@ export function publicMessageNeighbor(
   rows: readonly ChannelMessage[],
   index: number,
   direction: -1 | 1,
+  gutterIds?: ReadonlySet<string>,
 ) {
   for (
     let next = index + direction;
@@ -43,7 +46,7 @@ export function publicMessageNeighbor(
     next += direction
   ) {
     const row = rows[next];
-    if (!row) continue;
+    if (!row || gutterIds?.has(row.id)) continue;
     if (row.audience !== "agents") return row;
     if (rows[index] && row.authorId !== rows[index]?.authorId) return undefined;
   }
@@ -69,3 +72,46 @@ export function newestRow(
   }
   return undefined;
 }
+
+/** Consecutive eligible titles share a measured seam. Day and unread dividers
+ * remain in chronological order rather than disappearing inside a stack. */
+export function gutterRuns(
+  rows: readonly ChannelMessage[],
+  eligible: (row: ChannelMessage) => boolean,
+  boundary?: string,
+) {
+  const runs: { ids: string[]; gutter: ChannelMessage[] }[] = [];
+  let run: (typeof runs)[number] | undefined;
+  for (const row of rows) {
+    if (!eligible(row)) {
+      run = undefined;
+      continue;
+    }
+    if (
+      !run ||
+      row.id === boundary ||
+      calendarDay(run.gutter[0]?.createdAt ?? row.createdAt) !==
+        calendarDay(row.createdAt)
+    ) {
+      run = { ids: [], gutter: [] };
+      runs.push(run);
+    }
+    run.ids.push(row.id);
+    run.gutter.push(row);
+  }
+  return runs;
+}
+
+export const isAttachmentOnly = (row: ChannelMessage) =>
+  !row.content.trim() &&
+  !row.diff &&
+  !row.agentEnvelope &&
+  row.attachments.length > 0 &&
+  row.attachments.every((attachment) => !!safeMessageUrl(attachment.url));
+
+/** Whether a row draws its whole message itself, like a diff, instead of
+ * sitting in a bubble. Timelines ask it of a row's neighbours to space them. */
+export const ownsSurface = (
+  row: ChannelMessage,
+  renderer: MessageRenderer | undefined,
+) => !!row.diff || (!isAttachmentOnly(row) && !!renderer?.ownsSurface);

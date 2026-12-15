@@ -210,7 +210,7 @@ async fn management_signs_the_exact_url_method_and_body() {
         assert_eq!(tag(&event, "method").unwrap(), *method);
         assert_eq!(
             tag(&event, "payload").unwrap(),
-            format!("{:x}", Sha256::digest(&seen.body))
+            hex::encode(Sha256::digest(&seen.body))
         );
         assert!(tag(&event, "nonce").is_some());
     }

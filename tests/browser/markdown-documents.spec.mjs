@@ -135,7 +135,7 @@ test("document screens wire hover and keyboard code-block copy in each host", as
   await expand(page);
   for (const screen of COPY) {
     const pre = page
-      .locator(`[data-screen="${screen}"] pre`)
+      .locator(`[data-screen="${screen}"] pre:visible`)
       .filter({ hasText: CODE });
     const copy = pre.getByRole("button", { name: "Copy code block" });
     const actions = copy.locator("..");

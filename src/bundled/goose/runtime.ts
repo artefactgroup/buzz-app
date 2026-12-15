@@ -49,6 +49,7 @@ import {
   type TurnResult,
 } from "../../features/agents/service";
 import { compactAt } from "../../features/agents/compact-at";
+import { failureTags } from "../../features/agents/failure-words";
 import { launchModel } from "../../features/agents/model-routes";
 import { workflowOf } from "../../features/agents/owner-attestation";
 import {
@@ -65,7 +66,7 @@ import {
 import type { TranscriptTurn } from "../../features/agents/activity-transcript";
 import {
   ownerReads,
-  readyOwnerReads,
+  readyAgentReads,
   type AgentReads,
   workflowMarked,
 } from "../../features/agents/reads";
@@ -973,7 +974,7 @@ export class GooseRuntime {
       // A workflow's mention waits out a reconnect; the check below decides.
       const ready = workflowMarked(trigger.event, agent.owner);
       const reads = ready
-        ? await readyOwnerReads(
+        ? await readyAgentReads(
             this.relay(agent.key),
             agent,
             signal,
@@ -1017,7 +1018,7 @@ export class GooseRuntime {
     // community, or one still listing its channels, does not know yet: it
     // waits, as a workflow's mention does, rather than answer a Solo chat or
     // a DM as a thread. A community that knows it answers at once.
-    await readyOwnerReads(
+    await readyAgentReads(
       this.relay(agent.key),
       agent,
       signal,
@@ -1033,6 +1034,7 @@ export class GooseRuntime {
       agent.owner,
       channel,
       signal,
+      agent.pubkey,
     );
     // Where the host placed it; this harness has no rules of its own.
     const turn = turnOf(trigger, delivery, channel, solo);
@@ -1686,7 +1688,14 @@ export class GooseRuntime {
           forwarding.open(
             agent,
             route,
-            { binding, context: gateway.turn },
+            {
+              binding,
+              context: gateway.turn,
+              ...(entry.handle?.settle && {
+                settle: (signal: AbortSignal) =>
+                  entry.handle?.settle?.(signal, true) ?? Promise.resolve(),
+              }),
+            },
             turn.signal && held
               ? AbortSignal.any([signal, turn.signal])
               : signal,
@@ -1856,7 +1865,7 @@ export class GooseRuntime {
       event,
       `⚠️ I couldn't finish that: ${this.explain(error.slice(0, 500))}`,
       topLevel,
-      [["p", agent.owner]],
+      [["p", agent.owner], ...failureTags(error)],
     );
   }
 
@@ -2013,6 +2022,7 @@ export class GooseRuntime {
               ...unseen.map((item) => item.created_at),
             ),
       total: earlier.length + 1,
+      owner,
       ...(signingAuthority ? { signingAuthority } : {}),
       names,
       ...(projectContext ? { project: projectContext } : {}),

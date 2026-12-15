@@ -291,6 +291,27 @@ it("waits for the build's policy before mounting the app, then mounts it once", 
   expect(mounts).toHaveBeenCalledOnce();
 });
 
+it("keeps the app mounted, and signs in, when the policy arrives after native couldn't be read", () => {
+  mounts.mockClear();
+  const h = launchFixture();
+  const authority = h.service.snapshot().authority;
+  h.publish({
+    status: "unavailable",
+    authority: null,
+    failure: "native-unavailable",
+  });
+  render(
+    <LaunchSignIn identity={h.service}>
+      <Workspace />
+    </LaunchSignIn>,
+  );
+  expect(screen.getByLabelText("Draft")).toBeVisible();
+  // A read again finds an at-launch build, signed out.
+  h.set({ status: "signed-out", authority, failure: null });
+  expect(h.service.signIn).toHaveBeenCalledOnce();
+  expect(mounts).toHaveBeenCalledOnce();
+});
+
 it("says it is signing in before the browser opens, and while a retry checks", async () => {
   const user = userEvent.setup();
   const h = launchFixture();

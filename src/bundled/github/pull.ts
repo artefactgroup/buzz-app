@@ -6,7 +6,11 @@ import {
   type CheckSummary,
   type RollupContext,
 } from "./checks";
-import { branchLink, type GitHubDetails } from "./data";
+import {
+  branchLink,
+  type ChangeBreakdownEntry,
+  type GitHubDetails,
+} from "./data";
 import type { GitHubCli } from "./gh";
 import type { GitHubReference } from "./references";
 
@@ -79,6 +83,7 @@ export const PANEL_PULL_FIELDS = `id title body bodyHTML createdAt updatedAt mer
       baseRefName headRefName
       headRepository{nameWithOwner} headRepositoryOwner{login} baseRepository{nameWithOwner}
       additions deletions changedFiles
+      files(first:100){pageInfo{hasNextPage} nodes{path additions deletions}}
       reviewDecision viewerDidAuthor viewerCanUpdate viewerCanUpdateBranch viewerCanMergeAsAdmin
       isMergeQueueEnabled isInMergeQueue
       viewerCanEnableAutoMerge viewerCanDisableAutoMerge
@@ -89,6 +94,15 @@ export const PANEL_PULL_FIELDS = `id title body bodyHTML createdAt updatedAt mer
       commits(last:1){nodes{commit{statusCheckRollup{contexts(first:100){totalCount nodes{__typename
         ... on CheckRun{name status conclusion detailsUrl title}
         ... on StatusContext{context state description targetUrl}}}}}}}`;
+
+type PullFilesData = {
+  pageInfo?: { hasNextPage?: boolean };
+  nodes?: ({
+    path?: string;
+    additions?: number;
+    deletions?: number;
+  } | null)[];
+};
 
 type Login = { login?: string } | null | undefined;
 export type PullData = {
@@ -119,6 +133,7 @@ export type PullData = {
       additions?: number;
       deletions?: number;
       changedFiles?: number;
+      files?: PullFilesData | null;
       mergeStateStatus?: string;
       reviewDecision?: PullChecklist["review"]["decision"];
       isMergeQueueEnabled?: boolean;
@@ -169,6 +184,69 @@ const userUrl = (name: string | undefined) =>
 const time = (value: string | null | undefined) =>
   value && Number.isFinite(Date.parse(value)) ? value : undefined;
 
+const TEST_SEGMENT = /(?:^|[-_.])(?:tests?|specs?)(?:[-_.]|$)/i;
+const TEST_CAMEL = /(?:^Test[A-Z]|(?:Test|Tests|Spec|Specs)(?:\.[^.]+)?$)/;
+const DOC_DIR = /^(?:docs?|documentation)$/i;
+const DOC_EXT = /\.(?:md|mdx|markdown|rst|adoc)$/i;
+const DOC_NAME =
+  /^(?:README|CHANGELOG|CHANGES|LICENSE|LICENCE|AUTHORS|CONTRIBUTORS|NOTICE|COPYING)(?:\.txt)?$/i;
+
+function classifyChangedFile(path: string): ChangeBreakdownEntry["label"] {
+  const segments = path.split("/").filter(Boolean);
+  const dirs = segments.slice(0, -1);
+  const file = segments.at(-1) ?? "";
+  if (
+    dirs.some((dir) => TEST_SEGMENT.test(dir.replace(/^__|__$/g, ""))) ||
+    TEST_SEGMENT.test(file) ||
+    TEST_CAMEL.test(file)
+  )
+    return "tests";
+  if (
+    dirs.some((dir) => DOC_DIR.test(dir)) ||
+    DOC_EXT.test(file) ||
+    DOC_NAME.test(file)
+  )
+    return "docs";
+  return "code";
+}
+
+function summarizeFileChanges(
+  files: PullFilesData | null | undefined,
+  expectedAdditions: number,
+  expectedDeletions: number,
+): ChangeBreakdownEntry[] | undefined {
+  if (!files || files.pageInfo?.hasNextPage) return undefined;
+  const totals: Record<
+    ChangeBreakdownEntry["label"],
+    { additions: number; deletions: number }
+  > = {
+    code: { additions: 0, deletions: 0 },
+    tests: { additions: 0, deletions: 0 },
+    docs: { additions: 0, deletions: 0 },
+  };
+  let totalAdditions = 0;
+  let totalDeletions = 0;
+  for (const node of files.nodes ?? []) {
+    if (!node?.path) return undefined;
+    const additions = node.additions ?? 0;
+    const deletions = node.deletions ?? 0;
+    const bucket = totals[classifyChangedFile(node.path)];
+    bucket.additions += additions;
+    bucket.deletions += deletions;
+    totalAdditions += additions;
+    totalDeletions += deletions;
+  }
+  if (
+    totalAdditions !== expectedAdditions ||
+    totalDeletions !== expectedDeletions
+  )
+    return undefined;
+  const entries = (["code", "tests", "docs"] as const)
+    .map((label) => ({ label, ...totals[label] }))
+    .filter((entry) => entry.additions > 0 || entry.deletions > 0);
+  return entries.length ? entries : undefined;
+}
+
 export function parsePull(
   data: PullData,
   reference: GitHubReference,
@@ -217,11 +295,21 @@ export function parsePull(
   ];
   if (pull.changedFiles !== undefined)
     facts.push(["Files changed", pull.changedFiles]);
-  if (pull.additions !== undefined && pull.deletions !== undefined)
+  if (pull.additions !== undefined && pull.deletions !== undefined) {
+    const breakdown = summarizeFileChanges(
+      pull.files,
+      pull.additions,
+      pull.deletions,
+    );
     facts.push([
       "Changes",
-      { additions: pull.additions, deletions: pull.deletions },
+      {
+        additions: pull.additions,
+        deletions: pull.deletions,
+        ...(breakdown ? { breakdown } : {}),
+      },
     ]);
+  }
   const details: GitHubDetails = {
     title: pull.title,
     body: pull.body ?? "",

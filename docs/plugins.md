@@ -24,7 +24,7 @@ Plugins run on Cordis (`@deepseek-ai/cordis`), a small library for services and
 lifetimes. Each plugin gets a Cordis context, `ctx`:
 
 - **Services.** The app provides everything through named services: `pages`,
-  `react`, `shortcuts`, `notifications`, and so on. A plugin lists the ones it
+  `react`, `shortcuts`, `commands`, `uiContext`, `notifications`, and so on. A plugin lists the ones it
   needs in `inject`, and its `apply(ctx)` runs only once all of them are
   available.
 - **Lifetimes.** Everything a plugin registers through `ctx` belongs to it. When
@@ -76,6 +76,139 @@ Set `BUZZ_REQUIRE_PLUGIN_SIGNATURES=1` to require signatures, or use a
 [plugin trust file](plugin-trust.md) to allow only signed plugins from specific
 publishers. Manage the file with `buzzodz plugin trust`.
 
+### Saved credentials
+
+A plugin can declare credential slots in `host.secrets`. The plugin can show a
+host button that opens entry for one when the user activates it, and can clear
+it for a Disconnect. Each enabled plugin's
+details in Settings also list them with **Set**, **Replace** and **Clear**, for
+recovery or a plugin that doesn't ask. Buzz adds a
+value only to the plugin's requests that name its slot and match its origin,
+method, directory and allowed headers, then removes echoes of it from the text
+response. "Saved"
+means stored under the slot's current policy, not that the provider accepts it.
+A value is 16 to 512 visible ASCII characters. The response shows where a
+value was removed, so a plugin could confirm a guess a server echoes back;
+save only long random keys, never a short or guessable one.
+
+Buzz reads these permissions from the installed package and leaves them out
+of the shared plugin list. Older versions can still manage other plugins,
+but can't run a package that declares slots. After an update, use **Roll
+back** to restore a compatible version if available.
+
+The value is typed into a separate private window that Buzz opens itself. It
+loads only its own built page, with no plugins, none of the main window's code
+and no network access, and only that window can save. The scripts Buzz's
+native shell adds to every window still run there, limited to the form's own
+three commands. The main window never sees the value. Cancel, closing
+the window, or a plugin change before the new value is written leaves the old
+value as it was; once it's written, it stays. Each Save checks the plugin again,
+so changes to other plugins or credentials don't block an open form. If this
+plugin is off or no longer what the form shows, or its saved value changed since
+the form opened, Save refuses; open the form again. If Buzz can't confirm a save
+or Reset finished, it says so; check the status rather than trying again.
+
+- The window opens only in a packaged build, debug or release, never from the
+  development server, and not while automation is attached. On Windows it
+  opens only where WebView2 confirms an InPrivate profile.
+- An unreadable credential can't be replaced. **Reset saved credentials**
+  deletes the signed-in identity's saved plugin credentials across its profiles
+  in this plugin home, data folder and build. Other identities keep theirs.
+- Plugins are trusted code in the main window. The plugin API limits each one
+  to its own declared slots, but a plugin that calls Buzz's native commands
+  directly can check, open a form for, clear or reset any plugin's credentials,
+  and make requests with them inside their slots' policies.
+  Those commands never return or accept a value: only the form's own window
+  submits one. That keeps a value from a plugin only on macOS, where the
+  Keychain lets no other program read Buzz's items without asking you. On
+  Windows and Linux any program running as you can read the OS credential
+  store, so a plugin that starts a process can read saved values.
+  It can move, resize, focus or close the form's window, take focus back to
+  the main window while you type, or draw a look-alike form of its own, so
+  type a credential only into the separate window.
+- Buzz asks the OS to keep the form out of screen captures and, on Windows, turns
+  off WebView2's general autofill. Neither is guaranteed, and password managers
+  may still offer to fill the field.
+
+Saved values live only in the OS credential store: one item per build, plugin
+home, app data location and signed-in identity, holding every value that
+identity saved there. Copies of Buzz using the same plugin home and data
+folder share them. Any other copy never sees them, and removes them only by
+Sign out and erase from the same data folder. Plugin profiles
+in one home keep their values apart in the same item. Items name plugins and
+slots only by hashes. On Windows an item stays on that computer rather than
+roaming with a domain account, and holds at most 2,560 bytes, so a save that
+would exceed it is refused until you clear another credential.
+
+- Changing a slot's request policy, disabling, uninstalling or recovering a
+  plugin forgets its saved values before the change applies, by changing
+  `credential-incarnations.json` beside the profile's registry. Changing only
+  a label keeps them. Returning to an earlier policy never brings a value
+  back. Buzz then deletes the forgotten values from the store, for every
+  identity in that plugin home and data folder. Where it can't (the change
+  came from `buzzodz` or a copy of Buzz using another data folder, or the
+  store was unavailable), they stay in the store, unreadable, until the next
+  save or read for that identity in that profile drops them. Until then,
+  restoring an older copy of that file, from a backup say, can make such a
+  value readable again.
+- A malformed item is unreadable, never treated as absent. Only an explicit
+  reset clears it. Reading never creates an item.
+- A request checks the plugin's release before and after reading its
+  credential. Each copy of Buzz runs at most four credential requests at
+  once.
+- In the same copy of Buzz, Clear stops that plugin's pending requests, and
+  a plugin change, Reset, page reload or sign-out stops all of its pending
+  credential requests. A request stopped before Buzz sends it sends nothing.
+  For a request already sent, Buzz discards the response and reports an
+  unknown outcome; nothing is undone. A request already sent runs on its own
+  copy of the value, so nothing waits for it. A change to the saved value,
+  here or from another copy, can't recall a sent request, and Buzz still
+  removes echoes of the original value. A plugin change in any copy before
+  the answer is chosen discards it; Buzz checks the release once more and
+  holds off plugin changes until it has chosen. A plugin change in another
+  copy can't stop a request that copy didn't start, even one not yet sent.
+  A sign-out in another copy doesn't wait for a request already sent, but
+  its answer is discarded.
+- Sign out is recorded beside the app's data, shared by every copy using that
+  data folder, and the next launch there finishes it: it deletes the departing
+  identity's item for the plugin home, and Sign out and erase deletes every
+  identity's under every plugin home used with that data folder, found by
+  name. Until the sign-out finishes, saved credentials
+  refuse every use. A copy that was running when another finished a sign-out
+  refuses them until it restarts.
+- Older builds can finish the native sign-out or erase using the same marker.
+  Saved plugin credentials stay unavailable until a newer Buzz finishes their
+  cleanup. It preserves keys and data created after the native sign-out.
+  If Buzz stops between writing the two records, reopen the newer Buzz to
+  finish signing out. An older build may still miss the marker in that case.
+  If that build signs out separately before the erase reaches it, Buzz
+  warns you to request the erase again so it can protect any newer data.
+  A sign-out that an older build starts records no saved plugin credentials.
+  A newer Buzz that finishes its erase deletes every identity's; its plain
+  sign-out, or an erase the older build finished itself, leaves them in the
+  store.
+  Sign out and erase is unavailable while `.buzz-foundation` is a link.
+- If the human key or other required data couldn't be removed, Buzz stops
+  before opening the account. The next launch retries the unfinished work.
+- If Buzz can't read a pending sign-out, it doesn't start and removes nothing.
+  Open the newest Buzz you've used: an older build can't read a newer build's
+  record. If it still won't start, the record is damaged or its folders can't
+  be trusted. Leave it in place and ask for help in the Buzz community.
+- Buzz trusts a sign-out record only if it is a regular file, not a link,
+  that your OS account owns and no other account can write. It doesn't check
+  the folders above it, and on Windows it relies on the access your profile
+  folder inherits. Another account that can write to the app's data folder
+  can therefore block or cancel a sign-out's cleanup; it can't read a saved
+  credential that way.
+- Removing saved credentials is a sign-out's only optional step. If the
+  credential store refuses, Buzz removes your key and local data as usual and
+  warns you. It records what it couldn't delete beside the app's data, keeps
+  those credentials unavailable even if you sign in again, and retries each
+  time it opens; resetting saved plugin credentials retries too. If the
+  plugin home can't be found when you sign out, or that record can't be
+  written, its credentials are left and Buzz won't try again, so signing in
+  again later could make them usable.
+
 Being in the same process also means a React error boundary can't contain an
 infinite loop or undo a side effect. If a plugin freezes startup, launch with
 `BUZZODZ_SAFE_MODE=1` to pause installed plugins for that launch.
@@ -85,3 +218,6 @@ infinite loop or undo a side effect. If a plugin freezes startup, launch with
 Start with the [plugin authoring guide](plugin-authoring-guide.md). Agents also
 get it as a tool inside Buzz. For a quick start without the app, see
 [`examples/plugins`](../examples/plugins/README.md).
+
+To add to the plugin API itself, or to decide whether a feature belongs in the
+app or in a plugin, read [designing plugin APIs](plugin-api-design.md).

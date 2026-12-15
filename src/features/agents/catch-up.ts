@@ -148,26 +148,69 @@ export function heardOf(
   };
 }
 
+/** `checkpoint`, which `heardOf` made, once it heard `event`, which is past
+ * it (see `undelivered`): what `heardOf` gives with `event` added. An event
+ * newer than all it heard, with room for it, is put last as it would be
+ * sorted there, without making and sorting the whole list again. */
+export function heardAfter(
+  checkpoint: Checkpoint,
+  event: Position,
+): Checkpoint {
+  const { heard } = checkpoint;
+  const last = heard?.at(-1);
+  if (
+    heard &&
+    last &&
+    heard.length < HEARD_LIMIT &&
+    oldestFirst(event, last) > 0
+  )
+    return {
+      ...checkpoint,
+      heard: [...heard, { created_at: event.created_at, id: event.id }],
+    };
+  return heardOf(checkpoint, [...(heard ?? []), event]);
+}
+
 /** Each agent membership's catch-up progress has its own key, so programs
  * that run different agents and share this storage never write over each
  * other's progress. */
 export const CATCH_UP_PREFIX = "buzz.agents.catch-up.v1:";
 export const catchUpKey = (agent: AgentKey) => `${CATCH_UP_PREFIX}${agent}`;
 
+const owners = new Map<string, AgentKey | undefined>();
+const OWNERS_KEPT = 8192;
 /** The membership a stream key belongs to, or undefined for a malformed key. */
 function ownerOf(key: string): AgentKey | undefined {
+  if (owners.has(key)) return owners.get(key);
+  let owner: AgentKey | undefined;
   try {
     const [agent] = JSON.parse(key) as unknown[];
-    return typeof agent === "string" && AGENT_KEY.test(agent)
-      ? agent
-      : undefined;
+    owner =
+      typeof agent === "string" && AGENT_KEY.test(agent) ? agent : undefined;
   } catch {
-    return undefined;
+    owner = undefined;
   }
+  // A stream its watch no longer has must not stay for the life of the page.
+  if (owners.size >= OWNERS_KEPT) owners.clear();
+  owners.set(key, owner);
+  return owner;
 }
+
+/** What `checkpointOf` found for each checkpoint it was given. A stream's
+ * checkpoint is replaced, never changed in place, so the same object is the
+ * same answer, and a save does not check again what it checked before. */
+const validated = new WeakMap<object, Checkpoint | undefined>();
 
 /** A valid checkpoint, with its fields in one order; undefined otherwise. */
 function checkpointOf(value: unknown): Checkpoint | undefined {
+  if (typeof value !== "object" || value === null) return checkedOf(value);
+  if (validated.has(value)) return validated.get(value);
+  const checkpoint = checkedOf(value);
+  validated.set(value, checkpoint);
+  return checkpoint;
+}
+
+function checkedOf(value: unknown): Checkpoint | undefined {
   const { through, upper, read, after, heard, hidden } = (value ??
     {}) as Checkpoint;
   if (
@@ -226,16 +269,54 @@ function parseStreams(text: string | null, agent?: string) {
   return checkpoints;
 }
 
-/** One stored value, the same text for the same progress. */
+/** The text of each checkpoint, made once: a save's agent has the same
+ * checkpoints, but those it moved. */
+const checkpointTexts = new WeakMap<object, string>();
+
+/** One stored value, the same text for the same progress. Its streams, whose
+ * keys are lists and never indexes, are in the order of their keys. */
 const serialize = (checkpoints: Checkpoints) =>
-  JSON.stringify({
-    version: 1,
-    streams: Object.fromEntries(
-      Object.entries(checkpoints).sort(([a], [b]) =>
-        a < b ? -1 : a > b ? 1 : 0,
-      ),
-    ),
-  });
+  `{"version":1,"streams":{${Object.entries(checkpoints)
+    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+    .map(([key, checkpoint]) => {
+      const text =
+        checkpointTexts.get(checkpoint) ?? JSON.stringify(checkpoint);
+      checkpointTexts.set(checkpoint, text);
+      return `${JSON.stringify(key)}:${text}`;
+    })
+    .join(",")}}}`;
+
+/** The text last made of each agent's streams, with the checkpoints it was
+ * made of: a save compares the new progress with what was saved, which is
+ * most often what the save before made its text of. */
+const texts = new Map<
+  string,
+  { streams: Readonly<Record<string, Checkpoint>>; text: string }
+>();
+const TEXTS_KEPT = 1024;
+
+/** `serialize` of one agent's `streams`, which is made once for the same
+ * checkpoints; `keep` remembers it for the next save to compare with. */
+function textOf(
+  agent: string,
+  streams: Readonly<Record<string, Checkpoint>>,
+  keep: boolean,
+) {
+  const last = texts.get(agent);
+  const entries = Object.entries(streams);
+  if (
+    last &&
+    Object.keys(last.streams).length === entries.length &&
+    entries.every(([key, checkpoint]) => last.streams[key] === checkpoint)
+  )
+    return last.text;
+  const text = serialize(streams);
+  if (keep) {
+    if (texts.size >= TEXTS_KEPT) texts.clear();
+    texts.set(agent, { streams, text });
+  }
+  return text;
+}
 
 /** Every agent's progress: its own key's, or else the old shared value's. */
 export function readCheckpoints(storage: AgentStore): Checkpoints {
@@ -285,21 +366,24 @@ export async function writeCheckpoints(
   // A stream's checkpoint is replaced, never changed in place, so an
   // identical one is unchanged and its agent need not be compared.
   const changed = new Set<string>();
-  for (const key of new Set([
-    ...Object.keys(checkpoints),
-    ...Object.keys(saved),
-  ])) {
+  const compare = (key: string) => {
     const agent = checkpoints[key] === saved[key] ? undefined : ownerOf(key);
     if (agent !== undefined) changed.add(agent);
-  }
+  };
+  for (const key of Object.keys(checkpoints)) compare(key);
+  for (const key of Object.keys(saved))
+    if (!Object.hasOwn(checkpoints, key)) compare(key);
   const next = byAgent(checkpoints, changed);
   const last = byAgent(saved, changed);
   const writes: Promise<void>[] = [];
   for (const agent of new Set([...next.keys(), ...last.keys()])) {
     const streams = next.get(agent);
     const before = last.get(agent);
-    const text = streams && serialize(streams);
-    if (text === (before && serialize(before))) continue;
+    // What was saved first, as what is saved now replaces it.
+    const was = before && textOf(agent, before, false);
+    const text = streams && textOf(agent, streams, true);
+    if (text === was) continue;
+    if (text === undefined) texts.delete(agent);
     writes.push(storage.set(catchUpKey(agent), text ?? null));
   }
   await Promise.all(writes);
@@ -327,9 +411,38 @@ export async function splitLegacyCheckpoints(storage: AgentStore) {
   }
 }
 
+/** The streams of each membership for the attention they were made of, which
+ * is replaced, never changed in place, when it is edited. */
+const streamsKept = new WeakMap<object, Map<AgentKey, readonly Stream[]>>();
+
+function hasEntries(record: object) {
+  for (const key in record) if (Object.hasOwn(record, key)) return true;
+  return false;
+}
+
 /** The membership's streams: its mentions, which it answers with attention
- * on or off, and one for each channel of each event watch, enabled or not. */
-export function streamsOf(agent: Pick<Agent, "key" | "attention">) {
+ * on or off, and one for each channel of each event watch, enabled or not.
+ * Non-empty attention caches its streams, which are not to be changed; empty
+ * attention skips the cache because memberships without records share a
+ * frozen singleton. */
+export function streamsOf(
+  agent: Pick<Agent, "key" | "attention">,
+): readonly Stream[] {
+  if (!hasEntries(agent.attention)) return streamsMade(agent);
+  let kept = streamsKept.get(agent.attention);
+  if (!kept) {
+    kept = new Map();
+    streamsKept.set(agent.attention, kept);
+  }
+  let streams = kept.get(agent.key);
+  if (!streams) {
+    streams = streamsMade(agent);
+    kept.set(agent.key, streams);
+  }
+  return streams;
+}
+
+function streamsMade(agent: Pick<Agent, "key" | "attention">) {
   const streams: Stream[] = [
     {
       key: streamKey(agent.key, PRIVATE_MENTIONS),

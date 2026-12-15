@@ -616,3 +616,13 @@ html[data-keyboard-navigation] .attention-disclosure:focus-visible {
   flex: 1;
   min-width: 0;
 }
+
+/* A status shown without its menu: an xs button's height and padding. */
+.attention-static-status {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-height: 24px;
+  padding-inline: var(--space-2);
+  color: var(--text-secondary);
+}

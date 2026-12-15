@@ -21,6 +21,8 @@ const QUERY_MAX: usize = 255;
 const CURSOR_MAX: usize = 1024;
 /// The relay caps timeouts at 365 days.
 const MAX_EXPIRATION_SECS: u64 = 365 * 24 * 60 * 60;
+/// The relay's `BackfillId` length limit.
+const BACKFILL_ID_MAX: usize = 128;
 
 #[derive(Debug, Deserialize, Serialize, Clone, Copy, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -71,6 +73,17 @@ pub(crate) enum ReportStatus {
     Resolved,
     Dismissed,
     Escalated,
+}
+
+/// The relay's backfill lifecycle and validation actions.
+#[derive(Debug, Deserialize, Serialize, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum BackfillAction {
+    Start,
+    Pause,
+    Resume,
+    Retry,
+    Validate,
 }
 
 #[derive(Debug, Deserialize, Default)]
@@ -176,6 +189,13 @@ pub(crate) enum StaffRequest {
         community_host: String,
         id: String,
     },
+    ListBackfills {},
+    #[serde(rename_all = "camelCase")]
+    ControlBackfill {
+        id: String,
+        action: BackfillAction,
+        request_id: String,
+    },
 }
 
 /// A fully built admin call: exactly what is signed and sent.
@@ -203,6 +223,19 @@ pub(crate) fn uuid(value: &str) -> Result<String> {
         .filter(|_| value.len() == 36)
         .map(|id| id.hyphenated().to_string())
         .ok_or_else(|| "Expected a UUID".into())
+}
+
+/// A backfill ID as the relay accepts it: `[a-z0-9][a-z0-9._-]*`, at most
+/// 128 bytes. It never forms a path segment such as `..`.
+pub(super) fn backfill_id(value: &str) -> Result<&str> {
+    let mut bytes = value.bytes();
+    let first = bytes
+        .next()
+        .is_some_and(|b| b.is_ascii_lowercase() || b.is_ascii_digit());
+    let rest = bytes.all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"._-".contains(&b));
+    (first && rest && value.len() <= BACKFILL_ID_MAX)
+        .then_some(value)
+        .ok_or_else(|| "Invalid backfill ID".into())
 }
 
 fn text(value: &str, max: usize, what: &str) -> Result<()> {
@@ -280,6 +313,7 @@ impl StaffRequest {
                 | Self::SearchMembers { .. }
                 | Self::GetMember { .. }
                 | Self::GetEvent { .. }
+                | Self::ListBackfills {}
         )
     }
 
@@ -288,7 +322,8 @@ impl StaffRequest {
         match self {
             Self::ResolveReport { request_id, .. }
             | Self::ReopenReport { request_id, .. }
-            | Self::DirectAction { request_id, .. } => Some(request_id),
+            | Self::DirectAction { request_id, .. }
+            | Self::ControlBackfill { request_id, .. } => Some(request_id),
             _ => None,
         }
     }
@@ -489,6 +524,17 @@ impl StaffRequest {
                 put("communityHost", Some(community_host(host)?.into()));
                 ("GET", format!("/events/{}", hex64(id)?), None, SUCCESS_CAP)
             }
+            Self::ListBackfills {} => ("GET", "/backfills".into(), None, SUCCESS_CAP),
+            Self::ControlBackfill {
+                id,
+                action,
+                request_id,
+            } => (
+                "POST",
+                format!("/backfills/{}/{}", backfill_id(id)?, enum_text(action)),
+                Some(json!({ "requestId": request_id })),
+                SUCCESS_CAP,
+            ),
         };
         let body = body.map(self::body).unwrap_or_default();
         if body.len() > BODY_MAX {

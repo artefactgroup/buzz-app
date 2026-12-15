@@ -9,10 +9,12 @@ import { LinkLabel } from "../../bundled/links/InlineLink";
 import {
   LinkAccessibleNameContext,
   LinkChannelKindContext,
+  LinkCommunityOriginContext,
   LinkContentContext,
 } from "../conversation/LinkLabelContext";
 import { useChannelIdentityNames } from "../identity-names/react";
 import { buzzLinkKind, parseBuzzLink } from "../navigation/buzz-links";
+import { splitPartition } from "../relay/partition";
 import { spoilerText } from "../markdown/plain-text";
 import { profileKey } from "../profiles/target";
 import { PROFILE_CACHE_BASE } from "../relay/budget";
@@ -28,7 +30,11 @@ import {
 } from "./MessageMarkdown";
 import { placeholder } from "./placeholder-characters";
 import type { AgentLibrary } from "../agents/library";
-import { checkedHandle, profileMentionNames } from "./profile-mentions";
+import {
+  checkedHandle,
+  checkedNames,
+  profileMentionNames,
+} from "./profile-mentions";
 import {
   channelForLink,
   channelLinkLabel,
@@ -67,7 +73,12 @@ export const withMentionedIds = (
 
 /** Each signed identity and the names it binds by, as the binder lists
  * them from profiles and agents. */
-type Labels = { id: string; names: string[]; handle?: string | undefined }[];
+type Labels = {
+  id: string;
+  names: string[];
+  handle?: string | undefined;
+  verified: string[];
+}[];
 
 function mentionLabels(
   ids: readonly string[],
@@ -77,6 +88,7 @@ function mentionLabels(
   return [...new Set(ids)].map((id) => ({
     id,
     handle: checkedHandle(profiles.get(id)),
+    verified: checkedNames(profiles.get(id)),
     names: [
       ...profileMentionNames(profiles.get(id)),
       ...agents
@@ -98,7 +110,8 @@ const flatChip = (text: string) => {
 
 /** A link that names a channel or a message in one, which previews show by
  * the channel's name as the conversation does. */
-const channelLink = (url: string) => parseBuzzLink(url)?.format === "legacy";
+const channelLink = (url: string, communityOrigin?: string) =>
+  parseBuzzLink(url, communityOrigin)?.format === "legacy";
 
 const unsubscribed = () => () => {};
 
@@ -111,24 +124,27 @@ function ChannelName({
   url,
   channel,
   session,
+  communityOrigin,
 }: {
   url: string;
   channel: ReferenceChannel;
   session: RelaySession | undefined;
+  communityOrigin?: string | undefined;
 }) {
   const channels = session?.channels;
   // A string, so channel activity that changes no title renders nothing.
   const chat = useSyncExternalStore(
     channels?.subscribeList ?? unsubscribed,
     () => {
-      const link = parseBuzzLink(url);
+      const link = parseBuzzLink(url, communityOrigin);
       return link?.format === "legacy"
         ? linkedSoloChatName(link, channels?.list().channels)
         : "";
     },
     () => "",
   );
-  const label = chat || channelLinkLabel(url, [channel]) || channel.name;
+  const label =
+    chat || channelLinkLabel(url, [channel], communityOrigin) || channel.name;
   const kind =
     chat || channel.channelType === "solo"
       ? "chat"
@@ -141,12 +157,14 @@ function ChannelName({
     <LinkAccessibleNameContext value={undefined}>
       <LinkContentContext value={undefined}>
         <LinkChannelKindContext value={kind}>
-          {/* The label shows a channel's "#" as its icon, which is hidden
-            from readers, so they still hear the "#" once. */}
-          {kind !== "chat" &&
-            buzzLinkKind(url) === "channel" &&
-            label.startsWith("#") && <span className="sr-only">#</span>}
-          <LinkLabel href={url} label={label} />
+          <LinkCommunityOriginContext value={communityOrigin}>
+            {/* The label shows a channel's "#" as its icon, which is hidden
+              from readers, so they still hear the "#" once. */}
+            {kind !== "chat" &&
+              buzzLinkKind(url, communityOrigin) === "channel" &&
+              label.startsWith("#") && <span className="sr-only">#</span>}
+            <LinkLabel href={url} label={label} />
+          </LinkCommunityOriginContext>
         </LinkChannelKindContext>
       </LinkContentContext>
     </LinkAccessibleNameContext>
@@ -189,6 +207,7 @@ function flatParts(
   content: string,
   seams: readonly number[] | undefined,
   labels: Labels,
+  communityOrigin?: string,
 ): Part[] | undefined {
   if (content.length > LONGEST_BODY) return undefined;
   const prepared = preparedMarkdown(content);
@@ -214,7 +233,7 @@ function flatParts(
       limit: Number.POSITIVE_INFINITY,
       // The part reads as the URL, as the surface's own flattened text does.
       link: (url) => {
-        if (!channelLink(url)) return undefined;
+        if (!channelLink(url, communityOrigin)) return undefined;
         protectedContent.parts.push({ text: url, target: url });
         return `${protectedContent.prefix}${protectedContent.parts.length - 1}${placeholder.end}`;
       },
@@ -312,12 +331,14 @@ export function PreviewText({
 }) {
   const directory = useReferenceDirectory(session);
   const resolveName = useChannelIdentityNames(session, channelId);
+  const communityOrigin = splitPartition(session?.scope ?? "")?.communityOrigin;
   const { content, edited, attachmentSeams: seams } = mentions;
   const hasMentions =
     !edited &&
     (mentions.mentions.length > 0 ||
       (mentions.mentionReferences?.length ?? 0) > 0);
-  const hasBuzzLink = /buzz:\/\//i.test(text);
+  const hasBuzzLink =
+    /buzz:\/\//i.test(text) || (!!communityOrigin && text.includes("/open/"));
   const mayBind = hasMentions || hasBuzzLink;
   // Plain previews without mentions or Buzz links never parse Markdown, so
   // skip scroll-pane geometry reads, IntersectionObserver, and the sync 2nd render.
@@ -340,14 +361,33 @@ export function PreviewText({
     if (!shown.near) return [{ text }];
     const parsed: Labels = edited ? [] : JSON.parse(labels);
     const named = parsed.length > 0 && mayName(text, parsed);
-    if (!named && !/buzz:\/\//i.test(text)) return [{ text }];
+    if (!named && !hasBuzzLink) return [{ text }];
     const bound = named ? parsed : [];
-    const key = JSON.stringify([bound, seams, content, full, text, start]);
+    const key = JSON.stringify([
+      bound,
+      seams,
+      content,
+      full,
+      text,
+      start,
+      communityOrigin ?? "",
+    ]);
     return recentParts(key, () => {
-      const flat = flatParts(content, seams, bound);
+      const flat = flatParts(content, seams, bound, communityOrigin);
       return (flat && previewParts(flat, full, text, start)) ?? [{ text }];
     });
-  }, [shown.near, edited, labels, content, seams, full, text, start]);
+  }, [
+    shown.near,
+    edited,
+    labels,
+    hasBuzzLink,
+    content,
+    seams,
+    full,
+    text,
+    start,
+    communityOrigin,
+  ]);
   // Code points before each part, as `matches` count them.
   let point = 0;
   const shownParts = parts.map((part) => {
@@ -359,7 +399,7 @@ export function PreviewText({
       .map((at) => at - start);
     const channel =
       part.target && !profileKey(part.target)
-        ? channelForLink(part.target, directory.channels)
+        ? channelForLink(part.target, directory.channels, communityOrigin)
         : undefined;
     if (!part.target || (!profileKey(part.target) && !channel))
       return (
@@ -373,6 +413,7 @@ export function PreviewText({
         url={part.target}
         channel={channel}
         session={session}
+        communityOrigin={communityOrigin}
       />
     ) : (
       <ProfileMention

@@ -6,8 +6,10 @@ import type { RelayWriter } from "./transport";
 import { ByteLru, byteSize, OUTBOX_INPUT_MAX_BYTES } from "./budget";
 import { createRelayProfiler, type RelayProfiler } from "./profiling";
 import { channelRowKind } from "./membership";
+import { formatItemTimestamp } from "../../shared/datetime";
 import { MessageClock } from "./message-order";
 import { migrationSource } from "./migration";
+import { ARTIFACT_REVISION_KIND } from "./artifact-sync-filter";
 import {
   bytes,
   isCatalogKind,
@@ -19,6 +21,11 @@ import {
   LIVE_CANVAS_BYTES,
 } from "../channel-templates/canvas-limits.ts";
 import { freezeArray } from "../../shared/freeze-array.ts";
+import {
+  addressesFallbackAgent,
+  missingFolderFallback,
+  type MissingFolderFallback,
+} from "../agents/turn-folder-fallback";
 
 export type Delivery = "sending" | "accepted" | "unknown" | "failed" | "seen";
 /** Durable, caller-owned recovery state committed with the operation. */
@@ -47,6 +54,11 @@ export type OutgoingEvent = Readonly<{
   /** Sent with a caller hold. Once restored, only a retry that passes a new
    * hold can publish it. */
   held?: true;
+  /** Sent with `sendWaiting`: its checks before publication wait for the
+   * relay, on every attempt. */
+  waits?: true;
+  /** Local turn authorization, saved with the send for retry. */
+  missingFolderFallback?: MissingFolderFallback;
   delivery: Delivery;
   error?: string | undefined;
   /** The relay refused the last attempt, rather than it failing on this
@@ -54,7 +66,8 @@ export type OutgoingEvent = Readonly<{
   refused?: true | undefined;
 }>;
 type OutboxInput = Pick<EventTemplate, "kind" | "content" | "tags"> & {
-  /** NIP-AP: created_at of the newest observed head this event replaces. */
+  /** NIP-AP: created_at of the newest observed head this event replaces. On
+   * an edit (40003): the newest observed edit of its target it must follow. */
   supersedes?: number;
 };
 type Replacement = {
@@ -67,6 +80,7 @@ export type RecoveryJournal = {
   flush(): Promise<void>;
 };
 export interface Outbox {
+  readonly turnFolderFallback?: true | undefined;
   /** Outstanding operations only. Confirmed events live in the session's retained data. */
   snapshot(): readonly OutgoingEvent[];
   subscribe(listener: () => void): () => void;
@@ -110,6 +124,26 @@ export interface Outbox {
     hold: (id: string) => Promise<void>,
     recovery?: OutboxRecovery,
     active?: () => boolean,
+  ): string;
+  /** `send`, but while the relay cannot answer the checks that precede
+   * publication, such as the read that confirms the people a message
+   * addresses are still members, the event stays `sending` and the checks
+   * repeat with backoff. It fails only on a definite answer: a refusal, a
+   * check that this device can fail on its own, a false `active`, or a
+   * dismissal, which ends the wait, or 15 minutes after it was queued, when
+   * the relay would refuse the event as too old. The wait uses no delivery
+   * slot and no deadline; the attempt's deadline starts when the event is
+   * published, after queued ordinary sends have had the free slots.
+   * The checks themselves are the ones `send` runs. Restored after reload,
+   * the entry waits again on `retry`, inside the same 15 minutes; at their
+   * end it stays unconfirmed, and a later `retry` is an ordinary send. A
+   * waiting message reaches a starting chat's local agents only through the
+   * relay. Older hosts omit this method. */
+  sendWaiting?(
+    input: OutboxInput,
+    recovery?: OutboxRecovery,
+    active?: () => boolean,
+    options?: Readonly<{ missingFolderFallback: MissingFolderFallback }>,
   ): string;
   /** `send` that removes these failed or unconfirmed entries in the same
    * journal write, resolving once that write is durable. They do not count
@@ -176,6 +210,11 @@ export class PublishRejected extends Error {
  * device, or the relay asked it to wait. Retrying may succeed. */
 export class PublishNotSent extends PublishRejected {}
 
+/** A check before publication has no answer yet: the relay did not reply, or
+ * what this device knows moved while it asked. Nothing was sent. `sendWaiting`
+ * repeats the check; any other send fails as it does on a plain error. */
+export class PublishDeferred extends Error {}
+
 /** The relay refuses a reaction as `duplicate:` only while the same author's
  * reaction with the same content to the same message exists, so the intent
  * is fulfilled and a retry can only be refused again. Other kinds use
@@ -209,15 +248,88 @@ function storedAsExistingReaction(item: OutgoingEvent) {
   const refusal = error.slice(RETRY_BLOCKED_PREFIX.length);
   return SAVED_EXISTING_REACTION_ERRORS.has(refusal);
 }
+/** NIP-01 machine-readable prefixes: the shape of a relay's own refusal. */
+export const NIP01_PREFIX =
+  /^(invalid|blocked|restricted|forbidden|error|pow|duplicate|rate-limited|conflict|auth-required):\s*/;
+/** Prefixes writers match on, so the text is shown as sent. */
+export const KEPT_PREFIXES = new Set([
+  "rate-limited",
+  "conflict",
+  "auth-required",
+]);
+
+/** Whether `message` is the relay's own words for a refusal: the write was
+ * sent and its `reason` is relay-shaped text. Status summaries, client-side
+ * rejections and prefixed text kept for writers to match on are not, so
+ * writers show their fixed copy for those. */
+export function isRelayRefusal(error: unknown): error is PublishRejected {
+  if (!(error instanceof PublishRejected) || error instanceof PublishNotSent)
+    return false;
+  const prefix = NIP01_PREFIX.exec(error.reason ?? "");
+  return (
+    !!prefix &&
+    !KEPT_PREFIXES.has(prefix[1] ?? "") &&
+    !!error.reason?.slice(prefix[0].length).trim()
+  );
+}
+
+/** Whether a saved record still counts as pending when the outbox loads. */
+const pendingRecord = (item: OutgoingEvent) =>
+  ((!(item.event.kind === 9000 && item.acknowledged) &&
+    item.delivery !== "seen") ||
+    !!item.recovery) &&
+  !storedAsExistingReaction(item);
+
+/** The relay's refusal of a timed-out member's write, in its ingest's exact
+ * form: `restricted: you are timed out until <unix seconds>`. */
+const TIMEOUT_REFUSAL = /^restricted:\s*you are timed out until (\d{1,12})$/;
+
+/** The relay's refusal words to show, clipped like stored diagnostics, or
+ * undefined when `error` is not the relay's own refusal. A timeout's expiry
+ * is shown as a local date and time; other text is shown as the relay sent
+ * it. */
+export function relayRefusal(error: unknown): string | undefined {
+  if (!isRelayRefusal(error)) return undefined;
+  const until = TIMEOUT_REFUSAL.exec(error.reason?.trim() ?? "")?.[1];
+  return clip(
+    until
+      ? `You are timed out until ${formatItemTimestamp(Number(until), { withTime: true })}`
+      : error.message,
+  );
+}
+
+/** The relay's words, without their prefix and clipped like relayRefusal,
+ * when it refuses the sign-in rather than the write: a sent `auth-required:`
+ * refusal. That prefix is kept for writers to match on, so it is never a
+ * relayRefusal. */
+export function authRefusal(error: unknown): string | undefined {
+  if (!(error instanceof PublishRejected) || error instanceof PublishNotSent)
+    return undefined;
+  const prefix = NIP01_PREFIX.exec(error.reason ?? "");
+  const words =
+    prefix?.[1] === "auth-required"
+      ? error.reason?.slice(prefix[0].length).trim()
+      : undefined;
+  return words
+    ? clip(words.charAt(0).toUpperCase() + words.slice(1))
+    : undefined;
+}
 
 export { browserOutboxStorage } from "./outbox-storage";
 /** The desktop host's answer to a retry the relay would refuse as too old,
  * when the event cannot be read back. */
 export const OLD_EVENT_NOT_FOUND =
   "This event is too old to retry and was not found on the relay. Check the conversation before sending it again.";
+/** Why a waiting send stopped when an earlier attempt may have landed. */
+export const WAITED_TOO_LONG =
+  "This message waited too long for the relay. Retry to check whether it was sent.";
 /** Why a held entry restored after reload cannot take a plain retry. */
 export const HELD_RETRY_REFUSED = "Retry this from the plugin that sent it.";
 const abortError = () => new DOMException("Relay session closed", "AbortError");
+/** A waiting send's pause before it repeats a check, by how many it has
+ * repeated. Spread, so clients recovering together do not ask together. */
+const waitingPause = (repeats: number) =>
+  Math.min(30_000, 1000 * 2 ** repeats) * (0.5 + Math.random() / 2);
 const MAX_PENDING = 256;
 const MAX_CONFIRMED = 2048;
 /** Unresolved Canvas saves have their own allowance, so a few large canvases
@@ -261,6 +373,7 @@ export function createOutbox(
     notifyListener = (listener: () => void) => listener(),
     preparePublish,
     holdPublish,
+    folderFallback,
     needsReceipt = () => false,
     onReceipt = (_event: EventData, _message: string | undefined) => {},
     clock = new MessageClock(),
@@ -270,21 +383,41 @@ export function createOutbox(
     timeoutMs?: number;
     /** Commands await their receipt even after a verified echo. Never persisted. */
     needsReceipt?: (event: EventData) => boolean;
-    onReceipt?: (event: EventData, message: string | undefined) => void;
+    /** `refusal` is the relay's display text for a refused command. The journal
+     * keeps fixed copy, because relay text can quote event content. */
+    onReceipt?: (
+      event: EventData,
+      message: string | undefined,
+      refusal?: string,
+    ) => void;
     /** `acknowledged` is false when the publisher was entered but delivery is `unknown`. */
     onAccepted?: (event: RelayEvent, acknowledged: boolean) => void;
     profiling?: RelayProfiler;
     notifyListener?: (listener: () => void) => void;
     /** Read-only pre-dispatch work under the attempt deadline. The returned
-     * synchronous check runs with no await between it and publisher entry. */
+     * synchronous check runs with no await between it and publisher entry.
+     * `waits` is true for a `sendWaiting` event, which repeats this work and
+     * the check whenever either throws `PublishDeferred`. */
     preparePublish?: (
       event: RelayEvent,
       signal: AbortSignal,
+      waits: boolean,
     ) => Promise<(() => void) | undefined>;
     /** Work a signed event waits for before it publishes, such as its
      * channel's creation. A held event takes no delivery slot, and its
-     * deadline starts when the hold ends; a rejected hold fails it. */
-    holdPublish?: (event: RelayEvent) => Promise<void> | undefined;
+     * deadline starts when the hold ends; a rejected hold fails it. `waits`
+     * marks a waiting send, which can still end unpublished after the hold. */
+    holdPublish?: (
+      event: RelayEvent,
+      waits: boolean,
+    ) => Promise<void> | undefined;
+    folderFallback?: Readonly<{
+      available(): boolean;
+      admit(
+        event: EventData,
+        target: MissingFolderFallback,
+      ): () => Promise<void>;
+    }>;
   } = {},
 ) {
   const awaitsReceipt = needsReceipt;
@@ -314,6 +447,9 @@ export function createOutbox(
         size =
           2 * byteSize(unsigned(item.event)) +
           (item.recovery ? byteSize(item.recovery) + 16 : 0) +
+          (item.missingFolderFallback
+            ? byteSize(item.missingFolderFallback) + 32
+            : 0) +
           LIFECYCLE_BYTES;
         sizes.set(item, size);
       }
@@ -345,6 +481,9 @@ export function createOutbox(
     controller?: AbortController;
     /** Waiting on `holdPublish`, or for a slot after it, without using one. */
     held?: true;
+    /** A `sendWaiting` attempt that has not reached the publisher. It has no
+     * deadline, and a dismissal ends it. */
+    waiting?: true;
   };
   const attempts = new Map<string, Attempt>();
   /** Each entry a pending replacement will retire, mapped to that replacement.
@@ -395,8 +534,14 @@ export function createOutbox(
   function nextSlot() {
     return new Promise<void>((resolve) => slotWaiters.add(resolve));
   }
+  /** Waiting sends that found every slot taken. */
+  const waitingTurns = new Set<() => void>();
+  function waitingTurn() {
+    return new Promise<void>((resolve) => waitingTurns.add(resolve));
+  }
   /** Offers free slots to released holds before queued deliveries; each
-   * released hold pumps again when it ends. */
+   * released hold pumps again when it ends. Waiting sends come last, so they
+   * never take a slot a queued delivery could use. */
   function pumpDeliveries() {
     if (closed) return;
     if (slotWaiters.size) {
@@ -408,6 +553,10 @@ export function createOutbox(
     }
     for (const queued of snapshot)
       if (queued.delivery === "sending") void deliver(queued.event.id);
+    for (const resolve of [...waitingTurns]) {
+      waitingTurns.delete(resolve);
+      resolve();
+    }
   }
   let closed = false;
   let confirmedInvalidated = false;
@@ -448,6 +597,67 @@ export function createOutbox(
     if (dismissed)
       for (const listener of dismissListeners)
         notifyListener(() => listener(dismissed));
+  };
+  /** Retires unresolved entries the relay now refuses as too old (15
+   * minutes), that are not sending, hold no caller's draft and carry no text
+   * only this device has: accepted by the relay, a reaction, or empty. It
+   * uses the guarded save a replacement uses, so none another window has
+   * since taken for recovery is lost. A retry could only confirm them, and
+   * removing one never undoes its send. False when there are none. */
+  let clearing: Promise<void> | undefined;
+  /** Pending rows on disk that this window does not hold, such as other
+   * windows' sends, as of the last read at the limit. A restart loads them
+   * all, so they count toward the limit. */
+  let elsewhere = 0;
+  const countElsewhere = (items: readonly OutgoingEvent[]) => {
+    elsewhere = items.filter(
+      (item) => pendingRecord(item) && !find(item.event.id),
+    ).length;
+  };
+  const clearExpired = () => {
+    void Promise.resolve(storage.load({ readOnly: true })).then(
+      countElsewhere,
+      () => {},
+    );
+    if (clearing) return true;
+    const cutoff = Math.floor(Date.now() / 1000) - 15 * 60;
+    const expired = new Set(
+      snapshot
+        .filter(
+          ({ event, delivery, recovery }) =>
+            (delivery === "failed" ||
+              delivery === "unknown" ||
+              delivery === "accepted") &&
+            (delivery === "accepted" || event.kind === 7 || !event.content) &&
+            !recovery &&
+            event.created_at < cutoff &&
+            !attempts.has(event.id) &&
+            !dismissing.has(event.id) &&
+            !swaps.has(event.id),
+        )
+        .map(({ event }) => event.id),
+    );
+    if (!expired.size) return false;
+    clearing = persist("expired", undefined, undefined, expired)
+      .catch(async () => {
+        // Storage refuses to retire a row another window has taken for
+        // recovery. Leave it to that window, so no save here overwrites it.
+        const items = await storage.load({ readOnly: true });
+        for (const item of items)
+          if (item.recovery && expired.has(item.event.id)) {
+            storage.forget?.(item.event.id);
+            restoredReceipts.delete(item.event.id);
+            drop(item.event.id);
+          }
+        // Rows dropped here or by another window's clear free no place
+        // while that window's sends still fill the journal.
+        countElsewhere(items);
+      })
+      .catch(() => {})
+      .finally(() => {
+        clearing = undefined;
+      });
+    return true;
   };
   /** Drop entries another window already removed, so a retry stops naming them. */
   const forgetRemoved = async (ids: ReadonlySet<string>) => {
@@ -594,6 +804,14 @@ export function createOutbox(
       ...(item.acknowledged === true ? { acknowledged: true as const } : {}),
       ...(item.guarded ? { guarded: true } : {}),
       ...(item.held ? { held: true as const } : {}),
+      ...(item.waits ? { waits: true as const } : {}),
+      ...(item.missingFolderFallback !== undefined
+        ? {
+            missingFolderFallback: missingFolderFallback(
+              item.missingFolderFallback,
+            ),
+          }
+        : {}),
       delivery:
         item.delivery === "seen" && signed
           ? "seen"
@@ -601,6 +819,10 @@ export function createOutbox(
             ? "failed"
             : "unknown",
       ...(item.error ? { error: clip(item.error) } : {}),
+      // A refusal survives a restart: a retry is what clears it.
+      ...(item.delivery === "failed" && item.refused === true
+        ? { refused: true as const }
+        : {}),
     });
   }
   function retireFulfilled(id: string) {
@@ -610,13 +832,7 @@ export function createOutbox(
     void persist(id).catch(() => {});
   }
   function restore(restored: readonly OutgoingEvent[]) {
-    const pending = restored.filter(
-      (item) =>
-        ((!(item.event.kind === 9000 && item.acknowledged) &&
-          item.delivery !== "seen") ||
-          !!item.recovery) &&
-        !storedAsExistingReaction(item),
-    );
+    const pending = restored.filter(pendingRecord);
     // Queued behind hydration; the save drops the retired records from disk.
     if (restored.some(storedAsExistingReaction))
       void persist("existing-reactions").catch(() => {});
@@ -710,7 +926,17 @@ export function createOutbox(
   }
   async function deliver(id: string) {
     const attempt = attempts.get(id);
-    if (closed || !attempt || attempt.controller || inflight() >= 3) return;
+    const record = find(id);
+    // The relay refuses an event older than this. A waiting send's whole wait
+    // ends there; past it, a retry is an ordinary send, which the desktop
+    // host settles by reading the event back.
+    const tooOld = () =>
+      !!record &&
+      record.event.created_at < Math.floor(Date.now() / 1000) - 15 * 60;
+    const waits = !!record?.waits && !tooOld();
+    // A waiting send starts without a slot and takes one to publish.
+    if (closed || !attempt || attempt.controller || (!waits && inflight() >= 3))
+      return;
     if (!find(id)) return;
     if (Date.now() >= attempt.expiresAt) {
       expire(id);
@@ -720,6 +946,30 @@ export function createOutbox(
     attempt.controller = controller;
     const signal = controller.signal;
     let publishing = false;
+    const startDeadline = () => {
+      attempt.expiresAt = Date.now() + timeoutMs;
+      attempt.timer = setTimeout(() => expire(id), timeoutMs);
+    };
+    const wait = () => {
+      attempt.waiting = true;
+      attempt.held = true;
+      clearTimeout(attempt.timer);
+    };
+    /** Nothing sent this event before, so it cannot have landed. Otherwise
+     * an earlier attempt may have, and the entry stays unconfirmed. */
+    const outlived = () =>
+      attempt.previousDelivery === "failed"
+        ? new PublishRejected(OLD_EVENT_NOT_FOUND)
+        : new Error(WAITED_TOO_LONG);
+    let ageLimit: ReturnType<typeof setTimeout> | undefined;
+    if (waits) {
+      wait();
+      // Ends every wait below, an unanswered read included.
+      ageLimit = setTimeout(
+        () => controller.abort(outlived()),
+        (record.event.created_at + 15 * 60 + 1) * 1000 - Date.now(),
+      );
+    }
     const total = profiling.start("send.delivery", id);
     const aborted = new Promise<never>((_, reject) =>
       signal.addEventListener(
@@ -741,10 +991,49 @@ export function createOutbox(
       const initial = find(id);
       if (!initial || closed || signal.aborted) return;
       checkAdmission(id);
+      if (initial.missingFolderFallback) {
+        if (!folderFallback?.available())
+          throw new Error("The agent's local folder fallback is unavailable");
+        await Promise.race([
+          folderFallback.admit(initial.event, initial.missingFolderFallback)(),
+          aborted,
+        ]);
+        signal.throwIfAborted();
+        checkAdmission(id);
+      }
+      if (record?.waits && !waits && attempt.previousDelivery === "failed")
+        throw new PublishRejected(OLD_EVENT_NOT_FOUND);
+      /** Runs a step up to publisher entry. A waiting send repeats it, after
+       * a pause, each time its check has no answer yet. */
+      const answered = async <T>(step: () => Promise<T>) => {
+        for (let repeats = 0; ; repeats++) {
+          try {
+            return await step();
+          } catch (error) {
+            if (!waits || publishing || !(error instanceof PublishDeferred))
+              throw error;
+            if (!attempt.held) {
+              wait();
+              pumpDeliveries();
+            }
+            let timer: ReturnType<typeof setTimeout> | undefined;
+            await Promise.race([
+              new Promise<void>((resolve) => {
+                timer = setTimeout(resolve, waitingPause(repeats));
+              }),
+              aborted,
+            ]).finally(() => clearTimeout(timer));
+            if (closed || !find(id)) throw abortError();
+            checkAdmission(id);
+          }
+        }
+      };
       const signedResult =
         initial.signed ??
-        (await profiling.measureAsync("send.sign", id, () =>
-          Promise.race([writer.sign(initial.event, signal), aborted]),
+        (await answered(() =>
+          profiling.measureAsync("send.sign", id, () =>
+            Promise.race([writer.sign(initial.event, signal), aborted]),
+          ),
         ));
       const signed = profiling.measure("send.verify", id, () =>
         eventDto(signedResult),
@@ -766,7 +1055,7 @@ export function createOutbox(
         await Promise.race([callerHold(id), aborted]);
         if (closed || signal.aborted || !find(id)) return;
       }
-      const hold = holdPublish?.(signed);
+      const hold = holdPublish?.(signed, waits);
       if (hold) {
         if (!attempt.held) {
           attempt.held = true;
@@ -774,39 +1063,60 @@ export function createOutbox(
         }
         clearTimeout(attempt.timer);
         await Promise.race([hold, aborted]);
-        attempt.expiresAt = Date.now() + timeoutMs;
-        attempt.timer = setTimeout(() => expire(id), timeoutMs);
+        if (!waits) startDeadline();
       }
-      if (attempt.held) {
+      if (attempt.held && !waits) {
         while (inflight() >= 3) await Promise.race([nextSlot(), aborted]);
         delete attempt.held;
         if (closed || signal.aborted || !find(id)) return;
       }
-      const check = preparePublish
-        ? await profiling.measureAsync("send.prepare", id, () =>
-            Promise.race([preparePublish(signed, signal), aborted]),
-          )
-        : undefined;
-      // Preparation cannot make delivery uncertain. Only entering the actual
-      // transport publisher crosses that boundary, including for signed retries.
-      if (closed || !find(id)) return;
-      signal.throwIfAborted();
-      const publish = () =>
-        profiling.measureAsync("send.publish", id, () => {
-          check?.();
-          checkAdmission(id);
-          publishing = true;
-          return Promise.race([writer.publish(signed, signal), aborted]);
-        });
-      const receipt = await (storage.lock && RETIRABLE_KINDS.has(signed.kind)
-        ? storage.lock(id, async () => {
-            // Another window may have replaced this save before it took the lock.
-            await forgetRemoved(new Set([id]));
-            if (closed || !find(id)) throw abortError();
-            signal.throwIfAborted();
-            return publish();
-          })
-        : publish());
+      const prepare = () =>
+        preparePublish
+          ? profiling.measureAsync("send.prepare", id, () =>
+              Promise.race([preparePublish(signed, signal, waits), aborted]),
+            )
+          : undefined;
+      const receipt = await answered(async () => {
+        let check: Awaited<ReturnType<typeof prepare>>;
+        for (;;) {
+          while (waits && inflight() >= 3)
+            await Promise.race([waitingTurn(), aborted]);
+          check = await prepare();
+          // A waiting send asks without a slot and takes one only if it is
+          // free the moment the answer arrives, so the answer is never stale
+          // and an idle wait never holds a slot.
+          if (!waits || inflight() < 3) break;
+        }
+        if (waits) delete attempt.held;
+        // Preparation cannot make delivery uncertain. Only entering the actual
+        // transport publisher crosses that boundary, including for signed retries.
+        if (closed || !find(id)) throw abortError();
+        signal.throwIfAborted();
+        const publish = () =>
+          profiling.measureAsync("send.publish", id, () => {
+            check?.();
+            checkAdmission(id);
+            if (waits) {
+              // The limit can pass while the last answer or the lock arrives.
+              if (tooOld()) throw outlived();
+              clearTimeout(ageLimit);
+              delete attempt.waiting;
+              startDeadline();
+            }
+            publishing = true;
+            return Promise.race([writer.publish(signed, signal), aborted]);
+          });
+        return storage.lock && (waits || RETIRABLE_KINDS.has(signed.kind))
+          ? storage.lock(id, async () => {
+              // Another window may have replaced this save, or removed this
+              // waiting send, before it took the lock.
+              await forgetRemoved(new Set([id]));
+              if (closed || !find(id)) throw abortError();
+              signal.throwIfAborted();
+              return publish();
+            })
+          : publish();
+      });
       if (closed || signal.aborted) return;
       if (awaitsReceipt(signed))
         onReceipt(signed, typeof receipt === "string" ? receipt : undefined);
@@ -832,8 +1142,6 @@ export function createOutbox(
       // A verified observation ends the attempt even if its HTTP ACK never arrives.
       total(!closed && !latest ? "ok" : "error");
       if (closed) return;
-      if (latest && awaitsReceipt(latest.event))
-        onReceipt(latest.signed ?? latest.event, undefined);
       if (
         latest &&
         !latest.recovery &&
@@ -851,6 +1159,13 @@ export function createOutbox(
             : publishing && !(error instanceof PublishRejected)
               ? "unknown"
               : failedDelivery(attempt));
+      // Only a failed attempt was refused; an echoed command stays unknown.
+      if (latest && awaitsReceipt(latest.event))
+        onReceipt(
+          latest.signed ?? latest.event,
+          undefined,
+          delivery === "failed" ? relayRefusal(error) : undefined,
+        );
       const message = error instanceof Error ? error.message : String(error);
       if (latest && delivery)
         saveStatus({
@@ -897,6 +1212,7 @@ export function createOutbox(
       }
       total();
       clearTimeout(attempt.timer);
+      clearTimeout(ageLimit);
       if (attempts.get(id) === attempt) attempts.delete(id);
       const observed = find(id);
       if (
@@ -928,11 +1244,15 @@ export function createOutbox(
     {
       replacing,
       hold,
+      waits,
       retiring = [],
+      fallback,
     }: {
       replacing?: string;
       hold?: (id: string) => Promise<void>;
+      waits?: true;
       retiring?: readonly string[];
+      fallback?: MissingFolderFallback;
     } = {},
   ) {
     const retired = new Set(retiring);
@@ -988,9 +1308,11 @@ export function createOutbox(
           : byteSize(input) > OUTBOX_INPUT_MAX_BYTES)
     )
       throw new Error("Message is empty or too large");
-    if (kept.length >= MAX_PENDING)
+    if (kept.length + elsewhere >= MAX_PENDING)
       throw new Error(
-        "Too many outstanding operations; resolve a pending operation",
+        clearExpired()
+          ? "Clearing sends too old to retry. Try again in a moment."
+          : "Too many outstanding operations; resolve a pending operation",
       );
     // Rendered messages carry send order within their second; the optimistic
     // row and the signed event share this exact ms and created_at.
@@ -1004,8 +1326,11 @@ export function createOutbox(
         throw new Error("Message history is still loading. Try again.");
       const target = input.tags.find(([name]) => name === "e")?.[1];
       const channel = input.tags.find(([name]) => name === "h")?.[1];
-      // Edits use second precision on every client. Preserve retained local
-      // submission order without changing the protocol's event-ID tie-break.
+      // Edits use second precision on every client. Follow the newest edit
+      // the caller observed, then preserve retained local submission order
+      // without changing the protocol's event-ID tie-break.
+      if (supersedes !== undefined)
+        createdAt = Math.max(createdAt, supersedes + 1);
       for (const { event } of visible) {
         if (
           target &&
@@ -1041,29 +1366,45 @@ export function createOutbox(
           "Sharing is changing too quickly or your clock changed. Wait a moment and try again.",
         );
     }
+    // NIP-AR allows only envelope and verified auth tags on a delete.
+    const artifactDelete =
+      input.kind === ARTIFACT_REVISION_KIND &&
+      input.tags.some(([name, value]) => name === "op" && value === "delete");
     const template = {
       ...input,
       pubkey: viewer,
       created_at: createdAt,
       tags: [
         ...input.tags.map((tag) => [...tag]),
-        ["client-id", crypto.randomUUID()],
+        ...(artifactDelete ? [] : [["client-id", crypto.randomUUID()]]),
         ...(channelId ? [["ms", String(ms % 1000)]] : []),
       ],
     };
+    const id = getEventHash(template);
+    if (artifactDelete && kept.some((item) => item.event.id === id))
+      throw new Error("This artifact deletion is already in the outbox");
     const event = Object.freeze({
       ...template,
       tags: freezeArray(
         template.tags.map((tag) => freezeArray(tag)),
       ) as unknown as string[][],
-      id: getEventHash(template),
+      id,
     });
+    if (fallback) {
+      if (!addressesFallbackAgent(event, fallback))
+        throw new Error(
+          "The message does not address the folder fallback target",
+        );
+      folderFallback?.admit(event, fallback);
+    }
     const operation = Object.freeze({
       event,
       delivery: "sending" as const,
       ...(savedRecovery ? { recovery: savedRecovery } : {}),
       ...(active ? { guarded: true } : {}),
       ...(hold ? { held: true as const } : {}),
+      ...(waits ? { waits } : {}),
+      ...(fallback ? { missingFolderFallback: fallback } : {}),
     });
     admit([...kept, operation], event.kind);
     if (active) admissionGates.set(event.id, active);
@@ -1138,6 +1479,9 @@ export function createOutbox(
     });
   }
   const outbox: Outbox = Object.freeze({
+    get turnFolderFallback() {
+      return folderFallback?.available() ? (true as const) : undefined;
+    },
     snapshot: () => finalSnapshot ?? snapshot,
     subscribe: (listener: () => void) => subscribe(listeners, listener),
     observeSend: (listener: SendObserver) => {
@@ -1378,6 +1722,19 @@ export function createOutbox(
       recovery?: OutboxRecovery,
       active?: () => boolean,
     ) => enqueue(input, recovery, active, { hold }).id,
+    sendWaiting: (
+      input: OutboxInput,
+      recovery?: OutboxRecovery,
+      active?: () => boolean,
+      options?: Readonly<{ missingFolderFallback: MissingFolderFallback }>,
+    ) => {
+      if (options === undefined)
+        return enqueue(input, recovery, active, { waits: true }).id;
+      if (!folderFallback?.available())
+        throw new Error("The agent's local folder fallback is unavailable");
+      const fallback = missingFolderFallback(options?.missingFolderFallback);
+      return enqueue(input, recovery, active, { waits: true, fallback }).id;
+    },
     async replace(input: OutboxInput, retired: readonly string[]) {
       const next = enqueue(input, undefined, undefined, { retiring: retired });
       await next.persisted;
@@ -1429,7 +1786,10 @@ export function createOutbox(
     dismiss(id: string, owner?: OutboxRecovery) {
       const pending = dismissing.get(id);
       if (pending) return pending;
-      if (closed || attempts.has(id)) return Promise.resolve();
+      if (closed) return Promise.resolve();
+      const attempt = attempts.get(id);
+      // Nothing was sent while an attempt waits, so removal ends the wait.
+      if (attempt && !attempt.waiting) return Promise.resolve();
       const item = visible.find((item) => item.event.id === id);
       if (
         item?.recovery &&
@@ -1444,6 +1804,11 @@ export function createOutbox(
               : "Confirm this message in New message before removing it",
           ),
         );
+      // Before any await, so the attempt cannot reach the publisher while the
+      // removal waits its turn.
+      attempt?.controller?.abort(
+        new DOMException("Removed before it was sent", "AbortError"),
+      );
       const remove = () => persist(id, "dismiss");
       const work = (
         owner ? withRecovery(id, owner, remove, true) : locked(id, remove)

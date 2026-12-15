@@ -317,6 +317,9 @@ test("a plugin's declared host access is readable only while the plugin is activ
     assert.equal(h.root.pluginStatus.promptSections("example.page"), undefined);
     // It is on before it is active.
     assert.equal(h.root.pluginStatus.on("example.page"), true);
+    assert.deepEqual(h.root.pluginStatus.list(), [
+      { id: "example.page", source: "external", status: "starting" },
+    ]);
     gate.resolve();
     await h.wait((s) => s["example.page"]?.status === "active");
     assert.deepEqual(h.root.pluginStatus.promptSections("example.page"), [
@@ -330,6 +333,7 @@ test("a plugin's declared host access is readable only while the plugin is activ
     h.runtime.reconcile(desired([{ ...declared, enabled: false }]));
     assert.equal(h.root.pluginStatus.promptSections("example.page"), undefined);
     assert.equal(h.root.pluginStatus.on("example.page"), false);
+    assert.deepEqual(h.root.pluginStatus.list(), []);
   } finally {
     gate.resolve();
     await h.dispose();

@@ -1,4 +1,13 @@
-import type { FileCardProps } from "../conversation/contracts";
+import type { FileCardAction, FileCardProps } from "../conversation/contracts";
+import { ContributionBoundary } from "../conversation/ContributionBoundary";
+import { useCopyFeedback } from "../../shared/CopyFeedback";
+import {
+  isLatestClipboardWrite,
+  noteClipboardWrite,
+  writeClipboardPendingText,
+  writeClipboardText,
+} from "../../shared/clipboard";
+import { useToastNotification } from "../../shared/design-system/ui/Toast";
 import {
   IconButton,
   type IconButtonProps,
@@ -91,6 +100,7 @@ export function FileAttachment({
   onOpenLink,
   onPreview,
   typeLabel,
+  action: extra,
 }: Omit<FileCardProps, "source"> & { source: string | undefined }) {
   const displayName = attachment.name ?? mimeLabel(attachment.mime) ?? "File";
   const nativeSource = source ? isNativeMediaSource(source) : false;
@@ -120,7 +130,6 @@ export function FileAttachment({
           ) : (
             <DownloadIcon aria-hidden="true" />
           ),
-        shape: "row-end",
       } satisfies IconButtonProps;
       return (
         <div className={styles.filePreviewAttachment}>
@@ -162,7 +171,15 @@ export function FileAttachment({
               onClick={onPreview}
             />
           </div>
-          <span className={styles.fileDownloadAction}>
+          {/* Out of a copied selection too, with any status text inside. */}
+          <span className={styles.filePreviewActions} data-copy-skip>
+            {extra && (
+              // A renderer's icon or copy() can only break itself. An error
+              // boundary does not see an onClick that throws.
+              <ContributionBoundary fallback={null} resetIdentity={extra}>
+                <ExtraAction action={extra} />
+              </ContributionBoundary>
+            )}
             {nativeSource ? (
               <IconButton
                 {...action}
@@ -292,6 +309,75 @@ export function FileAttachment({
     </a>
   );
 }
+
+/** A renderer's button on a preview card. The host writes and confirms a
+ * copy itself, so every file card confirms it the same way. */
+function ExtraAction({ action }: { action: FileCardAction }) {
+  const { copied, pending, copy, status } = useCopyFeedback();
+  const notify = useToastNotification();
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+  const text = action.copy;
+  const copyText = text
+    ? () => {
+        // A slow copy must not land after the card is gone or any newer copy
+        // began: the clipboard would hold text the user no longer asked for.
+        const request = noteClipboardWrite();
+        const current = () =>
+          mounted.current && isLatestClipboardWrite(request);
+        void copy(() => writeActionText(text, request, current)).then(
+          (result) => {
+            if (result === "failed" && current())
+              notify("Couldn’t copy. Try again.", "error");
+          },
+        );
+      }
+    : undefined;
+  return (
+    <>
+      <IconButton
+        aria-label={action.label}
+        title={action.label}
+        icon={copied ? <CheckIcon aria-hidden="true" /> : action.icon}
+        disabled={pending}
+        focusableWhenDisabled
+        // Keeps the card's buttons in view from the press until the check
+        // reverts, wherever the pointer goes. A refusal is a toast instead.
+        data-copy-holding={pending || copied || undefined}
+        // The host's click event is not the renderer's to see.
+        onClick={copyText ?? (() => action.onClick?.())}
+      />
+      {text && status}
+    </>
+  );
+}
+
+function writeActionText(
+  text: () => string | Promise<string>,
+  request: number,
+  current: () => boolean,
+) {
+  // Written at once when it can be, while the click still counts as the user's.
+  const value = text();
+  if (typeof value === "string") return writeClipboardText(value, request);
+  return writeClipboardPendingText(
+    value.then((resolved) => {
+      if (!current()) throw new Error("copy() was superseded");
+      if (typeof resolved !== "string")
+        throw new TypeError("copy() must resolve to a string");
+      return resolved;
+    }),
+    request,
+  );
+}
+
+// Marks this host as drawing `FileCardProps.action`.
+FileAttachment.supportsAction = true as const;
 
 /** The download action beside a preview card: a source/name change mounts a
  * fresh download lifetime, retiring old results. */

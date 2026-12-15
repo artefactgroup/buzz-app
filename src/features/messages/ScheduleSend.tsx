@@ -5,65 +5,141 @@ import {
   useSyncExternalStore,
   type ReactNode,
 } from "react";
-import {
-  TIME_PRESETS,
-  dueDateLabel,
-  formatDue,
-  presetHint,
-  shiftedFrom,
-  todayDateString,
-} from "../../bundled/reminders/model";
+import { dueDateLabel } from "../../bundled/reminders/model";
 import type {
   ScheduledSend,
   ScheduledSendReason,
   ScheduledSends,
 } from "../relay/scheduled-sends";
 import { writeClipboardText } from "../../shared/clipboard";
-import { ClockIcon, DotsThreeIcon } from "../../shared/design-system/icons";
-import { CountBadge } from "../../shared/design-system/ui/CountBadge";
-import { Button } from "../../shared/design-system/ui/Button";
-import { Dialog } from "../../shared/design-system/ui/Dialog";
-import { InlineHeader } from "../../shared/design-system/ui/Header";
-import { Field } from "../../shared/design-system/ui/Field";
-import { IconButton } from "../../shared/design-system/ui/IconButton";
-import { Input } from "../../shared/design-system/ui/Input";
+import { formatTime } from "../../shared/datetime";
 import {
+  ClockIcon,
+  ClockUpIcon,
+  DotsThreeIcon,
+  SendIcon,
+} from "../../shared/design-system/icons";
+import { Button } from "../../shared/design-system/ui/Button";
+import { DateTimePicker } from "../../shared/design-system/ui/DateTimePicker";
+import { Dialog } from "../../shared/design-system/ui/Dialog";
+import { EmptyState } from "../../shared/design-system/ui/EmptyState";
+import { IconButton } from "../../shared/design-system/ui/IconButton";
+import { LoadingRegion } from "../../shared/design-system/ui/LoadingRegion";
+import {
+  MenuGroupLabel,
   MenuItem,
   MenuPopup,
   MenuRoot,
   MenuSection,
-  MenuSeparator,
   MenuTrailing,
   MenuTrigger,
 } from "../../shared/design-system/ui/Menu";
+import { NavigationCard } from "../../shared/design-system/ui/NavigationItem";
+import { Tooltip } from "../../shared/design-system/ui/Tooltip";
+import {
+  PopoverPopup,
+  PopoverRoot,
+  PopoverTitle,
+} from "../../shared/design-system/ui/Popover";
 import type { RelaySession } from "../relay/session";
-import { CollapsibleMessage } from "./CollapsibleMessage";
+import { ComposerSheet } from "./ComposerSheet";
+import { useComposerHost, useComposerScope } from "./composer-overlay";
+import { MessageListRow } from "./MessageListRow";
+import { schedulePresets } from "./schedule-presets";
 import { ScheduledMessages } from "./ScheduledMessages";
 import styles from "./ScheduleSend.module.css";
 
 const nowSeconds = () => Math.floor(Date.now() / 1000);
-const zone = () => Intl.DateTimeFormat().resolvedOptions().timeZone;
 
-/** Local `YYYY-MM-DD` and `HH:MM` for a time, for the native inputs. */
-function localParts(at: number) {
-  const date = new Date(at * 1000);
-  const pad = (value: number) => String(value).padStart(2, "0");
-  return {
-    date: `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`,
-    time: `${pad(date.getHours())}:${pad(date.getMinutes())}`,
-  };
+/** The toast feedback a list gives, with an optional action such as Undo. */
+export type ScheduledNotify = (
+  title: string,
+  tone: "success" | "error" | "info",
+  action?: { label: string; onClick(): void },
+) => void;
+
+/** "today at 11:19 AM", "Friday at 9:00 AM", "Dec 14 at 9:00 AM": a send
+ * time as it reads inside a sentence. */
+export function sendTimePhrase(at: number, now = nowSeconds()) {
+  const label = dueDateLabel(at, now);
+  return /^(Today|Tomorrow|Yesterday) /.test(label)
+    ? `${label[0]?.toLowerCase() ?? ""}${label.slice(1)}`
+    : label;
 }
 
-/** A local date and time in unix seconds, inside `(now, now + maxAhead]`. */
-function parseWithin(date: string, time: string, maxAhead: number) {
-  if (!date || !time) return null;
-  const at = Math.floor(new Date(`${date}T${time}`).getTime() / 1000);
-  const now = nowSeconds();
-  return Number.isNaN(at) || at <= now || at > now + maxAhead ? null : at;
+/** The local time zone's everyday name ("Eastern Time"), or its zone id. */
+function zoneName(at: Date) {
+  for (const timeZoneName of ["longGeneric", "short"] as const) {
+    try {
+      const name = new Intl.DateTimeFormat([], { timeZoneName })
+        .formatToParts(at)
+        .find((part) => part.type === "timeZoneName")?.value;
+      if (name) return name;
+    } catch {
+      // An older engine without this style tries the next one.
+    }
+  }
+  return Intl.DateTimeFormat().resolvedOptions().timeZone;
 }
 
-/** Choose a local date and time within the community's limit. */
-export function ScheduleTimeDialog({
+const STEP_MINUTES = 15;
+
+/** An hour from now, on the next whole `STEP_MINUTES`. */
+function defaultTime(now: number) {
+  const date = new Date((now + 3600) * 1000);
+  const minutes = date.getMinutes() + (date.getSeconds() ? 1 : 0);
+  date.setMinutes(Math.ceil(minutes / STEP_MINUTES) * STEP_MINUTES, 0, 0);
+  return date;
+}
+
+/** Choose a send time, inside a popover anchored to the control that asked. */
+export function SchedulePopover({
+  anchor,
+  side = "top",
+  open,
+  onOpenChange,
+  title,
+  confirmLabel,
+  initial,
+  maxAhead,
+  confirm,
+}: {
+  anchor: Element | null;
+  /** Where it opens from its anchor: above the composer, beside a row. */
+  side?: "top" | "left";
+  open: boolean;
+  onOpenChange(open: boolean): void;
+  title: string;
+  confirmLabel: string;
+  /** Kept to the second when it is still in range and left untouched. */
+  initial?: number | undefined;
+  maxAhead: number;
+  /** Closes on success; a thrown error stays in the popover. */
+  confirm(at: number): Promise<void> | void;
+}) {
+  return (
+    <PopoverRoot open={open} onOpenChange={onOpenChange}>
+      <PopoverPopup
+        anchor={anchor}
+        side={side}
+        align={side === "top" ? "start" : "center"}
+        size="fit"
+        data-schedule-popover=""
+      >
+        <ScheduleTimeForm
+          title={title}
+          confirmLabel={confirmLabel}
+          initial={initial}
+          maxAhead={maxAhead}
+          close={() => onOpenChange(false)}
+          confirm={confirm}
+        />
+      </PopoverPopup>
+    </PopoverRoot>
+  );
+}
+
+function ScheduleTimeForm({
   title,
   confirmLabel,
   initial,
@@ -73,29 +149,26 @@ export function ScheduleTimeDialog({
 }: {
   title: string;
   confirmLabel: string;
-  initial?: number;
+  initial?: number | undefined;
   maxAhead: number;
   close(): void;
-  confirm(at: number): Promise<void>;
+  confirm(at: number): Promise<void> | void;
 }) {
-  const start = localParts(initial ?? nowSeconds() + 3600);
-  const [date, setDate] = useState(start.date);
-  const [time, setTime] = useState(start.time);
+  const [opened] = useState(nowSeconds);
+  const [value, setValue] = useState(() =>
+    initial !== undefined && initial > opened && initial <= opened + maxAhead
+      ? new Date(initial * 1000)
+      : defaultTime(opened),
+  );
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string>();
-  const parsed = parseWithin(date, time, maxAhead);
-  // Untouched fields keep the exact initial time, not its minute.
-  const at =
-    parsed !== null &&
-    initial !== undefined &&
-    date === start.date &&
-    time === start.time &&
-    initial <= nowSeconds() + maxAhead
-      ? initial
-      : parsed;
-  const days = Math.floor(maxAhead / 86_400);
+  const min = new Date((opened + 60) * 1000);
+  const max = new Date((opened + maxAhead) * 1000);
+  const at = Math.floor(value.getTime() / 1000);
+  const now = nowSeconds();
+  const valid = at > now && at <= now + maxAhead;
   const submit = async () => {
-    if (at === null || pending) return;
+    if (!valid || pending) return;
     setPending(true);
     setError(undefined);
     try {
@@ -106,75 +179,60 @@ export function ScheduleTimeDialog({
     }
   };
   return (
-    <Dialog
-      size="compact"
-      open
-      dismissOnOutsideClick={false}
-      onOpenChange={(open) => !open && close()}
-      preventClose={pending}
-      title={title}
-      description={`Times are in your time zone (${zone()}).`}
-      actions={
-        <>
-          <Button disabled={pending} onClick={close}>
-            Cancel
-          </Button>
-          <Button
-            variant="prominent"
-            loading={pending}
-            disabled={pending || at === null}
-            onClick={() => void submit()}
-          >
-            {confirmLabel}
-          </Button>
-        </>
-      }
+    <form
+      className={styles.picker}
+      onSubmit={(event) => {
+        event.preventDefault();
+        // Opened from inside a composer, its submit must not reach the
+        // composer's form through the portal and send the draft.
+        event.stopPropagation();
+        void submit();
+      }}
     >
-      <form
-        className={styles.form}
-        onSubmit={(event) => {
-          event.preventDefault();
-          void submit();
+      <PopoverTitle>{title}</PopoverTitle>
+      <DateTimePicker
+        value={value}
+        onChange={(next) => {
+          setValue(next);
+          setError(undefined);
         }}
-      >
-        <div className={styles.custom}>
-          <Field label="Date">
-            <Input
-              type="date"
-              min={todayDateString()}
-              max={localParts(nowSeconds() + maxAhead).date}
-              value={date}
-              disabled={pending}
-              onChange={(event) => setDate(event.target.value)}
-            />
-          </Field>
-          <Field label="Time">
-            <Input
-              type="time"
-              value={time}
-              disabled={pending}
-              onChange={(event) => setTime(event.target.value)}
-            />
-          </Field>
-        </div>
-        {at === null && (
-          <p role="status" className="text-body-sm text-subtle">
-            Choose a time in the future, within {days} days.
-          </p>
-        )}
-        {at !== null && shiftedFrom(time, at) && (
-          <p role="status" className="text-body-sm text-subtle">
-            That time is skipped by daylight saving. The message will be
-            scheduled for {formatDue(at)}.
-          </p>
-        )}
-        {error && (
-          <p role="alert" className="text-body text-subtle">
-            {error}
-          </p>
-        )}
-      </form>
-    </Dialog>
+        min={min}
+        max={max}
+        step={STEP_MINUTES}
+        label="Send"
+        disabled={pending}
+      />
+      <p role="status" className={`text-body-sm text-subtle ${styles.summary}`}>
+        {valid
+          ? `Sends ${value.toLocaleString([], {
+              weekday: "short",
+              month: "short",
+              day: "numeric",
+              hour: "numeric",
+              minute: "2-digit",
+            })} · ${zoneName(value)}`
+          : `Choose a time in the future, within ${Math.floor(maxAhead / 86_400)} days.`}
+      </p>
+      {error && (
+        <p role="alert" className="text-body-sm text-danger">
+          {error}
+        </p>
+      )}
+      <div className={styles.pickerActions}>
+        <Button size="sm" disabled={pending} onClick={close}>
+          Cancel
+        </Button>
+        <Button
+          type="submit"
+          size="sm"
+          variant="prominent"
+          loading={pending}
+          disabled={pending || !valid}
+        >
+          {confirmLabel}
+        </Button>
+      </div>
+    </form>
   );
 }
 
@@ -205,6 +263,13 @@ export function needsAttention(item: ScheduledSend) {
   );
 }
 
+/** Ended without sending, and not yet scheduled again. */
+export function notSent(item: ScheduledSend) {
+  return (
+    needsAttention(item) && item.state !== "pending" && item.state !== "overdue"
+  );
+}
+
 /** Soonest first; those without a send time last. */
 export function bySendTime(a: ScheduledSend, b: ScheduledSend) {
   return (
@@ -213,50 +278,80 @@ export function bySendTime(a: ScheduledSend, b: ScheduledSend) {
   );
 }
 
-/** Rows already in send order, under their local day ("Today", "Friday"). */
-function byDay(items: ScheduledSend[], now: number) {
+/** Those that didn't send first, then the rest under their local day
+ * ("Today", "Friday"), already in send order. */
+function groupsOf(items: ScheduledSend[], now: number) {
   const groups: { day: string; items: ScheduledSend[] }[] = [];
+  const failed = items.filter(notSent);
+  if (failed.length) groups.push({ day: "Not sent", items: failed });
   for (const item of items) {
+    if (notSent(item)) continue;
     const day =
       item.sendAt === undefined
         ? "No send time"
         : dueDateLabel(item.sendAt, now).replace(/ at .*$/, "");
     const last = groups.at(-1);
-    if (last?.day === day) last.items.push(item);
+    if (last?.day === day && last.items[0] && !notSent(last.items[0]))
+      last.items.push(item);
     else groups.push({ day, items: [item] });
   }
   return groups;
 }
 
-function outcome(item: ScheduledSend, now: number) {
+/** Why it didn't send, under its row. */
+function problemOf(item: ScheduledSend) {
   switch (item.state) {
-    case "pending":
-      if (item.sendAt === undefined) return "Scheduled";
-      if (item.sendAt <= now) return "Sending now…";
-      return `Sends at ${new Date(item.sendAt * 1000).toLocaleTimeString([], {
-        hour: "numeric",
-        minute: "2-digit",
-      })}`;
-    case "overdue":
-      return "Sending… The community hasn't reported the result yet.";
-    case "sent":
-      return "Sent";
     case "missed":
-      return "Not sent: the community couldn't send it on time.";
+      return "The community couldn't send it on time.";
     case "failed":
-      return `Not sent. ${item.reason ? REASONS[item.reason] : ""}`.trim();
-    case "cancelled":
-      return item.byRelay
-        ? `Cancelled. ${item.reason ? REASONS[item.reason] : ""}`.trim()
-        : "Cancelled";
+      return item.reason
+        ? REASONS[item.reason]
+        : "The community didn't send it.";
     case "unknown":
-      return "Ended. The community no longer reports the result.";
+      return "Status unknown. Check the conversation.";
+    default:
+      return undefined;
   }
 }
 
+/** Its state in the row's time slot: the send time while it waits. */
+function stateLabel(item: ScheduledSend, now: number, failedGroup: boolean) {
+  if (item.unconfirmed) return "Saving…";
+  switch (item.state) {
+    case "pending":
+      if (item.sendAt === undefined) return "Scheduled";
+      return item.sendAt <= now ? "Sending…" : formatTime(item.sendAt);
+    case "overdue":
+      return "Sending…";
+    case "sent":
+      return "Sent";
+    case "cancelled":
+      return "Cancelled";
+    default:
+      // Under "Not sent", the row says when it was due.
+      return failedGroup && item.sendAt !== undefined
+        ? dueDateLabel(item.sendAt, now)
+        : "Not sent";
+  }
+}
+
+function conversationSchedules(
+  schedules: readonly ScheduledSend[],
+  channelId: string,
+  rootId?: string,
+) {
+  return schedules
+    .filter(
+      (item) =>
+        item.channelId === channelId &&
+        (rootId ? item.rootId === rootId : !item.rootId),
+    )
+    .sort(bySendTime);
+}
+
 /**
- * The clock beside Send: preset times or a custom one, and, with a count on
- * the clock, this conversation's scheduled messages.
+ * The schedule-send trigger in the composer toolbar: a few clock-time
+ * suggestions, or a day and time picked beside the button.
  */
 export function ScheduleSend({
   scheduled,
@@ -264,35 +359,20 @@ export function ScheduleSend({
   rootId,
   disabled,
   onSchedule,
-  notify,
-  session,
-  scope,
-  onOpenLink,
 }: {
   scheduled: ScheduledSends;
-  /** Renders the list as the Scheduled page does. */
-  session: RelaySession;
-  scope: string;
-  onOpenLink(url: string): boolean;
   channelId: string;
   rootId?: string;
   /** Scheduling the current draft is not possible right now. */
   disabled: boolean;
   onSchedule(at: number): void;
-  notify(title: string): void;
 }) {
   const state = useScheduled(scheduled);
-  const [open, setOpen] = useState(false);
   const [custom, setCustom] = useState(false);
+  const [trigger, setTrigger] = useState<HTMLElement | null>(null);
   const { limits } = scheduled;
   const [, tick] = useState(0);
-  const here = state.schedules
-    .filter(
-      (item) =>
-        item.channelId === channelId &&
-        (rootId ? item.rootId === rootId : !item.rootId),
-    )
-    .sort(bySendTime);
+  const here = conversationSchedules(state.schedules, channelId, rootId);
   const accepting = scheduled.limits.accepting;
   useEffect(() => {
     if (!loaded.has(scheduled)) {
@@ -344,118 +424,199 @@ export function ScheduleSend({
     }, delay);
     return () => clearTimeout(timer);
   }, [next, scheduled]);
-  const attention = here.filter(needsAttention).length;
   const pendingCount = state.schedules.filter(
     (item) => item.state === "pending",
   ).length;
   const full = pendingCount >= limits.maxPending;
-  const now = nowSeconds();
-  const presets = TIME_PRESETS.flatMap((preset) => {
-    const presetAt = preset.at();
-    return presetAt <= now + limits.maxAhead ? [{ preset, at: presetAt }] : [];
-  });
+  // Suggestions count from when the menu opens, not from the last render: a
+  // draft can sit idle for hours.
+  const [openedAt, setOpenedAt] = useState(() => new Date());
+  const presets = schedulePresets(openedAt, limits.maxAhead);
   const blocked = !limits.accepting
     ? "Scheduling is turned off in this community right now."
     : full
       ? `You have the most scheduled messages this community allows (${limits.maxPending}).`
       : undefined;
   const cannotSchedule = disabled || !!blocked;
-  const label = attention ? `${attention} scheduled` : "Schedule message";
-  const openList = () => {
-    setOpen(true);
-    void scheduled.refresh();
-  };
   return (
     <>
-      <MenuRoot>
-        <span className={styles.trigger}>
-          <MenuTrigger
-            disabled={cannotSchedule && !attention}
-            render={
-              <IconButton
-                size="sm"
-                aria-label={label}
-                title={attention ? label : (blocked ?? label)}
-                focusableWhenDisabled={(!!blocked && !attention) || undefined}
-                icon={<ClockIcon size={16} />}
-              />
-            }
-          />
-          <CountBadge count={attention} label={label} placement="corner" />
-        </span>
+      <span className={styles.divider} aria-hidden="true" />
+      <MenuRoot onOpenChange={(open) => open && setOpenedAt(new Date())}>
+        <MenuTrigger
+          disabled={cannotSchedule}
+          render={
+            <IconButton
+              ref={setTrigger}
+              size="sm"
+              aria-label="Schedule send"
+              title={blocked ?? "Schedule send"}
+              focusableWhenDisabled={!!blocked || undefined}
+              icon={<ClockUpIcon size={16} />}
+            />
+          }
+        />
         <MenuPopup align="start">
-          {attention > 0 && (
-            <>
-              <MenuItem onClick={openList}>
-                Scheduled messages
-                <MenuTrailing>{attention}</MenuTrailing>
+          <MenuSection>
+            <MenuGroupLabel>Schedule send</MenuGroupLabel>
+            {presets.map((preset) => (
+              <MenuItem
+                key={preset.label}
+                disabled={cannotSchedule}
+                // From now, even if the menu stayed open a while.
+                onClick={() =>
+                  onSchedule(
+                    schedulePresets(new Date(), limits.maxAhead).find(
+                      (fresh) => fresh.label === preset.label,
+                    )?.at ?? preset.at,
+                  )
+                }
+              >
+                {preset.label}
+                <MenuTrailing>{preset.hint}</MenuTrailing>
               </MenuItem>
-              <MenuSeparator />
-            </>
-          )}
-          {presets.map(({ preset, at: presetAt }) => (
+            ))}
+          </MenuSection>
+          <MenuSection>
             <MenuItem
-              key={preset.label}
               disabled={cannotSchedule}
-              onClick={() => onSchedule(preset.at())}
+              // The menu hands focus back to its button first, then the
+              // picker opens beside it.
+              onClick={() => requestAnimationFrame(() => setCustom(true))}
             >
-              {preset.label}
-              <MenuTrailing>{presetHint(presetAt, now)}</MenuTrailing>
+              Pick date & time…
             </MenuItem>
-          ))}
-          <MenuItem disabled={cannotSchedule} onClick={() => setCustom(true)}>
-            Custom time…
-          </MenuItem>
+          </MenuSection>
         </MenuPopup>
       </MenuRoot>
-      {custom && (
-        <ScheduleTimeDialog
-          title="Schedule message"
-          confirmLabel="Schedule"
-          maxAhead={limits.maxAhead}
-          close={() => setCustom(false)}
-          confirm={async (scheduledAt) => {
-            setCustom(false);
-            onSchedule(scheduledAt);
-          }}
-        />
+      <SchedulePopover
+        anchor={trigger}
+        open={custom}
+        onOpenChange={setCustom}
+        title="Schedule send"
+        confirmLabel="Schedule"
+        maxAhead={limits.maxAhead}
+        confirm={(scheduledAt) => {
+          setCustom(false);
+          onSchedule(scheduledAt);
+        }}
+      />
+    </>
+  );
+}
+
+/** "2 scheduled · Next today at 11:19 AM", or what didn't send first. */
+function barSummary(visible: ScheduledSend[], now: number) {
+  const failed = visible.filter(notSent).length;
+  const waiting = visible.length - failed;
+  const next = visible.find(
+    (item) => item.state === "pending" && item.sendAt !== undefined,
+  );
+  const when =
+    next?.sendAt !== undefined
+      ? ` · ${waiting === 1 ? "Sends" : "Next"} ${sendTimePhrase(next.sendAt, now)}`
+      : "";
+  return {
+    failed: failed ? `${failed} not sent` : "",
+    waiting: waiting ? `${waiting} scheduled${failed ? "" : when}` : "",
+  };
+}
+
+/**
+ * One quiet line above the composer while this conversation has scheduled
+ * messages; it opens them in a sheet over the composer.
+ */
+export function ComposerScheduledBar({
+  scheduled,
+  channelId,
+  rootId,
+  notify,
+  session,
+}: {
+  scheduled: ScheduledSends;
+  session: RelaySession;
+  channelId: string;
+  rootId?: string;
+  notify: ScheduledNotify;
+}) {
+  const state = useScheduled(scheduled);
+  const view = useComposerScope();
+  const [open, setOpen] = useState(false);
+  // Finding the host reads layout, so measure only while the list needs it.
+  const host = useComposerHost(open ? view?.handle : undefined);
+  const here = conversationSchedules(state.schedules, channelId, rootId);
+  const visible = here.filter(needsAttention);
+  if (!visible.length && !open) return null;
+  const summary = barSummary(visible, nowSeconds());
+  const setOpenList = (next: boolean) => {
+    setOpen(next);
+    if (next) void scheduled.refresh();
+  };
+  const list = (
+    <>
+      {state.error && (
+        <p role="alert" className="text-body-sm text-danger">
+          {state.error}
+        </p>
       )}
-      {open && (
-        <Dialog
-          open
-          onOpenChange={(nextOpen) => {
-            setOpen(nextOpen);
-            if (nextOpen) void scheduled.refresh();
-          }}
-          title="Scheduled messages"
-          description="Only you can see these until they're sent."
-        >
-          {state.error && (
-            <p role="alert" className="text-body-sm text-subtle">
-              {state.error}
-            </p>
-          )}
-          <ScheduledMessages
-            session={session}
-            scope={scope}
-            onOpenLink={(url) => {
-              const opened = onOpenLink(url);
-              if (opened) setOpen(false);
-              return opened;
-            }}
-            items={here}
-            scheduled={scheduled}
-            unavailable={state.unavailable === true}
-            loading={state.status === "loading"}
-            empty="No scheduled messages here."
-            notify={notify}
-            edit={(item) => {
-              setOpen(false);
-              requestScheduledEdit(item);
-            }}
-          />
-        </Dialog>
+      <ScheduledMessages
+        session={session}
+        // As on the Scheduled page: a dismissed or scheduled-again row leaves.
+        // A retry that fails lifts its mark, so the row comes back.
+        items={here.filter(needsAttention)}
+        scheduled={scheduled}
+        unavailable={state.unavailable === true}
+        loading={state.status === "loading"}
+        empty="Nothing is scheduled in this conversation."
+        frame="none"
+        notify={notify}
+        edit={(item) => {
+          setOpen(false);
+          requestScheduledEdit(item);
+        }}
+      />
+    </>
+  );
+  return (
+    <>
+      {visible.length > 0 && (
+        <div className={styles.bar} data-scheduled-bar="">
+          <Button
+            type="button"
+            variant="ghost"
+            size="inline"
+            aria-haspopup="dialog"
+            aria-expanded={open}
+            onClick={() => setOpenList(true)}
+          >
+            <ClockIcon size={12} aria-hidden="true" />
+            <span className={styles.barText}>
+              {summary.failed && (
+                <span className="text-danger">{summary.failed}</span>
+              )}
+              {summary.failed && summary.waiting && " · "}
+              {summary.waiting}
+              {summary.failed && " · Review"}
+            </span>
+          </Button>
+        </div>
       )}
+      {open &&
+        (host ? (
+          <ComposerSheet
+            open
+            onOpenChange={setOpenList}
+            host={host}
+            title="Scheduled messages"
+            list
+            scrollBehind={view?.rootId === undefined}
+          >
+            <div className={styles.sheet}>{list}</div>
+          </ComposerSheet>
+        ) : (
+          <Dialog open onOpenChange={setOpenList} title="Scheduled messages">
+            {list}
+          </Dialog>
+        ))}
     </>
   );
 }
@@ -501,17 +662,26 @@ export function useScheduledEditRequest(
   }, [channelId, rootId]);
 }
 
-/** Rows in send order, grouped under their local day. */
+/** Who or where a row is shown as: its conversation on the page, or you. */
+export type ScheduledRowIdentity = Readonly<{
+  avatar: ReactNode;
+  title: string;
+  /** Read out with the row, such as "Design, thread". */
+  where?: string | undefined;
+  thread?: boolean | undefined;
+}>;
+
+/** Rows in send order: those that didn't send first, then by local day. */
 export function ScheduledList({
   items,
   scheduled,
   unavailable,
   loading,
   empty,
+  frame = "card",
   notify,
-  place,
-  body,
-  attachments,
+  identity,
+  line,
   open,
   edit,
 }: {
@@ -519,83 +689,104 @@ export function ScheduledList({
   scheduled: ScheduledSends;
   unavailable: boolean;
   loading: boolean;
+  /** Says how to schedule one when there is none. */
   empty: string;
-  notify(title: string): void;
-  /** Where each row goes, when the list spans conversations. */
-  place?(item: ScheduledSend): ReactNode;
-  /** The message as a conversation shows it; plain text without it. */
-  body?(item: ScheduledSend): ReactNode;
-  /** Its files, below the message rather than inside its collapse. */
-  attachments?(item: ScheduledSend): ReactNode;
+  /** `none` inside a surface that already frames the list. */
+  frame?: "card" | "none";
+  notify: ScheduledNotify;
+  identity(item: ScheduledSend): ScheduledRowIdentity;
+  /** The message's one-line preview. */
+  line(item: ScheduledSend): string;
+  /** Opens its conversation, when the list spans conversations. */
   open?(item: ScheduledSend): void;
   /** Loads the message into its conversation's composer. */
   edit(item: ScheduledSend): void;
 }) {
-  if (!items.length)
-    return (
-      <p className="text-body text-subtle">
-        {loading ? "Loading scheduled messages…" : empty}
-      </p>
-    );
+  const now = nowSeconds();
   return (
-    <div className={styles.groups}>
-      {byDay(items, nowSeconds()).map(({ day, items }) => (
-        <section key={day}>
-          <InlineHeader title={day} />
-          <ul className={styles.list}>
-            {items.map((item) => (
-              <ScheduledRow
-                key={item.id}
-                item={item}
-                scheduled={scheduled}
-                unavailable={unavailable}
-                notify={notify}
-                place={place?.(item)}
-                body={body?.(item)}
-                attachments={attachments?.(item)}
-                {...(open ? { open: () => open(item) } : {})}
-                edit={() => edit(item)}
-              />
-            ))}
-          </ul>
-        </section>
-      ))}
-    </div>
+    <LoadingRegion
+      pending={loading}
+      label="Loading scheduled messages…"
+      statusVisibility={loading && !items.length ? "visible" : "screen-reader"}
+    >
+      {items.length ? (
+        <div className={styles.groups}>
+          {groupsOf(items, now).map(({ day, items }) => (
+            <section key={day} aria-label={day} className={styles.group}>
+              <h3
+                className={`text-caption ${day === "Not sent" ? "text-danger" : "text-subtle"} ${styles.day}`}
+              >
+                {day}
+              </h3>
+              <ul className={styles.list}>
+                {items.map((item) => (
+                  <ScheduledRow
+                    key={item.id}
+                    item={item}
+                    now={now}
+                    scheduled={scheduled}
+                    unavailable={unavailable}
+                    notify={notify}
+                    identity={identity(item)}
+                    line={line(item)}
+                    failedGroup={day === "Not sent"}
+                    // One without a known conversation has nowhere to open.
+                    {...(open && item.channelId
+                      ? { open: () => open(item) }
+                      : {})}
+                    edit={() => edit(item)}
+                  />
+                ))}
+              </ul>
+            </section>
+          ))}
+        </div>
+      ) : loading ? null : (
+        <EmptyState
+          icon={<ClockIcon size={24} />}
+          title="No scheduled messages"
+          description={empty}
+          frame={frame}
+        />
+      )}
+    </LoadingRegion>
   );
 }
 
 function ScheduledRow({
   item,
+  now,
   scheduled,
   unavailable,
   notify,
-  place,
-  body,
-  attachments,
+  identity,
+  line,
+  failedGroup,
   open,
   edit,
 }: {
   item: ScheduledSend;
+  now: number;
   scheduled: ScheduledSends;
   unavailable: boolean;
-  notify(title: string): void;
-  place?: ReactNode;
-  body?: ReactNode;
-  attachments?: ReactNode;
+  notify: ScheduledNotify;
+  identity: ScheduledRowIdentity;
+  line: string;
+  failedGroup: boolean;
   open?(): void;
   edit(): void;
 }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
   const [picking, setPicking] = useState<"reschedule" | "again">();
-  const now = nowSeconds();
+  const [more, setMore] = useState<HTMLElement | null>(null);
+  const [menuOpen, setMenuOpen] = useState(false);
   const { accepting } = scheduled.limits;
-  const run = async (action: () => Promise<unknown>, done?: string) => {
+  const run = async (action: () => Promise<unknown>) => {
     setBusy(true);
     setError(undefined);
     try {
       await action();
-      if (done) notify(done);
       return true;
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : String(reason));
@@ -604,7 +795,8 @@ function ScheduledRow({
       setBusy(false);
     }
   };
-  const text = item.message?.content;
+  const message = item.message;
+  const text = message?.content;
   const pending = item.state === "pending" && !item.unconfirmed;
   // The relay decides whether one past due, or of unknown outcome, still holds.
   // Without a valid NIP-SL descriptor, no kind:30360 (including cancel) may be sent.
@@ -620,135 +812,223 @@ function ScheduledRow({
       item.state === "unknown") &&
     !item.recovered &&
     !!text;
+  const editable = pending && accepting && !!message;
+  // One that can no longer send leaves the list on this device.
+  const dismissable =
+    (item.state === "failed" || item.state === "missed") && !item.recovered;
+  const problem = error ?? problemOf(item);
+  const state = stateLabel(item, now, failedGroup);
+  const preview =
+    text === undefined ? "Message text is no longer available." : line;
+  // A list spanning conversations opens the message's; inside its own
+  // conversation, the row edits it.
+  const activate = open ?? (editable ? edit : undefined);
+  const label = [
+    open
+      ? `Open ${identity.where ?? "conversation"}`
+      : editable
+        ? `Edit scheduled message${identity.where ? ` in ${identity.where}` : ""}`
+        : `Scheduled message${identity.where ? ` in ${identity.where}` : ""}`,
+    `: ${preview}. ${state}`,
+    problemOf(item) ? ` ${problemOf(item)}` : "",
+  ].join("");
+  const cancel = () => {
+    const sendAt = item.sendAt;
+    // Undo puts back the same message at the same time, while that is ahead.
+    const undo =
+      message && sendAt !== undefined && sendAt > nowSeconds() + 60
+        ? () =>
+            void scheduled
+              .schedule(
+                {
+                  kind: 9,
+                  content: message.content,
+                  tags: message.tags.map((tag) => [...tag]),
+                },
+                Math.max(sendAt, nowSeconds() + 60),
+              )
+              .then(
+                () => notify("Scheduled message restored", "success"),
+                (reason: unknown) =>
+                  notify(
+                    reason instanceof Error
+                      ? reason.message
+                      : "Couldn't restore the scheduled message.",
+                    "error",
+                  ),
+              )
+        : undefined;
+    void run(() => scheduled.cancel(item.id)).then(
+      (done) =>
+        done &&
+        notify(
+          "Scheduled message cancelled",
+          "success",
+          undo && { label: "Undo", onClick: undo },
+        ),
+    );
+  };
+  const dismiss = () =>
+    void run(async () => scheduled.dismiss(item.id)).then(
+      (done) =>
+        done &&
+        notify("Message dismissed", "success", {
+          label: "Undo",
+          onClick: () => scheduled.restore(item.id),
+        }),
+    );
+  // Scheduling again marks the row handled while it saves, so the row and
+  // its time picker leave the list. A failure says so in a toast as well,
+  // since the row that would show it may be gone.
+  const scheduleAgain = async (at: number) => {
+    try {
+      await scheduled.scheduleAgain(item.id, at);
+    } catch (reason) {
+      notify(
+        reason instanceof Error
+          ? reason.message
+          : "Couldn't schedule the message again.",
+        "error",
+      );
+      throw reason;
+    }
+  };
+  const sendNow = () =>
+    void run(() =>
+      recoverable ? scheduleAgain(nowSeconds()) : scheduled.sendNow(item.id),
+    ).then((done) => done && notify("Sending now", "success"));
   return (
-    <li className={styles.row} aria-busy={busy || undefined}>
-      <CollapsibleMessage>
-        {text === undefined ? (
-          <p className={`text-body ${styles.preview}`}>
-            Message text is no longer available.
-          </p>
-        ) : (
-          (body ?? <p className={`text-body ${styles.preview}`}>{text}</p>)
-        )}
-      </CollapsibleMessage>
-      {attachments}
-      {/* Only the outcome is live: a DM's place changes as names load. */}
-      <p className={`text-caption text-subtle ${styles.status}`}>
-        {place && (
-          <>
-            {place}
-            {" · "}
-          </>
-        )}
-        <span role="status">
-          {item.unconfirmed
-            ? "Checking whether your last change was saved…"
-            : outcome(item, now)}
-        </span>
-      </p>
-      {(cancellable || recoverable || text || open) && (
-        <div className={styles.more}>
-          <MenuRoot>
-            <MenuTrigger
-              disabled={busy}
-              render={
-                <IconButton
-                  size="sm"
-                  aria-label="Message actions"
-                  title="Message actions"
-                  icon={<DotsThreeIcon size={16} />}
-                />
+    <li
+      className={styles.row}
+      aria-busy={busy || undefined}
+      data-active={picking || menuOpen ? "" : undefined}
+    >
+      <NavigationCard
+        footer={
+          problem && (
+            <p
+              role={error ? "alert" : undefined}
+              className={`text-caption text-danger ${styles.problem}`}
+            >
+              {problem}
+            </p>
+          )
+        }
+      >
+        <MessageListRow
+          aria-label={label}
+          // A row with nothing to open or edit isn't a control.
+          disabled={!activate}
+          avatar={identity.avatar}
+          sender={identity.title}
+          source={identity.thread ? "· Thread" : undefined}
+          time={
+            <span
+              role="status"
+              className={failedGroup ? "text-danger" : undefined}
+              title={
+                item.sendAt !== undefined
+                  ? `Sends ${sendTimePhrase(item.sendAt, now)}`
+                  : undefined
               }
-            />
-            <MenuPopup align="end">
-              <MenuSection>
-                {open && <MenuItem onClick={open}>Open conversation</MenuItem>}
-                {pending && accepting && (
-                  <>
-                    {item.message && <MenuItem onClick={edit}>Edit</MenuItem>}
-                    <MenuItem onClick={() => setPicking("reschedule")}>
-                      Reschedule
-                    </MenuItem>
-                    <MenuItem
-                      onClick={() =>
-                        void run(
-                          () => scheduled.sendNow(item.id),
-                          "Sending now",
-                        )
-                      }
-                    >
-                      Send now
-                    </MenuItem>
-                  </>
-                )}
-                {recoverable && (
-                  <>
-                    <MenuItem onClick={() => setPicking("again")}>
-                      Schedule again
-                    </MenuItem>
-                    <MenuItem
-                      onClick={() =>
-                        void run(
-                          () => scheduled.scheduleAgain(item.id, nowSeconds()),
-                          "Sending now",
-                        )
-                      }
-                    >
-                      Send now
-                    </MenuItem>
-                  </>
-                )}
-                {text && !pending && (
-                  <MenuItem
-                    onClick={() =>
-                      void run(() => writeClipboardText(text), "Copied")
-                    }
-                  >
-                    Copy text
-                  </MenuItem>
-                )}
-              </MenuSection>
-              {cancellable && (
-                <MenuSection>
-                  <MenuItem
-                    tone="danger"
-                    onClick={() =>
-                      void run(
-                        () => scheduled.cancel(item.id),
-                        "Scheduled message cancelled",
-                      )
-                    }
-                  >
-                    Cancel scheduled message
-                  </MenuItem>
-                </MenuSection>
-              )}
-            </MenuPopup>
-          </MenuRoot>
-        </div>
-      )}
-      {error && (
-        <p role="alert" className="text-body-sm text-subtle">
-          {error}
-        </p>
-      )}
-      {picking && (
-        <ScheduleTimeDialog
-          title={picking === "again" ? "Schedule again" : "Reschedule"}
-          confirmLabel={picking === "again" ? "Schedule" : "Reschedule"}
-          {...(item.sendAt !== undefined && item.sendAt > now
-            ? { initial: item.sendAt }
-            : {})}
-          maxAhead={scheduled.limits.maxAhead}
-          close={() => setPicking(undefined)}
-          confirm={async (at) => {
-            if (picking === "again") await scheduled.scheduleAgain(item.id, at);
-            else await scheduled.reschedule(item.id, at);
-            setPicking(undefined);
-            notify(`Scheduled for ${formatDue(at)}`);
-          }}
+            >
+              {state}
+            </span>
+          }
+          preview={preview}
+          {...(activate ? { onClick: activate } : {})}
         />
-      )}
+        <span className={styles.actions}>
+          {((pending && accepting) || recoverable) && (
+            <Tooltip content="Send now">
+              <IconButton
+                variant="bare"
+                icon={<SendIcon size={16} aria-hidden="true" />}
+                aria-label="Send now"
+                disabled={busy}
+                onClick={sendNow}
+              />
+            </Tooltip>
+          )}
+          {(cancellable || dismissable || text || editable) && (
+            <MenuRoot open={menuOpen} onOpenChange={setMenuOpen}>
+              <MenuTrigger
+                disabled={busy}
+                render={
+                  <IconButton
+                    ref={setMore}
+                    variant="bare"
+                    aria-label="Message actions"
+                    title="Message actions"
+                    icon={<DotsThreeIcon size={16} />}
+                  />
+                }
+              />
+              <MenuPopup align="end">
+                <MenuSection>
+                  {editable && <MenuItem onClick={edit}>Edit</MenuItem>}
+                  {((pending && accepting) || recoverable) && (
+                    <MenuItem
+                      // The menu hands focus back to its button first, then
+                      // the picker opens beside it.
+                      onClick={() =>
+                        requestAnimationFrame(() =>
+                          setPicking(recoverable ? "again" : "reschedule"),
+                        )
+                      }
+                    >
+                      {recoverable ? "Schedule again…" : "Change time…"}
+                    </MenuItem>
+                  )}
+                  {text && (
+                    <MenuItem
+                      onClick={() =>
+                        void run(() => writeClipboardText(text)).then(
+                          (done) => done && notify("Copied", "success"),
+                        )
+                      }
+                    >
+                      Copy text
+                    </MenuItem>
+                  )}
+                </MenuSection>
+                {cancellable && (
+                  <MenuSection>
+                    <MenuItem tone="danger" onClick={cancel}>
+                      Cancel scheduled message
+                    </MenuItem>
+                  </MenuSection>
+                )}
+                {dismissable && (
+                  <MenuSection>
+                    <MenuItem onClick={dismiss}>Dismiss</MenuItem>
+                  </MenuSection>
+                )}
+              </MenuPopup>
+            </MenuRoot>
+          )}
+        </span>
+      </NavigationCard>
+      <SchedulePopover
+        anchor={more}
+        side="left"
+        open={!!picking}
+        onOpenChange={(next) => !next && setPicking(undefined)}
+        title={picking === "again" ? "Schedule again" : "Change time"}
+        confirmLabel={picking === "again" ? "Schedule" : "Save"}
+        initial={
+          item.sendAt !== undefined && item.sendAt > now
+            ? item.sendAt
+            : undefined
+        }
+        maxAhead={scheduled.limits.maxAhead}
+        confirm={async (at) => {
+          if (picking === "again") await scheduleAgain(at);
+          else await scheduled.reschedule(item.id, at);
+          setPicking(undefined);
+          notify(`Scheduled for ${sendTimePhrase(at)}`, "success");
+        }}
+      />
     </li>
   );
 }

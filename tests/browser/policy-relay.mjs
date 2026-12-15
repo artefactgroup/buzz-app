@@ -8,6 +8,21 @@ import { createHash } from "node:crypto";
  * The production broker owns all pacing, signing, SSE and retry controls. */
 const REQUEST_PART = Symbol("request part");
 
+/** The unread repair read that `holdUnread()` holds. Self-contained: the page
+ * deadline hold runs its source in the browser. */
+export function isUnreadRepair(filter) {
+  return Boolean(
+    filter?.kinds?.includes(9) &&
+      filter["#h"]?.length &&
+      // Unread repair asks for edits too; a search preview's plain channel
+      // read does not.
+      filter.include_aux &&
+      filter.top_level === undefined &&
+      filter.depth_limit === undefined &&
+      filter.until === undefined,
+  );
+}
+
 export function policyRelay({
   viewer,
   relayAuthor,
@@ -278,15 +293,22 @@ export function policyRelay({
           return Response.json({ accepted: true, event_id: filters.id });
         }
         // A channel head read carries the channel's newest membership notices
-        // second; each filter is answered as its own read would be.
-        if (
+        // second, and a thread's catch-up read its replies and their overlays
+        // since a time; each filter is answered as its own read would be.
+        const headRead =
           filters.length === 2 &&
           filters[0].top_level === true &&
           filters[0].until === undefined &&
           filters[1].kinds?.length === 1 &&
-          filters[1].kinds[0] === 40099
-        ) {
-          expect(filters[1]["#h"]).toEqual(filters[0]["#h"]);
+          filters[1].kinds[0] === 40099;
+        const catchUpRead =
+          filters.length === 2 &&
+          filters[0]["#e"]?.length === 1 &&
+          filters[0].since !== undefined &&
+          filters[1].since === filters[0].since &&
+          filters[1]["#e"]?.includes(filters[0]["#e"][0]);
+        if (headRead || catchUpRead) {
+          if (headRead) expect(filters[1]["#h"]).toEqual(filters[0]["#h"]);
           // Returned, not awaited: a part held and then cancelled by the app
           // is consumer cancellation, not a fault (see the presence hold).
           return Promise.all(
@@ -601,17 +623,7 @@ export function policyRelay({
           emptyRoster && filter.kinds?.includes(39002)
             ? []
             : answer(community, filter);
-        if (
-          heldUnread &&
-          filter.kinds?.includes(9) &&
-          filter["#h"]?.length &&
-          // Unread repair asks for edits too; a search preview's plain
-          // channel read does not.
-          filter.include_aux &&
-          filter.top_level === undefined &&
-          filter.depth_limit === undefined &&
-          filter.until === undefined
-        )
+        if (heldUnread && isUnreadRepair(filter))
           return new Promise((resolve, reject) => {
             const held = { community, pending: true, aborted: false };
             unreadHolds.push(held);

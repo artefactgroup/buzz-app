@@ -1,7 +1,22 @@
-import { useLayoutEffect, useRef, type ReactNode, type RefObject } from "react";
-import { flushSync } from "react-dom";
+import {
+  useCallback,
+  useLayoutEffect,
+  useRef,
+  type ReactNode,
+  type RefObject,
+} from "react";
 import styles from "./SidebarFrame.module.css";
-import "./sidebar-page-transition.css";
+
+function motionToken(element: Element, name: string, fallback: string) {
+  const value = getComputedStyle(element).getPropertyValue(name).trim();
+  return value || fallback;
+}
+
+function durationMs(value: string, fallback: number) {
+  const amount = Number.parseFloat(value);
+  if (!Number.isFinite(amount)) return fallback;
+  return value.endsWith("ms") ? amount : amount * 1000;
+}
 
 /** A second page in the same viewport and navigation landmark as the list. */
 export function SidebarListPage({
@@ -59,55 +74,71 @@ export function SidebarListPage({
 }
 
 /**
- * The browser captures the visible list before the change. The next page is
- * fully laid out before it slides into view, so moving rows between pages
- * never exposes an empty card or requires two live copies of the rows.
+ * Runs a scoped GPU slide on the entering sidebar layer using the design
+ * system's settle motion tokens, avoiding document-global view transitions
+ * and :root invalidation.
  */
 export function useSidebarPageTransition(
   viewport: RefObject<HTMLElement | null>,
 ) {
-  const running = useRef<ViewTransition | undefined>(undefined);
-  const revision = useRef(0);
+  const frameRef = useRef<number>(0);
+  const animRef = useRef<Animation | null>(null);
+  const cancel = useCallback(() => {
+    if (frameRef.current) {
+      cancelAnimationFrame(frameRef.current);
+      frameRef.current = 0;
+    }
+    animRef.current?.cancel();
+    animRef.current = null;
+  }, []);
 
-  useLayoutEffect(
-    () => () => {
-      revision.current++;
-      running.current?.skipTransition();
-      running.current = undefined;
-    },
-    [],
-  );
+  useLayoutEffect(() => cancel, [cancel]);
 
   return (direction: "forward" | "back", update: () => void) => {
-    const current = ++revision.current;
-    running.current?.skipTransition();
+    cancel();
     const node = viewport.current;
-    if (
-      !node?.getClientRects().length ||
-      !document.startViewTransition ||
-      window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ||
-      document.documentElement.hasAttribute("data-keyboard-navigation")
-    ) {
-      update();
-      return;
-    }
-    const root = document.documentElement;
-    const frame = node.closest<HTMLElement>("[data-sidebar-frame]");
-    node.dataset.sidebarPageSnapshot = "";
-    if (frame) frame.dataset.sidebarPageTransitioning = "";
-    root.dataset.sidebarPageDirection = direction;
-    const transition = document.startViewTransition(() => {
-      if (current === revision.current) flushSync(update);
+    const shouldAnimate = () =>
+      !!node?.getClientRects().length &&
+      !window.matchMedia?.("(prefers-reduced-motion: reduce)").matches &&
+      !document.documentElement.hasAttribute("data-keyboard-navigation");
+    const animate = shouldAnimate();
+    update();
+    if (!animate || !node) return;
+    frameRef.current = requestAnimationFrame(() => {
+      frameRef.current = 0;
+      if (!shouldAnimate()) return;
+      const target =
+        direction === "forward"
+          ? node.querySelector<HTMLElement>("[data-sidebar-page]")
+          : node.querySelector<HTMLElement>(
+              ":scope > [data-sidebar-list-content]",
+            );
+      if (!target || typeof target.animate !== "function") return;
+      const fromX = direction === "forward" ? "20%" : "-12%";
+      const duration = durationMs(
+        motionToken(node, "--duration-settle", "180ms"),
+        180,
+      );
+      const easing = motionToken(
+        node,
+        "--easing-settle",
+        "cubic-bezier(0.2, 0, 0, 1)",
+      );
+      const animation = target.animate(
+        [
+          { transform: `translate3d(${fromX}, 0, 0)`, opacity: 0.72 },
+          { transform: "translate3d(0, 0, 0)", opacity: 1 },
+        ],
+        {
+          duration,
+          easing,
+        },
+      );
+      animRef.current = animation;
+      const clear = () => {
+        if (animRef.current === animation) animRef.current = null;
+      };
+      void animation.finished.then(clear, clear);
     });
-    running.current = transition;
-    void transition.ready.catch(() => {});
-    const finish = () => {
-      if (running.current && running.current !== transition) return;
-      running.current = undefined;
-      delete node.dataset.sidebarPageSnapshot;
-      if (frame) delete frame.dataset.sidebarPageTransitioning;
-      delete root.dataset.sidebarPageDirection;
-    };
-    void transition.finished.then(finish, finish);
   };
 }

@@ -11,6 +11,7 @@ import {
 import type { MarkdownImageOptions } from "../markdown/image-options";
 import { buzzLinkTarget } from "../navigation/buzz-links";
 import type { Navigation } from "../navigation/controller";
+import { useHostTargetOpener } from "../conversation/opener";
 import type { RelaySession } from "../relay/session";
 import { MAX_MARKDOWN_LENGTH } from "../relay/message-content";
 import { splitPartition } from "../relay/partition";
@@ -46,6 +47,7 @@ export function PluginMarkdown({
   );
   // In a panel, the link opens from the pane the panel is in.
   const pane = useContext(PanelPane);
+  const hostOpener = useHostTargetOpener();
   return plain ? (
     <MarkdownSource content={content} />
   ) : (
@@ -59,6 +61,7 @@ export function PluginMarkdown({
         images,
         openLink: (url) => {
           if (openLink?.(url)) return true;
+          if (hostOpener.open(url)) return true;
           const scope = session?.viewer
             ? splitPartition(session.scope)
             : undefined;

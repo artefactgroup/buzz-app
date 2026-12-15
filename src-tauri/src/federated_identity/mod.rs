@@ -8,6 +8,7 @@ mod customers;
 mod dpop;
 mod endings;
 mod protocol;
+pub(crate) mod relink;
 pub(crate) mod socket;
 pub(crate) mod store;
 
@@ -261,6 +262,17 @@ impl SessionAuthorization {
 fn refuses_bound_session(failure: &Failure) -> bool {
     failure.code == "invalid-dpop-proof" || failure.invalid_request
 }
+/// Whether a restore that failed with `code` read a saved sign-in that
+/// can't be used here: its device key is missing or refused, or it was
+/// saved for another way of signing in than the configured one. It stays
+/// saved until a new sign-in replaces it, and never falls back to a bearer
+/// token.
+fn unusable_saved_record(code: &str) -> bool {
+    matches!(
+        code,
+        "device-key-unavailable" | "credential-mode-changed" | "dpop-refused"
+    )
+}
 fn sensitive_header(value: &str) -> Result<reqwest::header::HeaderValue, &'static str> {
     let mut value =
         reqwest::header::HeaderValue::from_str(value).map_err(|_| "invalid-credential")?;
@@ -321,6 +333,8 @@ fn is_bound_record(raw: &[u8]) -> bool {
 /// Deletes the device key a stored session record names, for a wipe that
 /// removes the record without restoring it: nothing else names the key then.
 /// A record that does not parse, or names no key, has none to delete.
+/// Only macOS stores device keys.
+#[cfg(target_os = "macos")]
 fn retire_stored_key(raw: &[u8]) -> Result<(), &'static str> {
     #[derive(Deserialize)]
     struct Stored {
@@ -363,9 +377,9 @@ impl RecoveryLogin {
         let mut url = login_start(
             &self.config,
             challenge,
-            LoginStart {
+            &LoginStart {
                 force_login: true,
-                signup: false,
+                ..LoginStart::default()
             },
         );
         url.query_pairs_mut()
@@ -606,25 +620,18 @@ impl FederatedIdentity {
         peers: Vec<FederatedIdentity>,
         customers: bool,
     ) -> Result<Self, String> {
-        let fingerprint = format!(
-            "{:x}",
-            Sha256::digest(
-                serde_json::to_vec(&config.as_ref().map(Config::identity))
-                    .map_err(|_| "Invalid federated identity configuration")?
-            )
-        );
-        let account = format!("{:x}", Sha256::digest(format!("{profile}\0{fingerprint}")));
+        let fingerprint = hex::encode(Sha256::digest(
+            serde_json::to_vec(&config.as_ref().map(Config::identity))
+                .map_err(|_| "Invalid federated identity configuration")?,
+        ));
+        let account = hex::encode(Sha256::digest(format!("{profile}\0{fingerprint}")));
         let root = store::root()?;
         let customers = customers.then(|| Customers {
             profile: profile.into(),
             record: Some(root.join(format!("{account}.customers"))),
         });
         let signed_out = Some(root.join(format!("{account}.signed-out")));
-        let store = Arc::new(store::SecureStore {
-            account: account.clone(),
-            root,
-            bundled: store::BUNDLED,
-        });
+        let store = Arc::new(store::SecureStore::open(account.clone())?);
         Ok(Self::build(
             config,
             fingerprint,
@@ -897,6 +904,20 @@ impl FederatedIdentity {
             reason,
             failure,
         );
+    }
+    /// Records, once, that the saved sign-in whose record has revision
+    /// `record` can't be used (`endings::add`).
+    fn note_unusable(&self, state: &mut State, failure: &'static str, record: &str) {
+        let ending = now()
+            .ok()
+            .and_then(|at| endings::Ending::unusable(at, failure, record));
+        if let Some(ending) = ending {
+            endings::add(
+                &mut state.snapshot.endings,
+                self.0.endings.as_deref(),
+                ending,
+            );
+        }
     }
     /// Records the clock offset the latest refusal's response suggested, or
     /// clears it after an answer that suggested none.
@@ -1477,6 +1498,8 @@ impl FederatedIdentity {
         // The ending of a stored session found ended, whose removal this
         // restore won (`gone`) or tried and failed (`cleanup`).
         let mut ending = None;
+        // The revision of the record read, once it reads as one.
+        let mut stored = None;
         let result = async {
             let (raw, refusal) = match self.storage(|store| store.load()).await {
                 Ok(loaded) => loaded,
@@ -1508,6 +1531,14 @@ impl FederatedIdentity {
             {
                 return Err("storage-corrupt".into());
             }
+            let refused = refusal.as_deref() == Some(&record.revision);
+            // A record kept with its refusal mark has already ended, so it
+            // isn't listed as unusable. A launch that can use it lists it as
+            // already ended when it removes it; one that can't leaves it to
+            // a sign-out or a new sign-in, which don't list it as ended.
+            if !refused {
+                stored = Some(record.revision.clone());
+            }
             if record.dpop_mode != self.config().and_then(|config| config.dpop) {
                 return Err("credential-mode-changed".into());
             }
@@ -1523,7 +1554,6 @@ impl FederatedIdentity {
                 (None, None) => None,
                 _ => return Err("device-key-unavailable".into()),
             };
-            let refused = refusal.as_deref() == Some(&record.revision);
             let session = Arc::new(Session {
                 key,
                 record,
@@ -1631,11 +1661,8 @@ impl FederatedIdentity {
                 if failure.session_denied {
                     self.signal(SessionChange::Expired);
                 }
-                state.snapshot.status = if failure.session_denied
-                    || matches!(
-                        failure.code,
-                        "device-key-unavailable" | "credential-mode-changed" | "dpop-refused"
-                    ) {
+                let unusable = unusable_saved_record(failure.code);
+                state.snapshot.status = if failure.session_denied || unusable {
                     Status::ReauthenticationRequired
                 } else {
                     Status::Unavailable
@@ -1648,12 +1675,11 @@ impl FederatedIdentity {
                         Some(failure.code),
                     );
                 }
+                if let Some(record) = stored.as_deref().filter(|_| unusable) {
+                    self.note_unusable(&mut state, failure.code, record);
+                }
                 // A failed read or check is not permission to overwrite unknown state.
-                state.restored = failure.session_denied
-                    || matches!(
-                        failure.code,
-                        "device-key-unavailable" | "credential-mode-changed" | "dpop-refused"
-                    );
+                state.restored = failure.session_denied || unusable;
             }
         }
         // This restore cleared the snapshot's flag when it began. Still set,
@@ -1716,15 +1742,37 @@ impl FederatedIdentity {
         app: &tauri::AppHandle<R>,
         start: LoginStart,
     ) -> Result<Snapshot, &'static str> {
+        if let Some(action) = &start.identity_action {
+            if self
+                .0
+                .config
+                .as_ref()
+                .is_none_or(|config| config.dpop.is_some())
+                || uuid::Uuid::parse_str(action)
+                    .ok()
+                    .is_none_or(|id| id.to_string() != *action)
+                || start.signup
+            {
+                return Err("identity-action-unavailable");
+            }
+        }
         let (observed, attempt) = {
             let state = self.state();
             (state.snapshot.clone(), state.restore_attempt)
         };
-        if observed.status == Status::SigningIn {
-            return Ok(observed);
+        if observed.status == Status::SigningIn || observed.renewing {
+            if start.identity_action.is_some() {
+                return Err("sign-in-in-progress");
+            }
+            if observed.status == Status::SigningIn {
+                return Ok(observed);
+            }
         }
         let operation = self.0.operation.lock().await;
         if !self.current(&observed.revision) {
+            if start.identity_action.is_some() {
+                return Err("session-changed");
+            }
             return Ok(self.snapshot());
         }
         // Other Buzz copies share this item: when one signed in after this
@@ -1750,6 +1798,11 @@ impl FederatedIdentity {
         let observed = self.restore_locked(attempt).await;
         let (revision, cancel, renewing, start) = {
             let mut state = self.state();
+            if start.identity_action.is_some()
+                && (state.renewal.is_some() || state.snapshot.status == Status::SigningIn)
+            {
+                return Err("sign-in-in-progress");
+            }
             if state.closed
                 || state.snapshot.revision != observed
                 || !state.restored
@@ -1825,7 +1878,8 @@ impl FederatedIdentity {
             },
             None => None,
         };
-        let mut login = login_start(config, &challenge, start);
+        let purpose_login = start.identity_action.is_some();
+        let mut login = login_start(config, &challenge, &start);
         if let Some(key) = &key {
             login
                 .query_pairs_mut()
@@ -1839,17 +1893,17 @@ impl FederatedIdentity {
             .push(login.to_string());
         let callback = app.state::<crate::oauth_callback::OAuthCallbackHost>();
         let mut link = String::new();
-        let attempt = callback
-            .begin_federated(
-                &self.0.fingerprint,
-                login.to_string(),
-                |url| {
-                    link = url.to_owned();
-                    Ok(())
-                },
-                crate::oauth_callback::capture_browser(app, login.as_str()),
-            )
-            .map_err(|_| "browser-unavailable")?;
+        let browser = crate::oauth_callback::capture_browser(app, login.as_str());
+        let opened = |url: &str| {
+            link = url.to_owned();
+            Ok(())
+        };
+        let attempt = if purpose_login {
+            callback.begin_identity_action(&self.0.fingerprint, login.to_string(), opened, browser)
+        } else {
+            callback.begin_federated(&self.0.fingerprint, login.to_string(), opened, browser)
+        }
+        .map_err(|_| "browser-unavailable")?;
         // Drop guards cancel only this callback when the whole login future is canceled.
         let _guard = CallbackGuard(callback.inner().clone(), attempt.id.clone());
         {
@@ -1886,12 +1940,13 @@ impl FederatedIdentity {
             if codes.next().is_some() || code.is_empty() || code.len() > 4096 {
                 return Err("callback-refused".into());
             }
-            self.finish_bound_login(
+            self.finish_login_flow(
                 code.as_str(),
                 secret.as_str(),
                 revision,
                 cancel,
                 key.clone(),
+                purpose_login,
             )
             .await
         }
@@ -1933,6 +1988,7 @@ impl FederatedIdentity {
         self.finish_bound_login(code, secret, revision, cancel, None)
             .await
     }
+    #[cfg(test)]
     async fn finish_bound_login(
         &self,
         code: &str,
@@ -1941,6 +1997,28 @@ impl FederatedIdentity {
         cancel: &CancellationToken,
         key: Option<Arc<dpop::DeviceKey>>,
     ) -> Result<(), Failure> {
+        self.finish_login_flow(code, secret, revision, cancel, key, false)
+            .await
+    }
+    async fn finish_login_flow(
+        &self,
+        code: &str,
+        secret: &str,
+        revision: &str,
+        cancel: &CancellationToken,
+        key: Option<Arc<dpop::DeviceKey>>,
+        purpose_login: bool,
+    ) -> Result<(), Failure> {
+        if purpose_login
+            && (key.is_some()
+                || self
+                    .0
+                    .config
+                    .as_ref()
+                    .is_none_or(|config| config.dpop.is_some()))
+        {
+            return Err("identity-action-unavailable".into());
+        }
         if cancel.is_cancelled() || !self.current(revision) {
             return Err("session-changed".into());
         }
@@ -1949,6 +2027,7 @@ impl FederatedIdentity {
         struct Exchanged {
             #[serde(default)]
             token_type: Option<String>,
+            #[serde(alias = "session_credential")]
             session_token: String,
             expires_at: String,
         }
@@ -1958,14 +2037,22 @@ impl FederatedIdentity {
             }
         }
         let body = Zeroizing::new(
-            serde_json::to_string(&serde_json::json!({"code":code,"handoff_secret":secret}))
-                .map_err(|_| "invalid-request")?,
+            serde_json::to_string(&if purpose_login {
+                serde_json::json!({"code":code,"code_verifier":secret})
+            } else {
+                serde_json::json!({"code":code,"handoff_secret":secret})
+            })
+            .map_err(|_| "invalid-request")?,
         );
         let client = protocol::client()?;
         let exchange: Exchanged = tokio::select! {
             _ = cancel.cancelled() => return Err("sign-in-canceled".into()),
             result = protocol::json_signed(|| async {
-                let endpoint = config.endpoint("/v1/login/exchange");
+                let endpoint = if purpose_login {
+                    identity_api_endpoint(config, "v1/auth/login/exchange")
+                } else {
+                    config.endpoint("/v1/login/exchange")
+                };
                 let request = client.post(endpoint.clone()).header("Content-Type", "application/json").body(body.as_str().to_owned());
                 Ok(match &key {
                     Some(key) => request.header("DPoP", sensitive_header(&key.sign("POST", &endpoint, None).await?)?),
@@ -1992,7 +2079,16 @@ impl FederatedIdentity {
             fingerprint: self.0.fingerprint.clone(),
             revision: uuid::Uuid::new_v4().to_string(),
             session_token: exchange.session_token.clone(),
-            expires_at: exchange.expires_at.clone(),
+            // Account exchange preserves database microseconds, while the
+            // adapter session contract reports whole seconds. Normalize only
+            // this purpose flow to that contract before comparing/storing it.
+            expires_at: if purpose_login {
+                chrono::DateTime::parse_from_rfc3339(&exchange.expires_at)
+                    .map_err(|_| "invalid-response")?
+                    .to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+            } else {
+                exchange.expires_at.clone()
+            },
             email: None,
         };
         let mut unsaved = UnsavedBoundSession(
@@ -2005,16 +2101,22 @@ impl FederatedIdentity {
         };
         // Persistence/install/late cleanup still serialize with sign-out.
         let _operation = self.0.operation.lock().await;
-        {
+        let changing = {
             let mut state = self.state();
             if cancel.is_cancelled() || state.closed || state.snapshot.revision != revision {
                 return Err("session-changed".into());
             }
+            let changing = matches!(&state.account, Some(previous) if *previous != record.email);
+            // A purpose login renews this account only. Reject before recording
+            // a retirement, preparing derived tokens or persisting any session.
+            if purpose_login && changing {
+                return Err("login-refused".into());
+            }
             // Commit point: past here a renewal can't be canceled, only ended
             // with its session, so nothing below has to undo a cancel.
             self.set_renewal(&mut state, None);
-        }
-        let changing = matches!(&self.state().account, Some(previous) if *previous != record.email);
+            changing
+        };
         // Held until this renewal installs or fails.
         let _retiring = if changing {
             self.record_retirement()
@@ -2318,6 +2420,13 @@ impl FederatedIdentity {
     /// session only in this header and answers with a redirect, not followed.
     async fn revoke(&self, session: &Session) {
         let Some(config) = &self.0.config else { return };
+        // A session `just desktop me` borrowed stays Buzz.app's to end, on
+        // every path here: sign-out, a replaced record, a retired key.
+        let held = session.record.revision.clone();
+        let borrowed = self.storage(move |store| Ok(store.release_holds(&held)));
+        if matches!(borrowed.await, Ok(true)) {
+            return;
+        }
         let Ok(client) = protocol::client() else {
             return;
         };
@@ -2399,7 +2508,7 @@ fn due(now: i64, warn: i64, expires: i64, warned: bool) -> Due {
 }
 
 /// What the browser step asks of the identity provider (`login_start`).
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Default)]
 pub(crate) struct LoginStart {
     /// The sign-up screen. Only an explicit Create account asks for it: kgoose
     /// answers the hint with Auth0's sign-up even over an existing session, so
@@ -2410,15 +2519,38 @@ pub(crate) struct LoginStart {
     /// an explicit sign-out the server asks for them whatever the caller
     /// passes (`State::force_login`).
     force_login: bool,
+    /// A canonical, purpose-bound self-service identity action. CLI only.
+    identity_action: Option<String>,
 }
 
-/// The browser step's start URL.
-fn login_start(config: &Config, challenge: &str, start: LoginStart) -> url::Url {
-    let mut login = config.endpoint("/v1/login/start");
-    login
-        .query_pairs_mut()
-        .append_pair("handoff_challenge", challenge)
-        .append_pair("handoff_challenge_method", "S256");
+fn identity_api_endpoint(config: &Config, route: &str) -> url::Url {
+    url::Url::parse(&format!(
+        "{}{}{route}",
+        config.identity_origin, config.api_base_path
+    ))
+    .expect("validated identity API endpoint")
+}
+
+/// Ordinary login uses the provider-neutral adapter. Identity actions use the
+/// account API's CLI PKCE flow: the adapter does not carry an action ID.
+fn login_start(config: &Config, challenge: &str, start: &LoginStart) -> url::Url {
+    let mut login = if let Some(action) = &start.identity_action {
+        let mut login = identity_api_endpoint(config, "v1/auth/login");
+        login
+            .query_pairs_mut()
+            .append_pair("type", "cli")
+            .append_pair("nostr_identity_action_id", action)
+            .append_pair("code_challenge", challenge)
+            .append_pair("code_challenge_method", "S256");
+        login
+    } else {
+        let mut login = config.endpoint("/v1/login/start");
+        login
+            .query_pairs_mut()
+            .append_pair("handoff_challenge", challenge)
+            .append_pair("handoff_challenge_method", "S256");
+        login
+    };
     if start.signup {
         login.query_pairs_mut().append_pair("screen_hint", "signup");
     }
@@ -2490,10 +2622,12 @@ pub(crate) async fn federated_identity_sign_in<R: tauri::Runtime>(
     server: Option<String>,
     signup: Option<bool>,
     force_login: Option<bool>,
+    nostr_identity_action_id: Option<String>,
 ) -> Result<Snapshot, String> {
     let start = LoginStart {
         signup: signup.unwrap_or(false),
         force_login: force_login.unwrap_or(false),
+        identity_action: nostr_identity_action_id,
     };
     let server = host.server_for_command(relay.as_deref(), server.as_deref())?;
     server.sign_in(&app, start).await.map_err(String::from)

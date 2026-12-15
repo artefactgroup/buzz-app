@@ -4,6 +4,7 @@ import type { AddedTool } from "../../../buzz-mcp/session-tools";
 import type { BuzzClient } from "../../../buzz-mcp/client";
 import type { HostResponse, HostRequest } from "../../../features/host/service";
 import { applyApps } from "./index";
+import { setOpenLinksInBrowser } from "../../../features/browser/link-preference";
 
 afterEach(() => {
   vi.useRealTimers();
@@ -450,4 +451,20 @@ it("counts everyone else who can still open a private app", async () => {
   ).toBe(
     "Only your owner. 2 other people can also open it. So can members of the 2 Buzz communities it is shared with.",
   );
+});
+
+it("leaves apps to the browser while all links open there", async () => {
+  const { call, ctx } = await setup();
+  const panel = ctx.panels.register.mock.calls[0]?.[0];
+  setOpenLinksInBrowser(true);
+  try {
+    expect(panel.matches(APP)).toBe(false);
+    await expect(
+      call("apps_open", { url: APP }, { channel: "c1" }),
+    ).resolves.toMatch(/^Not opened/);
+    expect(ctx.panels.requestOpen).not.toHaveBeenCalled();
+  } finally {
+    setOpenLinksInBrowser(false);
+  }
+  expect(panel.matches(APP)).toBe(true);
 });
