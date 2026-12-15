@@ -147,6 +147,8 @@ async function setup(
   const store = createTestStore({
     host: relay.host,
     storage: memoryStorage(),
+    carried: true,
+    nipRsSettled: true,
   });
   store.settleCarryover();
   const base = nipRs();

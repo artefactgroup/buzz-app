@@ -137,6 +137,94 @@ it("marking a channel read shows at once, and the mark waits for the NIP-RS carr
   expect(h.relay.writes()).toEqual([]);
 });
 
+it("a held mark followed by an empty since read does not persist as read across a session restart", async () => {
+  const storage = memoryStorage(saved(true));
+  const first = setup(storage, "1");
+  first.relay.read({ rows: [], totals: null, marker: "100.6" });
+  await first.session.unread.markChannelRead(CHANNEL);
+  expect(first.snapshot().row?.observedCount).toBe(0);
+  await vi.waitFor(() => expect(first.relay.reads()).toHaveLength(1));
+  expect(first.relay.writes()).toEqual([]);
+  first.dispose();
+
+  // Restart from the same storage: the relay never received the mark, so it stays unread.
+  const second = setup(storage, "1");
+  expect(rowUnread(second.snapshot(), false, false)).toBe(true);
+  expect(second.session.relayActivity?.snapshot().totals?.channel).toBe(1);
+});
+
+it.each(["shadow", "on"] as const)(
+  "in %s mode, a newer live message after a held mark makes the relay row unread again",
+  async (mode) => {
+    const h = setup(memoryStorage(saved(true)), mode);
+    await h.session.unread.markChannelRead(CHANNEL);
+    expect(
+      h.session.relayActivity?.snapshot().rows.get(`channel:${CHANNEL}`)
+        ?.unread,
+    ).toBe(false);
+
+    h.receive([message(h.peer, CHANNEL, "new after read", 30)], {
+      phase: "live",
+      channelId: CHANNEL,
+    });
+    expect(
+      h.session.relayActivity?.snapshot().rows.get(`channel:${CHANNEL}`)
+        ?.unread,
+    ).toBe(true);
+    expect(h.session.relayActivity?.snapshot().totals?.channel).toBe(1);
+    if (mode === "on") expect(rowUnread(h.snapshot(), false, false)).toBe(true);
+  },
+);
+
+it.each(["shadow", "on"] as const)(
+  "in %s mode, a since read returning the same live preview with a different relay at keeps a held mark read",
+  async (mode) => {
+    vi.useFakeTimers();
+    vi.spyOn(Math, "random").mockReturnValue(0);
+    const h = setup(memoryStorage(saved(false)), mode);
+    const live = message(h.peer, CHANNEL, "live msg", 30);
+    h.relay.read({ rows: [], totals: null, marker: "100.6" });
+    await vi.advanceTimersByTimeAsync(0);
+    h.receive([live], { phase: "live", channelId: CHANNEL });
+    expect(
+      h.session.relayActivity?.snapshot().rows.get(`channel:${CHANNEL}`)
+        ?.unread,
+    ).toBe(true);
+
+    // Read the live message while writes are held.
+    await h.session.unread.markChannelRead(CHANNEL);
+    expect(
+      h.session.relayActivity?.snapshot().rows.get(`channel:${CHANNEL}`)
+        ?.unread,
+    ).toBe(false);
+
+    // Reconnect since read redelivers that same message with a different relay `at`.
+    h.relay.read({
+      rows: [
+        {
+          ...conversationRow(CHANNEL, { unread: true, preview: live.id }),
+          at: 1796742999,
+        },
+      ],
+      totals: totals({ channel: 1 }),
+      marker: "100.7",
+    });
+    h.state({ status: "retrying", routes: [] });
+    h.state({ status: "connected", routes: [] });
+    h.establish(undefined, { route: "membership", continuous: true });
+    await vi.advanceTimersByTimeAsync(10_000);
+
+    expect(
+      h.session.relayActivity?.snapshot().rows.get(`channel:${CHANNEL}`)
+        ?.unread,
+    ).toBe(false);
+    expect(h.session.relayActivity?.snapshot().totals?.channel).toBe(0);
+    if (mode === "on")
+      expect(rowUnread(h.snapshot(), false, false)).toBe(false);
+    vi.restoreAllMocks();
+  },
+);
+
 const DM = "direct";
 /** A saved list the relay shows read, with this device's evidence loaded. */
 function markable() {

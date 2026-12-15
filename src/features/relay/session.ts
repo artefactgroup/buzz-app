@@ -1822,6 +1822,16 @@ export function createRelaySession(
           storage: options.activityStorage ?? browserActivityStorage(readScope),
         })
       : undefined;
+  if (relayActivity) {
+    const syncNipRsSettled = () => {
+      const sync = reads.snapshot();
+      if (sync.capability === "unsupported" || sync.completeness !== "unknown")
+        relayActivity.setNipRsSettled(true);
+    };
+    syncNipRsSettled();
+    const stopNipRsSettled = reads.subscribe(syncNipRsSettled);
+    lifetime.signal.addEventListener("abort", stopNipRsSettled, { once: true });
+  }
   const unreadCapability = relayActivity
     ? createActivityUnread({
         base: unread.capability,

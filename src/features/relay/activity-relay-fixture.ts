@@ -181,11 +181,18 @@ export function disposeStores() {
  * the carryover settled, so marks go out. */
 export function loaded(
   rows: unknown[] = [conversationRow(CHANNEL), threadRow(ROOT, CHANNEL)],
+  options: { carried?: boolean; nipRsSettled?: boolean } = {
+    carried: true,
+    nipRsSettled: true,
+  },
 ) {
   const relay = scriptedRelay();
   const storage = memoryStorage();
   relay.read(firstPage(rows));
-  const store = createTestStore({ host: relay.host, storage });
-  store.settleCarryover();
+  const store = createTestStore({
+    host: relay.host,
+    storage,
+    ...options,
+  });
   return { relay, storage, store };
 }

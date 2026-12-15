@@ -1,4 +1,5 @@
 import { afterEach, expect, test, vi } from "vitest";
+import { MAX_HELD_INTENTS } from "./activity-store";
 import { browserActivityStorage } from "./activity-storage";
 import { relayPartition } from "./partition";
 import { purgeRelayCache, purgeRelayPartition } from "./partition-purge";
@@ -189,7 +190,11 @@ async function holding(rows = [conversationRow(CHANNEL)]) {
   const relay = scriptedRelay();
   const storage = memoryStorage();
   relay.read(firstPage(rows));
-  const store = createTestStore({ host: relay.host, storage });
+  const store = createTestStore({
+    host: relay.host,
+    storage,
+    nipRsSettled: true,
+  });
   await store.sync();
   return { relay, storage, store };
 }
@@ -535,4 +540,236 @@ test("a full or blocked storage keeps the list in memory only", async () => {
   expect(storage.load()).toBeUndefined();
   expect(() => storage.save({ v: 1 })).not.toThrow();
   expect(() => storage.clear()).not.toThrow();
+});
+
+test("writes are held with optimistic rows until both carried and nipRsSettled open, then flush in order <=100 per request", async () => {
+  const relay = scriptedRelay();
+  relay.read(
+    firstPage([conversationRow(CHANNEL), conversationRow(DM, { kind: "dm" })]),
+  );
+  const store = createTestStore({
+    host: relay.host,
+    storage: memoryStorage(),
+  });
+  await store.sync();
+  expect(store.writesOpen).toBe(false);
+
+  // Queue 150 intents across two calls while held; send returns immediately without parking waiters.
+  const firstBatch = Array.from({ length: 80 }, (_, index) =>
+    through(CHANNEL, hex(index % 2 === 0 ? "a" : "b")),
+  );
+  const secondBatch = [
+    ...Array.from({ length: 69 }, () => through(DM, hex("c"))),
+    { type: "mark_unread" as const, target: { channelId: CHANNEL } },
+  ];
+  await store.send(firstBatch);
+  await store.send(secondBatch);
+
+  // Optimistic row state shows immediately while held.
+  expect(row(store, `channel:${CHANNEL}`)?.unread).toBe(true);
+  expect(row(store, `dm:${DM}`)?.unread).toBe(false);
+  expect(store.heldCount).toBe(150);
+  expect(relay.writes()).toEqual([]);
+
+  // Opening only one gate still holds.
+  store.setNipRsSettled(true);
+  await Promise.resolve();
+  expect(relay.writes()).toEqual([]);
+  expect(store.heldCount).toBe(150);
+
+  // Opening the second gate flushes in order, <=100 per request.
+  relay.write(applied(100));
+  relay.write(applied(50));
+  relay.read({ rows: [], totals: null, marker: "101.0" });
+  store.setCarried(true);
+  await store.whenFlushed();
+
+  expect(store.heldCount).toBe(0);
+  expect(
+    relay
+      .writes()
+      .map(
+        (request) => (request.body as { intents: unknown[] }).intents.length,
+      ),
+  ).toEqual([100, 50]);
+  const lastIntent = (
+    relay.writes()[1]?.body as { intents: { type: string }[] } | undefined
+  )?.intents.at(-1);
+  expect(lastIntent?.type).toBe("mark_unread");
+  store.dispose();
+});
+
+test("held marks never overwrite persisted relay state across a since read and restart", async () => {
+  const { relay, storage, store } = loaded([conversationRow(CHANNEL)], {
+    carried: false,
+    nipRsSettled: false,
+  });
+  await store.sync();
+  await store.send([through(CHANNEL)]);
+  // Optimistic overlay shows read in memory while held.
+  expect(row(store, `channel:${CHANNEL}`)?.unread).toBe(false);
+  expect(store.snapshot().totals?.channel).toBe(0);
+
+  // An empty since read with null totals persists only the confirmed list.
+  relay.read({ rows: [], totals: null, marker: "100.6" });
+  await store.sync();
+  expect(relay.writes()).toEqual([]);
+
+  // Restarting from storage still sees the channel unread with total 1.
+  const restarted = createTestStore({
+    host: scriptedRelay().host,
+    storage,
+    carried: true,
+    nipRsSettled: true,
+  });
+  expect(row(restarted, `channel:${CHANNEL}`)?.unread).toBe(true);
+  expect(restarted.snapshot().totals?.channel).toBe(1);
+  expect(restarted.heldCount).toBe(0);
+});
+
+test("clear drops held intents without sending them", async () => {
+  const { relay, store } = loaded([conversationRow(CHANNEL)], {
+    carried: false,
+    nipRsSettled: false,
+  });
+  await store.sync();
+  await store.send([through(CHANNEL)]);
+  expect(store.heldCount).toBe(1);
+  expect(row(store, `channel:${CHANNEL}`)?.unread).toBe(false);
+
+  store.clear();
+  expect(store.heldCount).toBe(0);
+
+  store.setNipRsSettled(true);
+  store.setCarried(true);
+  await store.whenFlushed();
+  expect(relay.writes()).toEqual([]);
+  store.dispose();
+});
+
+test("held queue caps at 1,000 intents, dropping the oldest and their optimistic overlay", async () => {
+  const { relay, store } = loaded(
+    [conversationRow(CHANNEL), conversationRow(DM, { kind: "dm" })],
+    {
+      carried: false,
+      nipRsSettled: false,
+    },
+  );
+  await store.sync();
+  // First mark DM read, then queue 1,050 marks on CHANNEL so the DM mark is evicted.
+  await store.send([through(DM)]);
+  expect(row(store, `dm:${DM}`)?.unread).toBe(false);
+
+  const total = MAX_HELD_INTENTS + 49;
+  for (let index = 0; index < total; index++) {
+    await store.send([through(CHANNEL, index.toString(16).padStart(64, "0"))]);
+  }
+  expect(store.heldCount).toBe(MAX_HELD_INTENTS);
+  expect(store.droppedHeldCount).toBe(50);
+  // Evicted DM mark no longer overrides the confirmed unread DM row.
+  expect(row(store, `dm:${DM}`)?.unread).toBe(true);
+
+  for (let batch = 0; batch < MAX_HELD_INTENTS / 100; batch++)
+    relay.write(applied(100));
+  relay.read({ rows: [], totals: null, marker: "101.0" });
+  store.setNipRsSettled(true);
+  store.setCarried(true);
+  await store.whenFlushed();
+
+  const sentIds = relay
+    .writes()
+    .flatMap((request) =>
+      (request.body as { intents: { message_id: string }[] }).intents.map(
+        (intent) => intent.message_id,
+      ),
+    );
+  expect(sentIds).toHaveLength(MAX_HELD_INTENTS);
+  // First 49 CHANNEL intents (+ 1 DM intent = 50 total) were dropped; remaining 1,000 arrived in order.
+  expect(sentIds[0]).toBe((49).toString(16).padStart(64, "0"));
+  expect(sentIds.at(-1)).toBe((total - 1).toString(16).padStart(64, "0"));
+  store.dispose();
+});
+
+test("a newer live message overrides a held mark_through in snapshot and during flush", async () => {
+  const { relay, store } = loaded([conversationRow(CHANNEL)], {
+    carried: false,
+    nipRsSettled: false,
+  });
+  await store.sync();
+  await store.send([through(CHANNEL, hex("a"))]);
+  expect(row(store, `channel:${CHANNEL}`)?.unread).toBe(false);
+  expect(store.snapshot().totals?.channel).toBe(0);
+
+  // A newer live message arrives while the mark is still held: row must show unread again.
+  store.observe(message);
+  expect(row(store, `channel:${CHANNEL}`)?.unread).toBe(true);
+  expect(store.snapshot().totals?.channel).toBe(1);
+
+  // When gates open, the stale held mark still sends to the relay, but must not flip the newer row back to read mid-flush.
+  const held = holdWrites(relay);
+  relay.write(applied(1));
+  relay.read({ rows: [], totals: null, marker: "101.0" });
+  store.setNipRsSettled(true);
+  store.setCarried(true);
+  await vi.waitFor(() => expect(held.waiting()).toBe(true));
+  expect(row(store, `channel:${CHANNEL}`)?.unread).toBe(true);
+  held.release();
+  await store.whenFlushed();
+  expect(relay.writes()).toHaveLength(1);
+});
+
+test("a since read returning a newer unread preview overrides a held mark_through", async () => {
+  const { relay, store } = loaded([conversationRow(CHANNEL)], {
+    carried: false,
+    nipRsSettled: false,
+  });
+  await store.sync();
+  await store.send([through(CHANNEL, hex("a"))]);
+  expect(row(store, `channel:${CHANNEL}`)?.unread).toBe(false);
+
+  relay.read({
+    rows: [conversationRow(CHANNEL, { unread: true, preview: hex("b") })],
+    totals: totals({ channel: 1 }),
+    marker: "101.0",
+  });
+  await store.sync();
+  expect(row(store, `channel:${CHANNEL}`)?.unread).toBe(true);
+  expect(store.snapshot().totals?.channel).toBe(1);
+});
+
+test("a since read redelivering the same preview id with a different relay at keeps a held mark_through active", async () => {
+  const relay = scriptedRelay();
+  relay.read(
+    firstPage([conversationRow(CHANNEL, { unread: false })], {
+      totals: totals(),
+    }),
+  );
+  const store = createTestStore({
+    host: relay.host,
+    storage: memoryStorage(),
+  });
+  await store.sync();
+  // Live message arrives (sets client clock `at` and preview hex("c")).
+  store.observe(message);
+  expect(row(store, `channel:${CHANNEL}`)?.unread).toBe(true);
+  expect(store.snapshot().totals?.channel).toBe(1);
+  // Viewer reads it while writes are held.
+  await store.send([through(CHANNEL, hex("c"))]);
+  expect(row(store, `channel:${CHANNEL}`)?.unread).toBe(false);
+  expect(store.snapshot().totals?.channel).toBe(0);
+
+  // Next since read returns the same preview hex("c") unread with the relay's different `at`.
+  relay.read({
+    rows: [
+      {
+        ...conversationRow(CHANNEL, { unread: true, preview: hex("c") }),
+        at: 1796742901,
+      },
+    ],
+    totals: totals({ channel: 1 }),
+    marker: "101.0",
+  });
+  await store.sync();
+  expect(row(store, `channel:${CHANNEL}`)?.unread).toBe(false);
+  expect(store.snapshot().totals?.channel).toBe(0);
 });

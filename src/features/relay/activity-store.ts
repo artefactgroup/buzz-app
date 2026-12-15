@@ -39,6 +39,9 @@ const BACKOFF_MAX_MS = 5 * 60_000;
 /** The longest `Retry-After` honoured, so a huge one can't overflow a timer
  * into an immediate retry. */
 const RETRY_AFTER_MAX_MS = 60 * 60_000;
+/** Maximum intents held in memory while carryover or NIP-RS settle gates are
+ * closed; past this cap, the oldest held intents are dropped. */
+export const MAX_HELD_INTENTS = 1_000;
 const CONVERSATIONS = new Set(["channel", "dm", "solo"]);
 
 export const activityRowKey = (row: Pick<ActivityRow, "kind" | "id">) =>
@@ -84,6 +87,10 @@ export type ActivityStoreOptions = Readonly<{
   storage: ActivityStorage;
   now?: () => number;
   random?: () => number;
+  /** Initial carryover gate (default `false`: writes held until opened). */
+  carried?: boolean;
+  /** Initial NIP-RS settled gate (default `false`: writes held until opened). */
+  nipRsSettled?: boolean;
 }>;
 
 /** A live message as the contract's client rule reads it. */
@@ -96,6 +103,12 @@ export type LiveActivityMessage = Readonly<{
   broadcast: boolean;
   agents: boolean;
   own: boolean;
+}>;
+
+type HeldIntent = Readonly<{
+  intent: ReadIntent;
+  at: number | undefined;
+  previewId: string | null | undefined;
 }>;
 
 /** The row an intent leaves until the relay answers. */
@@ -168,26 +181,46 @@ class ActivityList {
       : this.conversationKey(intent.target.channelId);
   }
 
-  /** The listed row `intent` targets, if any. */
-  rowFor(intent: ReadIntent) {
-    const key = this.targetKey(intent);
-    return key ? this.rows.get(key) : undefined;
-  }
-
   /** Applies `intent` to its row, if listed; returns the row it had. */
   intend(intent: ReadIntent) {
-    const row = this.rowFor(intent);
+    const key = this.targetKey(intent);
+    const row = key ? this.rows.get(key) : undefined;
     if (!row) return;
     this.put(optimistic(intent, row), true);
     return row;
   }
 
-  clone() {
-    const copy = new ActivityList();
-    copy.rows = new Map(this.rows);
-    copy.totals = this.totals;
-    copy.marker = this.marker;
-    return copy;
+  /** The confirmed row targeted by `intent`, if currently listed. */
+  rowFor(intent: ReadIntent) {
+    const key = this.targetKey(intent);
+    return key ? this.rows.get(key) : undefined;
+  }
+
+  /** Whether the confirmed row for `entry.intent` still matches the preview
+   * captured when `entry` was queued while writes were held (falling back to
+   * `at` only when the row had no preview, since live `observe` writes client
+   * `at` while the relay writes its own arrival `at`). */
+  matches(entry: HeldIntent) {
+    if (entry.at === undefined) return false;
+    const row = this.rowFor(entry.intent);
+    if (!row) return false;
+    const previewId = row.preview?.id ?? null;
+    if (entry.previewId !== null) return previewId === entry.previewId;
+    return previewId === null && row.at === entry.at;
+  }
+
+  /** A shallow copy with still-applicable held intents overlaid for
+   * `snapshot()` without mutating the confirmed list that `persist()` saves. */
+  withHeld(entries: readonly HeldIntent[]) {
+    if (!entries.length) return this;
+    const view = new ActivityList();
+    view.rows = new Map(this.rows);
+    view.totals = this.totals;
+    view.marker = this.marker;
+    for (const entry of entries) {
+      if (this.matches(entry)) view.intend(entry.intent);
+    }
+    return view;
   }
 
   /** Your own post moves your read position to it; anyone else's makes an
@@ -221,57 +254,6 @@ class ActivityList {
   }
 }
 
-/** Whether a held mark still shows on `row`: a `mark_through` reads its row
- * only while the row's preview is the message it marked, or the one the row
- * showed when it was made. A newer message, live or from a read, is unread. */
-function stillShown(
-  intent: ReadIntent,
-  shown: string | undefined,
-  row: ActivityRow | undefined,
-) {
-  if (intent.type !== "mark_through") return true;
-  const preview = row?.preview?.id;
-  return !preview || preview === intent.messageId || preview === shown;
-}
-
-/** Marks `send` holds until the one-time NIP-RS carryover settles (block/buzz
- * `docs/buzz-v1-activity.md` "Moving over from NIP-RS", item 4): the relay
- * closes an account's carryover on its first mark, so a mark sent before it
- * would lose the person's NIP-RS unread for good, even after the flag goes off
- * again. They show over the relay's rows, so a read never undoes one, and are
- * never saved: what is saved is what the relay holds. */
-class HeldMarks {
-  private marks: Readonly<{
-    intent: ReadIntent;
-    shown: string | undefined;
-  }>[] = [];
-
-  add(intents: readonly ReadIntent[], list: ActivityList) {
-    for (const intent of intents)
-      this.marks.push({ intent, shown: list.rowFor(intent)?.preview?.id });
-  }
-
-  /** The held marks, in the order asked; none are held after. */
-  take() {
-    const intents = this.marks.map(({ intent }) => intent);
-    this.marks = [];
-    return intents;
-  }
-
-  clear() {
-    this.marks = [];
-  }
-
-  /** `list`, or a copy of it with every held mark that still shows applied. */
-  over(list: ActivityList) {
-    if (!this.marks.length) return list;
-    const view = list.clone();
-    for (const { intent, shown } of this.marks)
-      if (stillShown(intent, shown, view.rowFor(intent))) view.intend(intent);
-    return view;
-  }
-}
-
 /** When a failed read may run again: exponential backoff with jitter, or
  * the relay's `Retry-After` when that is longer. */
 function retryDelay(error: unknown, failures: number, random: () => number) {
@@ -299,34 +281,88 @@ export class ActivityStore {
   private closed = false;
   /** Bumped by `clear`, so a read or write begun before it is dropped. */
   private epoch = 0;
+  private carried: boolean;
+  private nipRsSettled: boolean;
+  private held: HeldIntent[] = [];
+  private heldDropped = 0;
   private writing: Promise<unknown> = Promise.resolve();
-  /** The carryover has settled, so marks go out. Nothing in this build
-   * settles it yet, so outside tests no mark leaves. */
-  private carried = false;
-  private held = new HeldMarks();
   private state: ActivityState | undefined;
   private readonly lifetime = new AbortController();
   private readonly listeners = new Set<() => void>();
 
-  constructor({ host, storage, now, random }: ActivityStoreOptions) {
+  constructor({
+    host,
+    storage,
+    now,
+    random,
+    carried = false,
+    nipRsSettled = false,
+  }: ActivityStoreOptions) {
     this.host = host;
     this.storage = storage;
     this.now = now ?? Date.now;
     this.random = random ?? Math.random;
+    this.carried = carried;
+    this.nipRsSettled = nipRsSettled;
     const saved = loadSaved(storage);
     this.list = new ActivityList(saved);
     this.status = saved ? "ready" : "empty";
   }
 
-  /** A copy per change, so a consumer can compare snapshots by identity. */
+  get isCarried() {
+    return this.carried;
+  }
+
+  get isNipRsSettled() {
+    return this.nipRsSettled;
+  }
+
+  get writesOpen() {
+    return this.carried && this.nipRsSettled;
+  }
+
+  get heldCount() {
+    return this.held.length;
+  }
+
+  get droppedHeldCount() {
+    return this.heldDropped;
+  }
+
+  /** Opens or closes the carryover write gate; flushes held intents once both
+   * gates are open. */
+  setCarried(value = true) {
+    if (this.closed || this.carried === value) return;
+    this.carried = value;
+    if (this.writesOpen) this.flushHeld();
+    this.emit();
+  }
+
+  /** Marks the NIP-RS carryover settled (opens the carryover gate). */
+  settleCarryover() {
+    this.setCarried(true);
+  }
+
+  /** Opens or closes the NIP-RS settled write gate; flushes held intents once
+   * both gates are open. */
+  setNipRsSettled(value = true) {
+    if (this.closed || this.nipRsSettled === value) return;
+    this.nipRsSettled = value;
+    if (this.writesOpen) this.flushHeld();
+    this.emit();
+  }
+
+  /** A copy per change, so a consumer can compare snapshots by identity.
+   * Held intents are overlaid here only, never written into `this.list`. */
   snapshot = (): ActivityState => {
-    if (this.state) return this.state;
-    const view = this.held.over(this.list);
-    this.state = Object.freeze({
-      status: this.status,
-      rows: new Map(view.rows),
-      totals: view.totals,
-    });
+    if (!this.state) {
+      const view = this.held.length ? this.list.withHeld(this.held) : undefined;
+      this.state = Object.freeze({
+        status: this.status,
+        rows: view ? view.rows : new Map(this.list.rows),
+        totals: (view ?? this.list).totals,
+      });
+    }
     return this.state;
   };
 
@@ -477,21 +513,14 @@ export class ActivityStore {
     this.emit();
   }
 
-  /** Sends marks one request at a time, in the order asked: their rows change
-   * at once, and a mark the relay did not apply is undone. A `since` read
-   * afterwards brings the totals the write changed. A mark asked for before a
-   * `clear` sends nothing after it. Until the carryover settles, marks are
-   * held (`HeldMarks`) and this returns at once. */
-  send = async (intents: readonly ReadIntent[]) => {
-    if (this.closed || !intents.length) return;
-    if (!this.carried) {
-      this.held.add(intents, this.list);
-      this.emit();
-      return;
-    }
-    const epoch = this.epoch;
-    const before = intents.map((intent) => this.list.intend(intent));
-    this.emit();
+  /** Resolves once every dispatched write currently in flight has settled. */
+  whenFlushed = (): Promise<void> => this.writing.then(() => {});
+
+  private enqueueWrite(
+    epoch: number,
+    intents: readonly ReadIntent[],
+    before: readonly (ActivityRow | undefined)[],
+  ) {
     const job = async () => {
       for (let at = 0; at < intents.length; at += ACTIVITY_MAX_INTENTS) {
         if (this.closed || epoch !== this.epoch) return;
@@ -501,8 +530,53 @@ export class ActivityStore {
     };
     const result = this.writing.then(job);
     this.writing = result.catch(() => {});
-    await result;
-    void this.sync();
+    return result;
+  }
+
+  private flushHeld() {
+    const epoch = this.epoch;
+    const entries = this.held.splice(0);
+    if (!entries.length) return;
+    const intents = entries.map((entry) => entry.intent);
+    const before = entries.map((entry) =>
+      this.list.matches(entry) ? this.list.intend(entry.intent) : undefined,
+    );
+    void this.enqueueWrite(epoch, intents, before).then(() => {
+      if (!this.closed && epoch === this.epoch) void this.sync();
+    });
+  }
+
+  /** Sends marks one request at a time, in the order asked: their rows change
+   * at once, and a mark the relay did not apply is undone. Until both
+   * `carried` and `nipRsSettled` are true, intents wait in an ordered bounded
+   * queue (cap `MAX_HELD_INTENTS`, dropping oldest) and only overlay
+   * `snapshot()`, never mutating the persisted list; `send` returns right
+   * after queueing. A `since` read afterwards brings the totals the write
+   * changed. A mark asked for before a `clear` sends nothing after it. */
+  send = async (intents: readonly ReadIntent[]) => {
+    if (this.closed || !intents.length) return;
+    const epoch = this.epoch;
+    if (!this.writesOpen) {
+      for (const intent of intents) {
+        const current = this.list.rowFor(intent);
+        this.held.push({
+          intent,
+          at: current?.at,
+          previewId: current ? (current.preview?.id ?? null) : undefined,
+        });
+      }
+      if (this.held.length > MAX_HELD_INTENTS) {
+        const drop = this.held.length - MAX_HELD_INTENTS;
+        this.held.splice(0, drop);
+        this.heldDropped += drop;
+      }
+      this.emit();
+      return;
+    }
+    const before = intents.map((intent) => this.list.intend(intent));
+    this.emit();
+    await this.enqueueWrite(epoch, intents, before);
+    if (!this.closed && epoch === this.epoch) void this.sync();
   };
 
   /** Applies a live message to its rows (the contract's rule), until the
@@ -512,21 +586,13 @@ export class ActivityStore {
     if (this.list.observe(message, Math.floor(this.now() / 1000))) this.emit();
   }
 
-  /** The carryover has a known outcome for every scope: held marks go, in
-   * the order asked, and later ones go at once. */
-  settleCarryover() {
-    if (this.closed || this.carried) return;
-    this.carried = true;
-    void this.send(this.held.take());
-  }
-
-  /** Access changed: forget the list. Reads and writes in flight are dropped
-   * when they land, and the next read starts from page one. */
+  /** Access changed: forget the list and any held marks. Reads and writes in
+   * flight are dropped when they land, and the next read starts from page one. */
   clear() {
     this.epoch++;
+    this.held = [];
     this.list = new ActivityList();
     this.status = "empty";
-    this.held.clear();
     this.storage.clear();
     this.failures = 0;
     this.retryAt = 0;
@@ -537,6 +603,7 @@ export class ActivityStore {
   dispose() {
     if (this.closed) return;
     this.closed = true;
+    this.held = [];
     clearTimeout(this.retryTimer);
     this.lifetime.abort();
     this.listeners.clear();
