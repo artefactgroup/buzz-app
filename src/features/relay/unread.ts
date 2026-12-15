@@ -405,6 +405,30 @@ const previewText = (message: ChannelMessage) => {
     ? `${noun[0]?.toUpperCase()}${noun.slice(1)}`
     : `${count} ${noun}s`;
 };
+/** Only what an Inbox preview binds, so other changes to the message keep the
+ * snapshot equal. */
+const rowPreviewMentions = (row: ChannelMessage) => ({
+  content: row.content,
+  // A patch shows as raw text, so it binds no one.
+  mentions: row.diff ? [] : row.mentions,
+  ...(row.mentionReferences && !row.diff
+    ? { mentionReferences: row.mentionReferences }
+    : {}),
+  ...(row.edited ? { edited: true as const } : {}),
+  ...(row.attachmentSeams ? { attachmentSeams: row.attachmentSeams } : {}),
+});
+
+/** Folded Inbox preview and verified thread root for one retained message. */
+export type InboxMessageProjection = Readonly<{
+  rootId?: string;
+  reply?: true;
+  authorId: string;
+  workflowOwnerId?: string | undefined;
+  preview: string;
+  previewMessageId: string;
+  previewMentions: InboxItem["previewMentions"];
+  createdAt: number;
+}>;
 
 /** Rendered message order: effective ms, then event id. */
 const order = (a: RelayEvent, b: RelayEvent) =>
@@ -2193,20 +2217,6 @@ export function createUnread({
         }
         const rows = folded(channel.id);
         const rowsById = new Map(rows.map((row) => [row.id, row]));
-        // Only what a preview binds, so other changes to the message keep
-        // the snapshot equal.
-        const previewMentions = (row: ChannelMessage) => ({
-          content: row.content,
-          // A patch shows as raw text, so it binds no one.
-          mentions: row.diff ? [] : row.mentions,
-          ...(row.mentionReferences && !row.diff
-            ? { mentionReferences: row.mentionReferences }
-            : {}),
-          ...(row.edited ? { edited: true as const } : {}),
-          ...(row.attachmentSeams
-            ? { attachmentSeams: row.attachmentSeams }
-            : {}),
-        });
         // A session's top-level row shows its newest message from someone
         // else, unless that message is the root of its own thread row. This
         // mostly matches its newest evidence, but follows a relay-signed row's
@@ -2331,7 +2341,7 @@ export function createUnread({
                 : previewBody(shown.content, messageAudience(shown)),
               previewMessageId: shown.id,
               previewMentions: shownRow
-                ? previewMentions(shownRow)
+                ? rowPreviewMentions(shownRow)
                 : noMentions,
               createdAt: shown.created_at,
               ...(more.length
@@ -4480,6 +4490,31 @@ export function createUnread({
     /** The thread `event` is in for quiet-agent scopes: the root its retained
      * ancestry resolves to, else the root its tags name, else itself. */
     threadRoot: (event: EventData) => quietRoot(event),
+    /** Folded Inbox preview, verified sender attribution, and verified thread
+     * root for one retained message in `channelId`, matching `inbox()`. */
+    messageProjection(
+      channelId: string,
+      messageId: string,
+    ): InboxMessageProjection | undefined {
+      if (closed || !allowed(channelId)) return;
+      indexEvidence();
+      const entry = byId.get(messageId);
+      if (!entry || entry.channelId !== channelId) return;
+      const sender = inboxSender(entry.event);
+      const row = folded(channelId).find((item) => item.id === messageId);
+      return Object.freeze({
+        ...(entry.rootId ? { rootId: entry.rootId } : {}),
+        ...(entry.parentId ? { reply: true as const } : {}),
+        authorId: sender.authorId,
+        workflowOwnerId: sender.workflowOwnerId,
+        preview: row
+          ? previewText(row)
+          : previewBody(entry.event.content, messageAudience(entry.event)),
+        previewMessageId: entry.event.id,
+        previewMentions: row ? rowPreviewMentions(row) : noMentions,
+        createdAt: entry.event.created_at,
+      });
+    },
     /** How a retained message was classified for quiet-agent conversations:
      * `quiet`, a `mention` that still counts, or undefined when it is not an
      * agent's message there (or not retained). Sticky, like unread itself. */

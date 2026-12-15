@@ -27,6 +27,7 @@ import type { ReadMutationResult } from "./read-state";
 import type { ReadTarget } from "./read-state-model";
 import { threadReference } from "./thread-reference";
 import type {
+  InboxMessageProjection,
   ReadingHandle,
   ThreadActivitySnapshot,
   UnreadCapability,
@@ -34,6 +35,10 @@ import type {
 } from "./unread";
 
 type EventLookup = (id: string) => RelayEvent | undefined;
+type MessageProjectionLookup = (
+  channelId: string,
+  messageId: string,
+) => InboxMessageProjection | undefined;
 
 const tag = (event: RelayEvent, name: string) =>
   event.tags.find((entry) => entry[0] === name)?.[1];
@@ -172,8 +177,10 @@ function relayRead(
   item: InboxItem,
   index: RowIndex,
   isMarked: (channelId: string, messageId: string) => boolean,
+  projection?: MessageProjectionLookup,
 ): InboxItem {
-  const mention = item.mention && relayRead(item.mention, index, isMarked);
+  const mention =
+    item.mention && relayRead(item.mention, index, isMarked, projection);
   if (!readOnRelay(itemRow(item, index)) || !locallyUnread(item))
     return mention === item.mention
       ? item
@@ -181,13 +188,61 @@ function relayRead(
   const { moreUnread: _, ...rest } = item;
   // Messages marked unread on this device stay unread: the mark is device-only.
   const marked = item.messages.filter(({ id }) => isMarked(item.channelId, id));
-  if (marked.length)
+  if (marked.length) {
+    const representative = marked[0] as (typeof marked)[number];
+    const shown = marked[marked.length - 1] as (typeof marked)[number];
+    const rep = projection?.(item.channelId, representative.id);
+    if (!rep)
+      return Object.freeze({
+        ...rest,
+        messageId: representative.id,
+        unreadCount: marked.length,
+        manual: true,
+        mention,
+      });
+    const {
+      rootId: _rootId,
+      rootUnknown: _rootUnknown,
+      threadOnly: _threadOnly,
+      ...baseRest
+    } = rest;
+    const repRoot =
+      item.target.kind === "thread" ? item.target.rootId : rep.rootId;
+    const dm = item.target.kind === "channel";
+    const threadOnly =
+      dm &&
+      !!repRoot &&
+      marked.every(
+        ({ id }) => projection?.(item.channelId, id)?.rootId === repRoot,
+      );
+    const shownProjection =
+      shown.id === item.previewMessageId
+        ? undefined
+        : projection?.(item.channelId, shown.id);
     return Object.freeze({
-      ...rest,
+      ...baseRest,
+      ...(shownProjection
+        ? {
+            authorId: shownProjection.authorId,
+            workflowOwnerId: shownProjection.workflowOwnerId,
+            preview: shownProjection.preview,
+            previewMessageId: shownProjection.previewMessageId,
+            previewMentions: shownProjection.previewMentions,
+            createdAt: shownProjection.createdAt,
+          }
+        : {}),
+      messageId: representative.id,
+      ...(repRoot
+        ? { rootId: repRoot }
+        : rep.reply
+          ? { rootUnknown: true as const }
+          : {}),
+      ...(threadOnly ? { threadOnly: true as const } : {}),
       unreadCount: marked.length,
       manual: true,
       mention,
     });
+  }
   return Object.freeze({ ...rest, unreadCount: 0, manual: false, mention });
 }
 
@@ -210,6 +265,9 @@ export type ActivityUnreadOptions = Readonly<{
   store: ActivityStore;
   viewer: string;
   event: EventLookup;
+  /** Folded Inbox preview and verified root lookup from `createUnread`, so
+   * device-marked previews reuse the exact same projection as `inbox()`. */
+  projection?: MessageProjectionLookup;
 }>;
 
 /** The store's rows, indexed per channel once per change. */
@@ -325,6 +383,7 @@ function rowViews(
   base: UnreadCapability,
   rows: RelayRows,
   store: ActivityStore,
+  projection?: MessageProjectionLookup,
 ) {
   const isMarked = (channelId: string, messageId: string) =>
     !!base.attention(channelId, messageId).marked;
@@ -335,7 +394,7 @@ function rowViews(
     Object.freeze({
       ...inbox,
       items: inbox.items.map((item) =>
-        relayUnread(relayRead(item, index, isMarked), index),
+        relayUnread(relayRead(item, index, isMarked, projection), index),
       ),
     }),
   );
@@ -540,6 +599,7 @@ export function createActivityUnread({
   store,
   viewer,
   event,
+  projection,
 }: ActivityUnreadOptions): UnreadCapability {
   const rows = new RelayRows(store);
   const intents = new ActivityIntents(rows, base, event);
@@ -552,7 +612,7 @@ export function createActivityUnread({
   };
   return Object.freeze<UnreadCapability>({
     ...base,
-    ...rowViews(base, rows, store),
+    ...rowViews(base, rows, store, projection),
     reading: relayReading(base, intents, send, tagsYou),
     ...readMarks(base, intents, send),
     ...rowMarks(base, intents, send),

@@ -14,7 +14,7 @@ import {
   threadRow,
   totals,
 } from "./activity-relay-fixture";
-import { keypair, message, metadata, roster } from "./testing";
+import { keypair, message, metadata, roster, signed } from "./testing";
 import {
   decodeReadState,
   signReadState,
@@ -211,6 +211,120 @@ it("a DM message marked unread on this device stays in Activity and lights its r
       .writes()
       .filter((r) => JSON.stringify(r.body).includes("mark_unread")),
   ).toEqual([]);
+});
+
+it("a device-marked DM thread reply opens the reply even with a newer NIP-RS-unread top-level message", async () => {
+  const h = markable();
+  const dmRoot = message(h.viewer, DM, "dm root", 15);
+  const dmReply = message(h.peer, DM, "dm thread reply", 16, [
+    ["e", dmRoot.id, "", "reply"],
+  ]);
+  h.receive([dmRoot, dmReply]);
+  await h.unread.reading(DM).catchUp(dmReply.id);
+  // A newer top-level message still unread only in NIP-RS; the relay lists the DM read.
+  const dmNewer = message(h.peer, DM, "newer top-level", 18);
+  h.receive([dmNewer]);
+  expect(h.unread.inbox().items.filter(hasUnread)).toEqual([]);
+  // Mark the earlier thread reply unread on this device: Activity must open that thread.
+  await h.mark(DM, dmReply.id);
+  const [item] = h.unread.inbox().items.filter(hasUnread);
+  expect(item).toMatchObject({
+    channelId: DM,
+    unreadCount: 1,
+    manual: true,
+    messageId: dmReply.id,
+    rootId: dmRoot.id,
+    threadOnly: true,
+    preview: "dm thread reply",
+    previewMessageId: dmReply.id,
+    createdAt: 16,
+  });
+  // Marking the newer top-level message too clears threadOnly and shows the newer preview.
+  await h.mark(DM, dmNewer.id);
+  const [mixed] = h.unread.inbox().items.filter(hasUnread);
+  expect(mixed).toMatchObject({
+    channelId: DM,
+    unreadCount: 2,
+    manual: true,
+    messageId: dmReply.id,
+    rootId: dmRoot.id,
+    preview: "newer top-level",
+    previewMessageId: dmNewer.id,
+    createdAt: 18,
+  });
+  expect(mixed?.threadOnly).toBeUndefined();
+});
+
+it("a device-marked DM preview reuses folded edits and image attachment labels, and rejects non-content thread roots", async () => {
+  const h = markable();
+  const dmRoot = message(h.viewer, DM, "dm root", 15);
+  const dmReply = message(h.peer, DM, "old message", 16, [
+    ["e", dmRoot.id, "", "reply"],
+  ]);
+  const replyEdit = signed(h.peer, {
+    kind: 40003,
+    content: "corrected message",
+    created_at: 17,
+    tags: [
+      ["h", DM],
+      ["e", dmReply.id],
+    ],
+  });
+  const imageMsg = message(h.peer, DM, "", 18, [
+    ["imeta", "url https://example.org/photo.png", "m image/png"],
+  ]);
+  const reaction = signed(h.peer, {
+    kind: 7,
+    content: "+",
+    created_at: 19,
+    tags: [
+      ["h", DM],
+      ["e", dmRoot.id],
+    ],
+  });
+  const bogusReply = message(h.peer, DM, "reply to reaction", 20, [
+    ["e", reaction.id, "", "root"],
+    ["e", reaction.id, "", "reply"],
+  ]);
+  const newerTop = message(h.peer, DM, "newer top-level", 22);
+  h.receive([dmRoot, dmReply, replyEdit, imageMsg, reaction, bogusReply]);
+  await h.unread.reading(DM).catchUp(bogusReply.id);
+  h.receive([newerTop]);
+
+  // Edited marked reply shows the folded edited preview, not the superseded original.
+  await h.mark(DM, dmReply.id);
+  expect(h.unread.inbox().items.filter(hasUnread)[0]).toMatchObject({
+    channelId: DM,
+    messageId: dmReply.id,
+    rootId: dmRoot.id,
+    threadOnly: true,
+    preview: "corrected message",
+    previewMessageId: dmReply.id,
+    previewMentions: { edited: true },
+  });
+  await h.unread.markMessageRead(DM, dmReply.id);
+
+  // Image-only marked message shows "Image", not blank.
+  await h.mark(DM, imageMsg.id);
+  expect(h.unread.inbox().items.filter(hasUnread)[0]).toMatchObject({
+    channelId: DM,
+    messageId: imageMsg.id,
+    preview: "Image",
+    previewMessageId: imageMsg.id,
+  });
+  await h.unread.markMessageRead(DM, imageMsg.id);
+
+  // A reply whose root tag points at a non-content event (reaction) fails closed.
+  await h.mark(DM, bogusReply.id);
+  const [bogus] = h.unread.inbox().items.filter(hasUnread);
+  expect(bogus).toMatchObject({
+    channelId: DM,
+    messageId: bogusReply.id,
+    rootUnknown: true,
+    preview: "reply to reaction",
+  });
+  expect(bogus?.rootId).toBeUndefined();
+  expect(bogus?.threadOnly).toBeUndefined();
 });
 
 it("a reply marked unread on this device keeps its thread in Activity, though the relay lists the thread read", async () => {

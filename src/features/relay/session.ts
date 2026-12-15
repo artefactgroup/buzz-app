@@ -1829,6 +1829,7 @@ export function createRelaySession(
         store: relayActivity,
         viewer: transport?.viewer ?? "",
         event: unread.event,
+        projection: unread.messageProjection,
       })
     : unread.capability;
   /** Set once sidebar preferences exist, below. */
