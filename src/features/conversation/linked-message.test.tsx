@@ -557,10 +557,10 @@ it("prefetches a quick result silently and waits for the pointer to rest", async
   hover();
   await advance(100);
   expect(app.open()).toHaveLength(1);
-  await advance(140);
+  await advance(PREVIEW_REST_MS - 100 - 1);
   expect(anchor.hasAttribute("data-preview-loading")).toBe(false);
+  expect(screen.queryByRole("status")).toBeNull();
   await app.views[0]?.publish(ready(message(id(1))));
-  await advance(PREVIEW_REST_MS - 100 - 140 - 1);
   expect(card()).toBeNull();
   expect(anchor.hasAttribute("data-preview-loading")).toBe(false);
   await advance(1);
@@ -577,8 +577,20 @@ it("keeps slow reads inline and discards a late result after pointer leave", asy
   expect(app.views).toHaveLength(0);
   hover();
   await advance(100);
-  await advance(PREVIEW_REST_MS);
+  // The read has had 150 ms, but the pointer hasn't rested yet.
+  await advance(150);
+  expect(anchor.hasAttribute("data-preview-loading")).toBe(false);
+  await advance(PREVIEW_REST_MS - 250);
+  expect(anchor.hasAttribute("data-preview-loading")).toBe(false);
+  await advance(149);
+  expect(anchor.hasAttribute("data-preview-loading")).toBe(false);
+  expect(screen.queryByRole("status")).toBeNull();
+  await advance(1);
   expect(anchor.hasAttribute("data-preview-loading")).toBe(true);
+  await advance(449);
+  expect(screen.getByRole("status").textContent).toBe("");
+  await advance(1);
+  expect(screen.getByRole("status").textContent).toMatch(/loading/i);
   expect(card()).toBeNull();
   fireEvent.pointerLeave(anchor);
   fireEvent.mouseLeave(anchor);

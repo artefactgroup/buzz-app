@@ -49,12 +49,15 @@ export function BuzzLinkPreview({
   channelId,
   messageId,
   enabled = true,
+  requested = true,
   children = (body) => body,
 }: {
   session: RelaySession;
   channelId: string;
   messageId: string;
   enabled?: boolean;
+  /** Only a rested pointer or keyboard focus starts the feedback timers. */
+  requested?: boolean;
   children?: (body: ReactNode, loading: boolean) => ReactNode;
 }) {
   const body = usePreviewBody(
@@ -62,12 +65,12 @@ export function BuzzLinkPreview({
     channelId,
     messageId,
   );
-  const pending = enabled && !body;
+  const waiting = enabled && requested && !body;
   const [feedback, setFeedback] = useState<"silent" | "inline" | "announce">(
     "silent",
   );
   useEffect(() => {
-    if (!pending) {
+    if (!waiting) {
       setFeedback("silent");
       return;
     }
@@ -77,11 +80,12 @@ export function BuzzLinkPreview({
       clearTimeout(inline);
       clearTimeout(announce);
     };
-  }, [pending]);
+  }, [waiting]);
+  const loading = waiting && feedback !== "silent";
   return (
     <>
-      {children(body, pending && feedback !== "silent")}
-      {pending && (
+      {children(body, loading)}
+      {loading && (
         <span role="status" aria-live="polite" className="sr-only select-none">
           {feedback === "announce" && "Loading message preview"}
         </span>

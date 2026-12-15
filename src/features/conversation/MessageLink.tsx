@@ -670,6 +670,7 @@ export function MessageLink({
         channelId={preview.channelId}
         messageId={preview.messageId}
         enabled={intent === "prefetch" || previewRequested}
+        requested={previewRequested}
       >
         {renderLink}
       </BuzzLinkPreview>
