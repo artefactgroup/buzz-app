@@ -16735,6 +16735,61 @@ describe("a muted-channels watch", () => {
     expect(heard(f.run)).toEqual(["busy", "still muted"]);
   });
 
+  it("gives a missed message past the replay window once, though mutes went unknown while its Interest was busy", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const storage = memoryStorage();
+    const first = await setup({ storage, identities: [echo] });
+    const now = nowSeconds();
+    vi.setSystemTime(now * 1000);
+    first.prefer({ status: "ready", data: { muted: [channel] } });
+    await first.service.save(bot, {
+      attentionEnabled: true,
+      attention: {
+        "watch/channel": null,
+        "watch/chat": { ...chat["watch/chat"], channels: [lobby] },
+        "watch/muted": { ...chat["watch/chat"], channels: "muted" },
+      },
+    });
+    await settle();
+    first.connect(false);
+    // Missed 20 minutes ago, past the 16-minute replay window.
+    vi.setSystemTime((now + 1500) * 1000);
+    let free = () => {};
+    const f = await setup({
+      storage,
+      identities: [echo],
+      history: [posted("missed", now + 300)],
+      answer: vi
+        .fn()
+        .mockImplementationOnce(
+          () => new Promise<void>((resolve) => (free = resolve)),
+        ),
+    });
+    f.prefer({ status: "loading" });
+    // The Interest is busy with another watch.
+    f.emit({
+      events: [eventDto(message(author, lobby, "busy", nowSeconds()))],
+    });
+    await vi.waitFor(() => expect(f.run).toHaveBeenCalledOnce());
+    f.prefer({ status: "ready", data: { muted: [channel] } });
+    await vi.waitFor(() => {
+      const agent = f.service.find(bot);
+      assert.exists(agent);
+      const key = streamKey(agent.key, "watch/muted", undefined);
+      expect(readCheckpoints(storage)[key]?.through).toBeGreaterThan(now + 300);
+    });
+    f.prefer({ status: "loading", cached: true, data: { muted: [channel] } });
+    free();
+    await settle();
+    await settle();
+    expect(f.run).toHaveBeenCalledOnce();
+    f.prefer({ status: "ready", data: { muted: [channel] } });
+    await vi.waitFor(() => expect(f.run).toHaveBeenCalledTimes(2));
+    await settle();
+    await settle();
+    expect(heard(f.run)).toEqual(["busy", "missed"]);
+  });
+
   it("honors a confirmed unmute through a failed refresh, and follows mutes once they recover", async () => {
     const f = await muting();
     f.prefer({ status: "ready", data: { muted: [channel] } });
