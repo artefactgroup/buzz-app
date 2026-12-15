@@ -1,12 +1,22 @@
 import {
+  type ReactNode,
   type Ref,
   type SyntheticEvent,
   useLayoutEffect,
   useSyncExternalStore,
 } from "react";
-import { AttachmentView } from "../conversation/AttachmentView";
+import {
+  AttachmentCard,
+  AttachmentView,
+  attachmentSlot,
+  slotSize,
+} from "../conversation/AttachmentView";
 import { useConversationPresentation } from "../conversation/ConversationPresentation";
-import type { ConversationExtensions } from "../conversation/contracts";
+import type {
+  AttachmentRenderer,
+  ConversationExtensions,
+} from "../conversation/contracts";
+import type { Contribution } from "../../plugins/contributions";
 import type { ChannelMessage } from "../relay/contracts";
 import { safeMessageUrl } from "../relay/message-content";
 import type { RelaySession } from "../relay/session";
@@ -19,7 +29,7 @@ import { CollapsibleMediaGroup } from "./CollapsibleMediaGroup";
 import { mediaGroupKey, type MediaSeek } from "./collapsed-media";
 import { FileAttachment } from "./FileAttachment";
 import { MediaAttachment, type MediaPlayback } from "./MediaAttachment";
-import { RailSlot } from "./LinkPreviews";
+import type { RailItem } from "./PreviewRail";
 import { PhotoMasonry } from "./PhotoMasonry";
 import { tileRatio } from "./tile-ratio";
 import styles from "./Messages.module.css";
@@ -97,13 +107,15 @@ const handoffOf = (row: ChannelMessage, reader: boolean) =>
       : undefined;
 
 /** The message's file and audio cards for its preview rail, in the order it
- * lists them, one block each so a copied selection puts each on its own line.
- * The host's file card and the renderers that set `rail` get the small slot. */
+ * lists them. The host's own cards and the renderers that set `rail` get the
+ * small slot. `renderers` is `useAttachmentRenderers` of
+ * `extensions.attachments`. */
 export function attachmentCards({
   row,
   attachments,
   reader = false,
   extensions,
+  renderers,
   media,
   onOpenLink,
   onLent,
@@ -112,67 +124,86 @@ export function attachmentCards({
   attachments: readonly Attachment[];
   reader?: boolean;
   extensions?: ConversationExtensions | undefined;
+  renderers: readonly Contribution<AttachmentRenderer>[];
   media(url: string): string | undefined;
   onOpenLink(url: string): boolean;
   onLent?: ((lent: boolean) => void) | undefined;
-}) {
+}): RailItem[] {
   const handoff = handoffOf(row, reader);
-  return attachments.flatMap((item) => {
+  const registry = extensions?.attachments;
+  return attachments.flatMap((item): RailItem[] => {
     const url = safeMessageUrl(item.url);
     if (!url) return [];
     const attachment = { ...item, url };
     const source = media(url);
+    const host = (node: ReactNode): RailItem[] => [
+      { key: url, kind: "attachment", slot: "small", render: () => node },
+    ];
+    // Only a renderer's card has a slot to choose, and a message's rails have
+    // a large one, so no card here gets null.
+    const viewed = (
+      card: (size: ReturnType<typeof slotSize>) => ReactNode,
+    ): RailItem[] => {
+      const slot = attachmentSlot(renderers, attachment) ?? undefined;
+      return [
+        {
+          key: url,
+          kind: "attachment",
+          slot,
+          render: () => card(slotSize(slot)),
+        },
+      ];
+    };
     const file = (
-      <RailSlot key={url}>
-        <FileAttachment
-          attachment={attachment}
-          source={source}
-          onOpenLink={onOpenLink}
-        />
-      </RailSlot>
+      <FileAttachment
+        key={url}
+        attachment={attachment}
+        source={source}
+        onOpenLink={onOpenLink}
+      />
     );
     if (attachment.kind === "file")
-      return source && extensions?.attachments ? (
-        <AttachmentView
-          key={url}
-          rail
-          registry={extensions.attachments}
-          attachment={attachment}
-          source={source}
-          placement="message"
-          message={row}
-          FileCard={FileAttachment}
-          fallback={file}
-        />
-      ) : (
-        file
-      );
+      return source && registry
+        ? viewed((size) => (
+            <AttachmentCard
+              slotted
+              size={size}
+              registry={registry}
+              attachment={attachment}
+              source={source}
+              placement="message"
+              message={row}
+              FileCard={FileAttachment}
+              fallback={file}
+            />
+          ))
+        : host(file);
     if (!source || !(isProxySource(source) || isNativeMediaSource(source)))
-      return file;
+      return host(file);
     const player = (
-      <RailSlot key={url}>
-        <AudioAttachment
-          attachment={attachment}
-          source={source}
-          {...(handoff ? { handoff, onLent } : {})}
-        />
-      </RailSlot>
+      <AudioAttachment
+        key={url}
+        attachment={attachment}
+        source={source}
+        {...(handoff ? { handoff, onLent } : {})}
+      />
     );
-    return extensions?.attachments ? (
-      <AttachmentDownloadContext key={url} value={true}>
-        <AttachmentView
-          rail
-          registry={extensions.attachments}
-          attachment={attachment}
-          source={source}
-          placement="message"
-          message={row}
-          fallback={player}
-        />
-      </AttachmentDownloadContext>
-    ) : (
-      player
-    );
+    return registry
+      ? viewed((size) => (
+          <AttachmentDownloadContext value={true}>
+            <AttachmentCard
+              slotted
+              size={size}
+              registry={registry}
+              attachment={attachment}
+              source={source}
+              placement="message"
+              message={row}
+              fallback={player}
+            />
+          </AttachmentDownloadContext>
+        ))
+      : host(player);
   });
 }
 
@@ -292,6 +323,7 @@ export function MessageAttachments({
         session={session}
         attachment={{ ...attachment, url }}
         source={source}
+        preview={attachmentMedia(url, "medium")}
         thumbnail={thumbnail}
         cached={cached}
         compact={tile !== "list"}

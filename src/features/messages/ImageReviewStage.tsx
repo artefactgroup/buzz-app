@@ -1,5 +1,6 @@
 import { useImageGalleryMotion } from "./use-image-gallery-motion";
 import { useGalleryReadAhead } from "./use-gallery-read-ahead";
+import { useImageDetail } from "./use-image-detail";
 import { MIN_ZOOM, useImageViewport } from "./use-image-viewport";
 import { useMediaControls } from "./use-media-controls";
 import { Button } from "../../shared/design-system/ui/Button";
@@ -43,7 +44,8 @@ const CLICK_SLOP = 4;
 type ImageReviewStageProps = {
   attachments: readonly Attachment[];
   selectedUrl: string;
-  media(url: string): string | undefined;
+  /** `size` names a relay variant; hosts without variants ignore it. */
+  media(url: string, size?: "medium" | "large"): string | undefined;
   select(url: string): void;
   onOpenLink(url: string): boolean;
   /** The selected image's source failed to load or decode. */
@@ -84,6 +86,7 @@ export function ImageReviewStage({
   );
   const selected = attachments[selectedIndex] ?? attachments[0];
   const source = selected ? media(selected.url) : undefined;
+  const levels = selected ? detailLevels(media, selected.url) : [];
   // A press that outlives its image must not zoom any later one, even when
   // navigation returns to the same source.
   useLayoutEffect(() => {
@@ -110,7 +113,8 @@ export function ImageReviewStage({
     toggleZoomAt,
     panTo,
     constrain,
-  } = useImageViewport(stage, image, source);
+  } = useImageViewport(stage, image, source, selected?.dimensions);
+  const { shown, inspect, fail } = useImageDetail(image, stage, levels, zoom);
   const copyFeedbackVisible = copying || copyNotice !== undefined;
   const feedbackVisible = copyFeedbackVisible || downloadFeedbackVisible;
   const idle = useMediaControls(stage, source, feedbackVisible);
@@ -120,7 +124,7 @@ export function ImageReviewStage({
     stage,
     image,
     selected?.url,
-    source,
+    shown,
   );
 
   const clearCopyNoticeTimer = useCallback(() => {
@@ -134,9 +138,9 @@ export function ImageReviewStage({
   }, [clearCopyNoticeTimer]);
   const previousItem = attachments[selectedIndex - 1];
   const nextItem = attachments[selectedIndex + 1];
-  useGalleryReadAhead(image, source, [
-    nextItem && media(nextItem.url),
-    previousItem && media(previousItem.url),
+  useGalleryReadAhead(image, shown, [
+    nextItem && detailLevels(media, nextItem.url)[0],
+    previousItem && detailLevels(media, previousItem.url)[0],
   ]);
   const showCopyNotice = useCallback(
     (notice: "success" | "error") => {
@@ -162,7 +166,7 @@ export function ImageReviewStage({
       // The broker path must invoke clipboard.write synchronously in the gesture.
       // Native media instead stays in the authenticated host boundary.
       if (nativeSource && source) await copyNativeImage(source);
-      else await copyImageToClipboard(image.current);
+      else await copyImageToClipboard(image.current, source);
       if (selectedUrlRef.current === copiedUrl) showCopyNotice("success");
     } catch {
       if (selectedUrlRef.current === copiedUrl) showCopyNotice("error");
@@ -317,7 +321,7 @@ export function ImageReviewStage({
           ...(departing && departing.url !== selected.url ? [departing] : []),
           {
             url: selected.url,
-            source,
+            source: shown,
             transform:
               zoom === 1
                 ? "none"
@@ -337,10 +341,19 @@ export function ImageReviewStage({
               aria-describedby={current ? zoomHint : undefined}
               aria-hidden={!current || undefined}
               draggable={false}
-              onLoad={current ? constrain : undefined}
+              onLoad={
+                current
+                  ? () => {
+                      constrain();
+                      inspect();
+                    }
+                  : undefined
+              }
               onError={
                 current
-                  ? () => item.source && onImageError?.(item.source)
+                  ? () => {
+                      if (!fail() && source) onImageError?.(source);
+                    }
                   : undefined
               }
               style={{ transform: item.transform }}
@@ -482,4 +495,19 @@ export function ImageReviewStage({
       </div>
     </MediaContextMenu>
   );
+}
+
+/** The files the stage can draw for `url`, smallest first. A host without
+ * relay variants maps every size to the same source. */
+function detailLevels(
+  media: ImageReviewStageProps["media"],
+  url: string,
+): string[] {
+  const source = media(url);
+  const medium = media(url, "medium");
+  const large = media(url, "large");
+  if (!source) return [];
+  return medium && large && medium !== source
+    ? [medium, large, source]
+    : [source];
 }

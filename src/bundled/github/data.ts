@@ -3,6 +3,18 @@ import type { GitHubReference } from "./references";
 
 export type Branch = { label: string; url?: string | undefined };
 
+export type ChangeBreakdownEntry = {
+  label: "code" | "tests" | "docs";
+  additions: number;
+  deletions: number;
+};
+
+export type ChangeFact = {
+  additions: number;
+  deletions: number;
+  breakdown?: readonly ChangeBreakdownEntry[] | undefined;
+};
+
 export type GitHubDetails = {
   title: string;
   body: string;
@@ -24,12 +36,7 @@ export type GitHubDetails = {
   mergedByUrl?: string | undefined;
   facts: [
     string,
-    (
-      | string
-      | number
-      | { additions: number; deletions: number }
-      | { head: Branch; base: Branch }
-    ),
+    string | number | ChangeFact | { head: Branch; base: Branch },
   ][];
 };
 export type BranchData = {

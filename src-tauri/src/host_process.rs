@@ -118,6 +118,15 @@ impl ToolCredentials {
     }
 }
 
+/// What a running process holds until it has exited; each releases on drop.
+#[derive(Default)]
+struct Leases {
+    /// Holds managed deletion back while an attachment read runs.
+    _read: Option<crate::host_files::FileReadLease>,
+    /// Keeps the managed version it runs from installed.
+    _version: Option<crate::managed_lease::VersionLease>,
+}
+
 #[derive(Clone, Default)]
 pub(crate) struct HostProcesses {
     inner: Arc<Mutex<Registry>>,
@@ -165,7 +174,15 @@ impl HostProcesses {
         on_event: Channel<ProcessEvent>,
     ) -> Result<u64, String> {
         self.start_guarded(
-            page, plugin, program, command, credential, on_event, None, false, None,
+            page,
+            plugin,
+            program,
+            command,
+            credential,
+            on_event,
+            Leases::default(),
+            false,
+            None,
         )
     }
     #[allow(clippy::too_many_arguments)]
@@ -177,7 +194,7 @@ impl HostProcesses {
         mut command: Command,
         credential: Option<Issued>,
         on_event: Channel<ProcessEvent>,
-        read_lease: Option<crate::host_files::FileReadLease>,
+        leases: Leases,
         claude_hooks: bool,
         launch: Option<ProtectedLaunch>,
     ) -> Result<u64, String> {
@@ -316,7 +333,7 @@ impl HostProcesses {
             drop(registry);
             // The child and all output readers have actually settled. Release before
             // Exit so a caller awaiting its complete byte snapshot can then delete.
-            drop(read_lease);
+            drop(leases);
             if !reloaded {
                 let _ = on_event.send(ProcessEvent::Exit {
                     code: status.and_then(|status| status.code()),
@@ -466,11 +483,11 @@ pub(crate) async fn plugin_host_process_spawn<R: tauri::Runtime>(
     let page = processes.page();
     let plugin = id.clone();
     let grants_revision = revision.clone();
-    let (declared, registry, policies) = with_manager(manager, move |manager| {
+    let (declared, registry, policies, manager) = with_manager(manager, move |manager| {
         let registry = manager.storage_root().to_path_buf();
         let policies = manager.managed_policy_paths();
         declared_process(&manager, &id, &grants_revision, &process_id)
-            .map(|declared| (declared, registry, policies))
+            .map(|declared| (declared, registry, policies, manager))
     })
     .await?;
     if args.len() > 256 || args.iter().any(|arg| arg.contains('\0')) {
@@ -513,12 +530,25 @@ pub(crate) async fn plugin_host_process_spawn<R: tauri::Runtime>(
     };
     let store = controls.as_ref().map(|root| root.join("artifacts"));
     // Native engines can be hundreds of MB; read/hash/copy off the async runtime.
-    let program = tauri::async_runtime::spawn_blocking(move || {
+    let (program, version_lease) = tauri::async_runtime::spawn_blocking(move || {
         if let Some(store) = store {
-            protected_program_path(&descriptor, || resources, &store)
-        } else {
-            program_path(&descriptor, || resources, &launch_path, version.as_deref())
+            return protected_program_path(&descriptor, || resources, &store)
+                .map(|program| (program, None));
         }
+        if let Some(managed) = &descriptor.managed {
+            let version = version
+                .as_deref()
+                .ok_or("A managed process needs a version")?;
+            let root = crate::managed::root(&managed.dir)?;
+            return crate::managed_lease::VersionLease::program(
+                &root,
+                &descriptor,
+                version,
+                manager,
+            )
+            .map(|(program, lease)| (program, Some(lease)));
+        }
+        program_path(&descriptor, || resources, &launch_path).map(|program| (program, None))
     })
     .await
     .map_err(|_| "Artifact preparation failed")??;
@@ -672,7 +702,10 @@ pub(crate) async fn plugin_host_process_spawn<R: tauri::Runtime>(
         command,
         credential,
         on_event,
-        read_lease,
+        Leases {
+            _read: read_lease,
+            _version: version_lease,
+        },
         claude_hooks,
         launch,
     )
@@ -1377,15 +1410,9 @@ fn program_path(
     declared: &HostProcess,
     resources: impl FnOnce() -> Option<PathBuf>,
     path: &OsStr,
-    version: Option<&str>,
 ) -> Result<PathBuf, String> {
     if let Some(artifact) = &declared.artifact {
         return verify_artifact(artifact);
-    }
-    if let Some(managed) = &declared.managed {
-        let version = version.ok_or("A managed process needs a version")?;
-        let root = crate::managed::root(&managed.dir)?;
-        return crate::managed::program(&root, managed, &declared.program, version);
     }
     if declared.chosen {
         return resolve_chosen(&declared.program, path).ok_or_else(|| {
@@ -1414,7 +1441,7 @@ fn protected_program_path(
     if !declared.bundled {
         return Err("Protected processes require a declared artifact or bundled executable".into());
     }
-    program_path(declared, resources, OsStr::new(""), None)
+    program_path(declared, resources, OsStr::new(""))
 }
 
 /// The rest of a path written `~/…`, or on Windows also `~\…`.

@@ -263,7 +263,12 @@ it("offers ordinary media feedback uploads only for a scoped writable session", 
   ).resolves.toMatchObject({
     type: "image/png",
   });
-  expect(uploadAttachment).toHaveBeenCalledWith(file, expect.any(AbortSignal));
+  expect(uploadAttachment).toHaveBeenCalledWith(
+    file,
+    expect.any(AbortSignal),
+    undefined,
+    "attachment",
+  );
   const { scope: _scope, ...withoutScope } = transport;
   const unscoped = createRelaySession(withoutScope);
   const readOnly = createRelaySession({

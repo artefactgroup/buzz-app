@@ -632,6 +632,67 @@ it("reads a private pull request with gh as one checklist, without the public AP
   expect(fetch).not.toHaveBeenCalled();
 });
 
+it("breaks down pull request Changes into code, tests, and docs", async () => {
+  const gh = vi.fn(async () =>
+    pullData({
+      additions: 420,
+      deletions: 85,
+      changedFiles: 8,
+      files: {
+        pageInfo: { hasNextPage: false },
+        nodes: [
+          { path: "src/app.ts", additions: 90, deletions: 25 },
+          { path: "src/latest.ts", additions: 20, deletions: 5 },
+          { path: "requirements.txt", additions: 10, deletions: 5 },
+          { path: "infra/main.tf", additions: 20, deletions: 10 },
+          { path: "src/app.test.ts", additions: 120, deletions: 20 },
+          { path: "tests/fixtures/sample.md", additions: 40, deletions: 5 },
+          { path: "app/FooTest.kt", additions: 50, deletions: 5 },
+          { path: "README.md", additions: 30, deletions: 4 },
+          { path: "docs/guide.mdx", additions: 40, deletions: 6 },
+        ],
+      },
+    }),
+  ) as unknown as GitHubCli;
+  render(<GitHubPanel target={pull} close={() => {}} gh={gh} />);
+  await screen.findByRole("heading", { name: "Private change #9" });
+  const changes = screen.getByText("Changes").parentElement;
+  expect(changes).toHaveTextContent("+420 / −85");
+  expect(changes).toHaveTextContent("code +140 −45");
+  expect(changes).toHaveTextContent("tests +210 −30");
+  expect(changes).toHaveTextContent("docs +70 −10");
+});
+
+it("omits the Changes breakdown when the file list is truncated or incomplete", async () => {
+  for (const files of [
+    {
+      pageInfo: { hasNextPage: true },
+      nodes: [{ path: "src/app.ts", additions: 100, deletions: 30 }],
+    },
+    {
+      pageInfo: { hasNextPage: false },
+      nodes: [{ path: "src/app.ts", additions: 100, deletions: 30 }, null],
+    },
+  ]) {
+    const gh = vi.fn(async () =>
+      pullData({
+        additions: 420,
+        deletions: 85,
+        changedFiles: 120,
+        files,
+      }),
+    ) as unknown as GitHubCli;
+    const { unmount } = render(
+      <GitHubPanel target={pull} close={() => {}} gh={gh} />,
+    );
+    await screen.findByRole("heading", { name: "Private change #9" });
+    const changes = screen.getByText("Changes").parentElement;
+    expect(changes).toHaveTextContent("+420 / −85");
+    expect(changes).not.toHaveTextContent("code");
+    unmount();
+  }
+});
+
 it("falls back to public data when gh is unavailable, and says why private links fail", async () => {
   vi.stubGlobal(
     "fetch",

@@ -1738,6 +1738,112 @@ test("upgrades across windows and rejects stale writes and refresh completion", 
   ).toEqual({ preference: null, checkpoint: null });
 });
 
+test("continues relay sync after a projection upgrade and starts over for a new query", async ({
+  page,
+  storageUrl,
+}) => {
+  await open(page, storageUrl);
+  const result = await page.evaluate(async () => {
+    const reads = [];
+    const upsert = (id) => ({
+      type: "upsert",
+      artifactId: id,
+      event: {
+        id: `revision-${id}`,
+        pubkey: "a".repeat(64),
+        created_at: 1,
+        sig: "",
+        kind: 45010,
+        content: "{}",
+        tags: [
+          ["ar", "1"],
+          ["d", id],
+          ["h", "channel"],
+          ["type", "test.task"],
+          ["op", "create"],
+        ],
+      },
+    });
+    const reader = (changes, checkpoint) => ({
+      async delta(_query, position) {
+        reads.push({ delta: position });
+        return {
+          startedAt: "2026-12-01T00:00:00.000001Z",
+          overlapSeconds: 120,
+          changes,
+          nextCursor: null,
+          checkpoint,
+        };
+      },
+      async current(_query, artifactIds) {
+        reads.push({ current: artifactIds });
+        return { startedAt: "2026-12-01T00:00:00.000002Z", changes: [] };
+      },
+    });
+    const sync = (collection, checkpoint) =>
+      window.artifactTest
+        .reconcile(
+          reader([upsert("task")], checkpoint),
+          collection,
+          "test.task",
+          new AbortController().signal,
+        )
+        .then(
+          () => "synced",
+          (e) => e.message,
+        );
+    const byChannel = {
+      version: 2,
+      project: ({ record }) => [
+        { index: "channel", value: record.channelId ?? "", order: record.id },
+      ],
+    };
+    const open = (owner, overrides) =>
+      window.artifactTest.open("viewer", "relay", owner, overrides);
+
+    await sync(open("kept"), "first");
+    reads.length = 0;
+    const upgraded = open("kept", byChannel);
+    await sync(upgraded, "second");
+    const kept = reads.splice(0);
+    const page = await upgraded.page({ index: "channel", value: "channel" });
+
+    const moved = open("moved");
+    const old = await moved.beginRefresh("old query");
+    await moved.completeRefresh(old, {
+      expected: null,
+      next: JSON.stringify({ protocol: "incremental-v1", checkpoint: "old" }),
+    });
+    const strict = await sync(moved, "unused");
+    reads.length = 0;
+    const rebound = open("moved", byChannel);
+    await sync(rebound, "rebound");
+    return {
+      kept,
+      keptCheckpoint: await upgraded.checkpoint(),
+      page: page.entries.map((entry) => entry.record.id),
+      strict,
+      rebound: reads,
+      reboundCheckpoint: await rebound.checkpoint(),
+      confirmed: await rebound.beginRefresh("old query").then(
+        () => "unexpected",
+        (e) => e.message,
+      ),
+    };
+  });
+  const progress = (checkpoint) =>
+    JSON.stringify({ protocol: "incremental-v1", checkpoint });
+  expect(result).toEqual({
+    kept: [{ delta: { checkpoint: "first" } }],
+    keptCheckpoint: progress("second"),
+    page: ["task"],
+    strict: "Artifact collection query changed",
+    rebound: [{ delta: {} }, { current: ["task"] }],
+    reboundCheckpoint: progress("rebound"),
+    confirmed: "Artifact collection query changed",
+  });
+});
+
 test("purges one identity and relay across collections", async ({
   page,
   storageUrl,

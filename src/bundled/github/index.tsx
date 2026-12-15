@@ -76,7 +76,9 @@ import { createPanelMemory, type PanelMemory } from "./panel-memory";
 import { PullFiles } from "./PullFiles";
 import { PullConversation } from "./PullConversation";
 import { GitHubSettings } from "./GitHubSettings";
+import { showGitHubCards, subscribeGitHubCards } from "./card-preference";
 import { openGitHubLinksInBuzz } from "./link-preference";
+import { openLinksInBrowser } from "../../features/browser/link-preference";
 import { CodeRailCard, CodePanel } from "./CodePreview";
 import { createCodeReader, parseCodeLink } from "./code";
 
@@ -113,7 +115,9 @@ export const apply: PluginModule["apply"] = (ctx) => {
     ),
     deferUntilShown: true,
     matches: (target) =>
-      openGitHubLinksInBuzz() && !!parseGitHubReference(target),
+      !openLinksInBrowser() &&
+      openGitHubLinksInBuzz() &&
+      !!parseGitHubReference(target),
     component: (props: PanelProps) => {
       const channelId = props.context?.channelId;
       return (
@@ -182,14 +186,47 @@ export const apply: PluginModule["apply"] = (ctx) => {
   // A line link gets a card with its lines in the message's preview rail; a
   // whole-file link only its label. Opening either shows the file in the
   // panel.
-  ctx.conversation.registerLinkPreview({
-    id: "code",
-    title: "Code viewer",
-    matches: (url) => !!parseCodeLink(url)?.lines,
-    rail: true,
-    // Code is a picture of the thing, so it prefers the large slot.
-    sizes: () => ({ small: true, large: { aspect: 1.6 }, prefer: "large" }),
-    component: (props) => <CodeRailCard {...props} reader={code} />,
+  ctx.effect(() => {
+    let registration: ReturnType<typeof ctx.inject> | undefined;
+    let pending = Promise.resolve();
+    let disposed = false;
+    const sync = () => {
+      pending = pending
+        .catch(() => {})
+        .then(async () => {
+          const enabled = !disposed && showGitHubCards();
+          if (enabled && registration) return;
+          if (!enabled) {
+            const current = registration;
+            registration = undefined;
+            await current?.dispose();
+            return;
+          }
+          registration = ctx.inject(["conversation"], (scope) => {
+            scope.conversation.registerLinkPreview({
+              id: "code",
+              title: "Code viewer",
+              matches: (url) => !!parseCodeLink(url)?.lines,
+              rail: true,
+              // Code is a picture of the thing, so it prefers the large slot.
+              sizes: () => ({
+                small: true,
+                large: { aspect: 1.6 },
+                prefer: "large",
+              }),
+              component: (props) => <CodeRailCard {...props} reader={code} />,
+            });
+          });
+        });
+    };
+    const stop = subscribeGitHubCards(sync);
+    sync();
+    return () => {
+      disposed = true;
+      stop();
+      sync();
+      return pending;
+    };
   });
   ctx.panels.register({
     id: "code",
@@ -199,7 +236,10 @@ export const apply: PluginModule["apply"] = (ctx) => {
       icon: () => <FileCodeIcon size={16} />,
     },
     deferUntilShown: true,
-    matches: (target) => openGitHubLinksInBuzz() && !!parseCodeLink(target),
+    matches: (target) =>
+      !openLinksInBrowser() &&
+      openGitHubLinksInBuzz() &&
+      !!parseCodeLink(target),
     component: (props: PanelProps) => <CodePanel {...props} reader={code} />,
   });
   ctx.conversation.registerChatMenu(({ session, channelId }) => (
@@ -847,6 +887,32 @@ function ObjectPanel({
                             <span className={styles.deletions}>
                               −{value.deletions}
                             </span>
+                            {!!value.breakdown?.length && (
+                              <span className={styles.changeBreakdown}>
+                                {value.breakdown.map((entry, index) => (
+                                  <span
+                                    key={entry.label}
+                                    className={styles.changeBreakdownItem}
+                                  >
+                                    {index > 0 && (
+                                      <span
+                                        className={styles.changeBreakdownSep}
+                                        aria-hidden="true"
+                                      >
+                                        ·
+                                      </span>
+                                    )}
+                                    {entry.label}{" "}
+                                    <span className={styles.additions}>
+                                      +{entry.additions}
+                                    </span>{" "}
+                                    <span className={styles.deletions}>
+                                      −{entry.deletions}
+                                    </span>
+                                  </span>
+                                ))}
+                              </span>
+                            )}
                           </>
                         )}
                       </dd>

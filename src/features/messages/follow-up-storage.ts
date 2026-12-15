@@ -29,6 +29,11 @@ export type SavedFollowUp = FollowUpMessage & {
   id: string;
   createdAt: number;
   sending?: true;
+  /** Recovered from an interrupted send: only its own Send publishes it.
+   * Saved with `sending: true`, so builds that predate this field still
+   * refuse to publish it; this build reads it as held, not sending.
+   * "sending" while its own Send runs, so a failed Send keeps the hold. */
+  held?: true | "sending";
 };
 export type FollowUpHandoff = {
   id: string;
@@ -36,6 +41,9 @@ export type FollowUpHandoff = {
   recipients: readonly string[];
   complete?: true;
   owner?: string;
+  /** Written by builds that mark each row they may still deliver, so
+   * Recover needs no handoff owner check for it. */
+  marked?: true;
 };
 const prefix = "follow-up:";
 export const followUpRecovery = (id: string) => ({
@@ -97,7 +105,7 @@ export function followUpStorage(scope: string) {
           throw new Error(
             "A saved queued message could not be read. Its saved copy has been kept.",
           );
-        records.push(value);
+        records.push(value.held === true ? notSending(value) : value);
       }
       return records.sort(
         (a, b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id),
@@ -113,18 +121,28 @@ export function followUpStorage(scope: string) {
       const saved = readView<unknown>(scope, key(id), null);
       if (!valid(saved))
         throw new Error("The saved queued message is unavailable.");
-      if (
-        !writeView(scope, key(id), { ...saved, sending: sending || undefined })
-      )
+      // A held row keeps its saved mark, and its hold if the send fails.
+      const held = saved.held ? (sending ? "sending" : true) : undefined;
+      const next = { ...saved, sending: sending || !!held || undefined, held };
+      if (!writeView(scope, key(id), next))
+        throw new Error("Could not save queued message delivery. Try again.");
+    },
+    /** Holds an interrupted send for its own Send, in one write. */
+    hold(id: string) {
+      const saved = readView<unknown>(scope, key(id), null);
+      if (!valid(saved))
+        throw new Error("The saved queued message is unavailable.");
+      if (!writeView(scope, key(id), { ...saved, sending: true, held: true }))
         throw new Error("Could not save queued message delivery. Try again.");
     },
     isSending(id: string) {
-      return (
-        readView<SavedFollowUp | null>(scope, key(id), null)?.sending === true
-      );
+      const saved = readView<SavedFollowUp | null>(scope, key(id), null);
+      return saved?.sending === true && saved.held !== true;
     },
     save(value: SavedFollowUp) {
-      if (!writeView(scope, key(value.id), value))
+      const saved =
+        value.held === true ? { ...value, sending: true as const } : value;
+      if (!writeView(scope, key(value.id), saved))
         throw new Error(
           "Could not save the queued message. Your draft has been kept.",
         );
@@ -148,7 +166,9 @@ export function followUpStorage(scope: string) {
         ((value as FollowUpHandoff).owner !== undefined &&
           typeof (value as FollowUpHandoff).owner !== "string") ||
         ((value as FollowUpHandoff).complete !== undefined &&
-          (value as FollowUpHandoff).complete !== true)
+          (value as FollowUpHandoff).complete !== true) ||
+        ((value as FollowUpHandoff).marked !== undefined &&
+          (value as FollowUpHandoff).marked !== true)
       )
         throw new Error("Queued message ordering is unavailable. Try again.");
       return value as FollowUpHandoff;
@@ -187,6 +207,9 @@ export function followUpStorage(scope: string) {
   };
 }
 
+function notSending({ sending: _, ...value }: SavedFollowUp): SavedFollowUp {
+  return value;
+}
 function strings(value: unknown): value is string[] {
   return (
     Array.isArray(value) && value.every((item) => typeof item === "string")
@@ -210,6 +233,7 @@ function valid(value: unknown): value is SavedFollowUp {
     typeof v.text === "string" &&
     (v.forward === undefined || !!forwardReference(v.forward)) &&
     (v.sending === undefined || v.sending === true) &&
+    (v.held === undefined || v.held === true || v.held === "sending") &&
     Number.isFinite(v.createdAt) &&
     strings(v.recipients) &&
     (v.explicitRecipientIds === undefined ||

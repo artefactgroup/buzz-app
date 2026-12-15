@@ -1213,3 +1213,46 @@ it("hides a revealed floating toolbar when a side workspace mounts over it", asy
     vi.unstubAllGlobals();
   }
 });
+
+it("places the floating toolbar from the first attachment that draws, past a hidden blank one", () => {
+  pointerMedia();
+  vi.stubGlobal("requestAnimationFrame", () => 1);
+  vi.stubGlobal("cancelAnimationFrame", () => {});
+  const show = vi.fn();
+  HTMLElement.prototype.showPopover = show;
+  HTMLElement.prototype.hidePopover = vi.fn();
+  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(
+    function (this: HTMLElement) {
+      if (this.hidden) return new DOMRect(0, 0, 0, 0);
+      if (this.hasAttribute("data-message-scroller"))
+        return new DOMRect(0, 100, 400, 600);
+      return new DOMRect(20, 140, 200, 40);
+    },
+  );
+  function FilesRow() {
+    const rowRef = useRef<HTMLDivElement>(null);
+    return (
+      <div data-message-scroller="">
+        <div ref={rowRef} data-testid="row">
+          <div data-message-attachments="">
+            <div hidden />
+            <div>notes.md</div>
+          </div>
+          <MessageActionBar rowRef={rowRef} copyText={() => "notes.md"} />
+        </div>
+      </div>
+    );
+  }
+  try {
+    render(<FilesRow />);
+    const row = screen.getByTestId("row");
+    fireEvent.pointerEnter(row);
+    fireEvent.pointerOver(screen.getByText("notes.md"));
+    expect(row.hasAttribute("data-actions-revealed")).toBe(true);
+    expect(show).toHaveBeenCalled();
+  } finally {
+    Reflect.deleteProperty(HTMLElement.prototype, "showPopover");
+    Reflect.deleteProperty(HTMLElement.prototype, "hidePopover");
+    vi.unstubAllGlobals();
+  }
+});

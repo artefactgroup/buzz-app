@@ -41,6 +41,8 @@ it("uploads exact bytes through the selected broker and returns frozen named met
   const result = await brokerUpload("/api/relay/selected", origin)(
     file,
     new AbortController().signal,
+    undefined,
+    "attachment",
   );
   expect(fetcher).toHaveBeenCalledWith(
     "/api/relay/selected/upload",
@@ -48,6 +50,7 @@ it("uploads exact bytes through the selected broker and returns frozen named met
       method: "POST",
       credentials: "same-origin",
       body: file,
+      headers: expect.objectContaining({ "X-Buzz-Upload-Usage": "attachment" }),
     }),
   );
   expect(result).toEqual({ ...descriptor, name: "report.pdf" });

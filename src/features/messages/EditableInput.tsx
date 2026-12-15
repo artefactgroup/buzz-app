@@ -184,6 +184,14 @@ const arrowDirections: Partial<
   ArrowUp: "up",
   ArrowDown: "down",
 };
+/** An empty inline image, as ProseMirror's own separator, that gives the
+ * browser a caret position before a token that starts a line. */
+function lineStartSeparator() {
+  const separator = document.createElement("img");
+  separator.className = "ProseMirror-separator";
+  separator.alt = "";
+  return separator;
+}
 /** The source offsets of the line edges, between line breaks, around `offset`. */
 function lineBounds(text: string, offset: number) {
   const end = text.indexOf("\n", offset);
@@ -1070,16 +1078,28 @@ export function EditableInput({
               }),
             );
           }
-          state.doc.descendants((node, pos) => {
-            if (
-              node.type.name === "token" &&
-              from < to &&
-              from <= pos &&
-              to >= pos + node.nodeSize
-            )
+          state.doc.descendants((node, pos, parent, index) => {
+            if (node.type.name !== "token") return;
+            if (from < to && from <= pos && to >= pos + node.nodeSize)
               ranges.push(
                 Decoration.node(pos, pos + node.nodeSize, {
                   "data-editor-selected": "",
+                }),
+              );
+            // Browsers have no caret position between a line break and an
+            // uneditable node: a caret before a token that starts a line is
+            // drawn and typed into on the line above in WebKit, and after the
+            // token in Chromium. ProseMirror gives a token that ends a line
+            // the same separator.
+            const before = index > 0 ? parent?.child(index - 1) : undefined;
+            if (
+              before?.type === composerSchema.nodes.hard_break ||
+              before?.text?.endsWith("\n")
+            )
+              ranges.push(
+                Decoration.widget(pos, lineStartSeparator, {
+                  side: -1,
+                  key: "line-start-separator",
                 }),
               );
           });

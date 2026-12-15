@@ -2,7 +2,10 @@
 // their replies. goose owns the sessions; nothing here writes them. What each
 // session said is kept while the app runs, so a later read exports only the
 // sessions goose updated since, and what settled is kept in the usage cache
-// for the next time the app starts.
+// for the next time the app starts. A read lists only the sessions with a
+// message since the last listing the app made while running, so it pages
+// through goose's history once per start and then about once a day, not on
+// every read.
 import {
   promptMessage,
   promptSections,
@@ -29,6 +32,14 @@ const HARNESS = "goose";
  * keeps the time to the second, so a message saved in the same second as an
  * export would leave the time unchanged. */
 const SETTLE_MS = 2_000;
+/** How far before the last listing a read lists again. goose dates a message
+ * when it starts and saves it when it ends, so a long reply saved after a
+ * listing can be dated before it; goose's own were seen up to 92 s late. */
+const RELIST_MS = 30 * 60_000;
+/** How long a listing lasts before a read lists the whole period again, so
+ * a session goose changed in a way the listing by last message cannot show,
+ * such as one forked with old messages, counts within a day. */
+const RELIST_ALL_MS = 24 * 3_600_000;
 
 const object = (value: unknown): Json | undefined =>
   value !== null && typeof value === "object" && !Array.isArray(value)
@@ -155,6 +166,14 @@ type Workspace = {
   /** Per community's cache, every agent that has read with it: the agents
    * whose sessions it keeps in full. */
   members: Map<UsageCache, Set<string>>;
+  /** The listing this run made, kept in memory only. Its rule: every
+   * session in `folders` with a message from `since` to `before` is in
+   * `reads` as goose last listed it. A read lists again only from `before`,
+   * less `RELIST_MS`; anything that breaks the rule drops it (`forget`). */
+  listed?: Listed | undefined;
+  /** Changes when `reads` loses sessions its listing held, so a read under
+   * way then does not take that listing over. */
+  epoch: number;
   /** The read under way, from `since`, which every agent's read from then
    * or later shares meanwhile; it stops once all of them are cancelled. */
   reading?:
@@ -169,16 +188,27 @@ type Workspace = {
     | undefined;
 };
 type Saved = Pick<Read, "owner" | "session" | "marker">;
+/** A listing a read left: the sessions in `folders` with a message from
+ * `since` to `before`, as listed again since the whole period was at
+ * `whole`. */
+type Listed = Readonly<{
+  folders: string;
+  since: number;
+  before: number;
+  whole: number;
+}>;
 /** Per history, so a plugin that reloads starts over. */
 const cache = new WeakMap<GooseHistory, Map<string, Workspace>>();
 
-/** Brings `state` up to date with goose's listing of `workspaces`: only the
- * sessions new or updated since the last read are exported again. */
+/** Brings `state` up to date with goose's listing of `workspaces` from
+ * `from`: only the sessions new or updated since the last read are exported
+ * again. Resolves to when the listing is final before: the read's start,
+ * or the last message of a session goose may still be saving to. */
 async function refresh(
   history: GooseHistory,
   workspaces: readonly string[],
   state: Workspace,
-  since: number,
+  from: number,
   signal: AbortSignal,
   save: (sessionId: string, read: Read) => void,
 ) {
@@ -189,12 +219,13 @@ async function refresh(
   };
   const { rows, messages } = await history.workspace(
     workspaces,
-    since,
+    from,
     (row) => !kept(row),
     signal,
   );
+  let before = startedAt;
   // Into what earlier reads found: sessions outside this read's range stay
-  // for a wider one.
+  // for a wider one, and those listed before stay as they were.
   for (const row of rows) {
     const messagesRead = messages.get(row.sessionId);
     if (!messagesRead) continue;
@@ -207,7 +238,9 @@ async function refresh(
     };
     state.reads.set(row.sessionId, read);
     if (read.settled) save(row.sessionId, read);
+    else before = Math.min(before, row.lastAt);
   }
+  return before;
 }
 
 /** The settled sessions the usage cache kept under `key`; a full one
@@ -229,12 +262,20 @@ async function restore(state: Workspace, key: string, usage: UsageCache) {
     const known = state.reads.get(sessionId);
     const at = Number(stamp);
     // A marker newer than the full session drops, so the session is exported.
-    if (known?.marker && !value.marker && at < known.at)
+    if (known?.marker && !value.marker && at < known.at) {
       state.reads.delete(sessionId);
-    else if (!known || (known.marker && !value.marker))
+      forget(state);
+    } else if (!known || (known.marker && !value.marker))
       state.reads.set(sessionId, { at, settled: true, ...value });
   }
   return markers;
+}
+
+/** Drops `state`'s listing, as `reads` no longer holds all of it: the next
+ * read lists the whole period. */
+function forget(state: Workspace) {
+  state.listed = undefined;
+  state.epoch += 1;
 }
 
 /** The sessions kept under `key` in `history`. */
@@ -245,6 +286,7 @@ function workspaceOf(history: GooseHistory, key: string) {
     reads: new Map(),
     restored: new WeakMap(),
     members: new Map(),
+    epoch: 0,
   };
   workspaces.set(key, state);
   return state;
@@ -350,6 +392,7 @@ async function listing(
       current.reads.delete(sessionId);
       dropped = true;
     }
+  if (dropped) forget(current);
   if (dropped && current.reading)
     await abortable(
       current.reading.done.catch(() => {}),
@@ -378,30 +421,69 @@ async function listing(
   if (!reading || reading.stop.signal.aborted || reading.since > since) {
     const stop = new AbortController();
     const targets = new Set<UsageCache>();
+    const member = (target: UsageCache, read: Read) =>
+      !!read.owner && !!current.members.get(target)?.has(read.owner);
     const saveSettled = (sessionId: string, read: Read) => {
       for (const target of targets)
-        save(
-          target,
-          sessionId,
-          read,
-          !!read.owner && !!current.members.get(target)?.has(read.owner),
-        );
+        save(target, sessionId, read, member(target, read));
     };
+    // Lists only what is new since the last listing, when it covers the
+    // period and the same folders and lists the whole period daily; else
+    // the whole period.
+    const startedAt = Date.now();
+    const folders = JSON.stringify([...paths].sort());
+    const prior =
+      current.listed &&
+      current.listed.since <= since &&
+      current.listed.folders === folders &&
+      startedAt - current.listed.whole < RELIST_ALL_MS
+        ? current.listed
+        : undefined;
+    // From the last listing's end even when this read wants less, so the
+    // listing it leaves still holds all of the period it claims.
+    const from = prior
+      ? Math.max(prior.since, prior.before - RELIST_MS)
+      : since;
+    const epoch = current.epoch;
+    const last = current.listed;
     const started: NonNullable<Workspace["reading"]> = {
       readers: 0,
       since,
       stop,
       targets,
-      done: refresh(
-        history,
-        paths,
-        current,
-        since,
-        stop.signal,
-        saveSettled,
-      ).finally(() => {
-        if (current.reading === started) current.reading = undefined;
-      }),
+      done: refresh(history, paths, current, from, stop.signal, saveSettled)
+        .then((before) => {
+          // Memory lost sessions since: the listing no longer holds.
+          if (current.epoch !== epoch) return;
+          const mine: Listed = {
+            folders,
+            since: prior?.since ?? since,
+            before,
+            whole: prior?.whole ?? startedAt,
+          };
+          // Another read of the same folders listed meanwhile: memory holds
+          // both, so it holds the wider period, to the earlier of their ends
+          // (each holds back for sessions goose was still saving to).
+          const other = current.listed;
+          const listed: Listed =
+            other && other !== last && other.folders === folders
+              ? {
+                  folders,
+                  since: Math.min(other.since, mine.since),
+                  before: Math.min(other.before, mine.before),
+                  // The side that reaches back further was listed whole
+                  // then; the other covers less of the period.
+                  whole:
+                    other.since === mine.since
+                      ? Math.max(other.whole, mine.whole)
+                      : (other.since < mine.since ? other : mine).whole,
+                }
+              : mine;
+          current.listed = listed;
+        })
+        .finally(() => {
+          if (current.reading === started) current.reading = undefined;
+        }),
     };
     current.reading = reading = started;
   }

@@ -248,6 +248,7 @@ export function harnessKit(sources: Sources): HarnessKit {
         agent.owner,
         channel,
         signal,
+        agent.pubkey,
       );
       // Where the host placed it: a harness built on the kit needs no
       // placement code of its own.

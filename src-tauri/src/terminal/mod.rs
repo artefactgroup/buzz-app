@@ -110,6 +110,9 @@ impl Terminals {
         // return before an admitted spawn is accounted for and terminated, and
         // an already revoked owner cannot create another process.
         let mut state = self.lock()?;
+        if state.stopped {
+            return Err("Terminal service has stopped".into());
+        }
         if state.owners.get(owner).is_none_or(|owner| owner.closed) {
             return Err("Terminal owner has closed".into());
         }
@@ -174,6 +177,24 @@ impl Terminals {
             handles(owner, entry)
         };
         self.stop_sessions(sessions)
+    }
+
+    /// Reserve an automatic relaunch without letting a terminal spawn race it.
+    #[cfg(any(target_os = "macos", all(test, unix)))]
+    pub(crate) fn stop_admission_if_idle(&self) -> bool {
+        let Ok(mut state) = self.lock() else {
+            return false;
+        };
+        if state.stopped
+            || state
+                .owners
+                .values()
+                .any(|owner| !owner.sessions.is_empty())
+        {
+            return false;
+        }
+        state.stopped = true;
+        true
     }
 
     pub(crate) fn shutdown(&self) -> Result<(), String> {

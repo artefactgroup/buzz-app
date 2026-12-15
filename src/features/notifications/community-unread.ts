@@ -33,7 +33,14 @@ export function observeCommunityUnread(
   communityOrigin: string,
   publish: (state: CommunityUnread | undefined, sampled?: boolean) => void,
   gates?: UnreadGates,
-  known = false,
+  {
+    known = false,
+    excludeMuted = false,
+  }: Readonly<{
+    known?: boolean;
+    /** The Dock dot excludes muted rows, even those marked unread. */
+    excludeMuted?: boolean;
+  }> = {},
 ) {
   let closed = false;
   type Watch = {
@@ -67,7 +74,9 @@ export function observeCommunityUnread(
     const stale = known && snapshot.freshness === "stale";
     const counted = !stale && (!known || snapshot.coverage === "observed");
     const unread =
-      counted && rowUnread(snapshot, dms.has(watch.id), muted.has(watch.id));
+      counted &&
+      !(excludeMuted && muted.has(watch.id)) &&
+      rowUnread(snapshot, dms.has(watch.id), muted.has(watch.id));
     const attention = counted
       ? ((snapshot.row ?? snapshot).attentionCount ?? 0)
       : 0;
@@ -352,7 +361,7 @@ export function createCommunityUnreads(
         communityDestination(id).url,
         (state, complete) => set(id, state, complete),
         gates,
-        true,
+        { known: true },
       );
     }
   };

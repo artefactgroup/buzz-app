@@ -489,7 +489,9 @@ it("Focus judges each community's conversations in that community, whatever is s
 function observeKnown(fake: ReturnType<typeof fakeSession>) {
   const publish = vi.fn<(state: CommunityUnread | undefined) => void>();
   cleanups.push(
-    observeCommunityUnread(fake.session, viewer, one, publish, undefined, true),
+    observeCommunityUnread(fake.session, viewer, one, publish, undefined, {
+      known: true,
+    }),
   );
   return () => publish.mock.lastCall?.[0];
 }
@@ -553,7 +555,7 @@ it("stops listening to the live connection when disposed", () => {
     one,
     () => {},
     undefined,
-    true,
+    { known: true },
   );
   expect(fake.live.size).toBe(1);
   stop();

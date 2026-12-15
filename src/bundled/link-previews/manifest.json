@@ -3,6 +3,6 @@
   "name": "Link previews",
   "apiVersion": 1,
   "description": "Show a card with a web page's title, description and image below messages that link to it.",
-  "discovery": { "category": "communication", "tags": ["messaging"] },
+  "discovery": { "category": "messaging", "tags": ["messaging"] },
   "host": { "publicPages": true, "publicImages": true }
 }

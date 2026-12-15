@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 // The browser build swaps a fixture for the pairing screen the mobile card shows.
-const PAIRING_CARD = "src/bundled/pairing/MobileApp.tsx";
+const PAIRING_CARD = "src/features/pairing/MobileApp.tsx";
 const PAIRING_IMPORT = 'import { PairingSettings } from "./PairingSettings";';
 
 // Text only the Diagnostics tools render. A release bundle has none of it and

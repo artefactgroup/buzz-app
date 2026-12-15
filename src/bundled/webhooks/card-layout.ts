@@ -4,7 +4,7 @@ export const CARD_LAYOUT_SCHEMA = "card-layout";
 export const CARD_ICONS = ["pagerduty", "datadog"] as const;
 export const ACCENTS = ["danger", "warning", "success", "neutral"] as const;
 
-const MAX_MESSAGE_DATA = 16 * 1024;
+export const MAX_MESSAGE_DATA = 16 * 1024;
 const MAX_BLOCKS = 20;
 const MAX_URL = 2048;
 

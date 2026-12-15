@@ -512,6 +512,12 @@ it("addresses one installed plugin only within Plugins settings", () => {
   expect(parseOpenTarget(target)).toEqual(target);
   expect(() => parseOpenTarget({ ...target, section: "profile" })).toThrow();
   expect(() => parseOpenTarget({ ...target, pluginId: "../bad" })).toThrow();
+  const slot = { ...target, secretSlot: "api-key" };
+  expect(parseOpenTarget(slot)).toEqual(slot);
+  expect(() =>
+    parseOpenTarget({ ...slot, pluginId: undefined, section: "plugins" }),
+  ).toThrow();
+  expect(() => parseOpenTarget({ ...slot, secretSlot: "API key" })).toThrow();
   expect(() =>
     parseOpenTarget({
       ...target,

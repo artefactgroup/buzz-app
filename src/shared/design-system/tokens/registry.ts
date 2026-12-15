@@ -742,14 +742,14 @@ export const ROLE_GROUPS: RoleGroup[] = [
         token: "icon-status-progress",
         variable: "--icon-status-progress",
         pointsAt: "amber-10 light / amber-10 dark",
-        use: "In-progress task icons, paired with a distinct shape and accessible status label. Not text.",
+        use: "In-progress status icons, paired with a distinct shape and accessible status label. Not text.",
         status: "core",
       },
       {
         token: "icon-status-complete",
         variable: "--icon-status-complete",
         pointsAt: "green-10 light / green-10 dark",
-        use: "Completed task icons, paired with a checkmark and accessible status label. Not text.",
+        use: "Completed status icons, paired with a checkmark and accessible status label. Not text.",
         status: "core",
       },
       {
@@ -1277,7 +1277,7 @@ export const ROLE_GROUPS: RoleGroup[] = [
         token: "--text-navigation-unread",
         variable: "--text-navigation-unread",
         pointsAt: "neutral-navigation-unread light / neutral-12 dark",
-        use: "Unread sidenav labels and notification numerals: neutral-800 and Semibold.",
+        use: "Unread sidenav labels and notification numerals: neutral-800; labels pair it with --type-weight-unread (bold).",
         status: "proposed",
       },
       {
@@ -1404,28 +1404,28 @@ export const ROLE_GROUPS: RoleGroup[] = [
         token: "surface-status-success",
         variable: "--surface-status-success",
         pointsAt: "citrus step 9",
-        use: "Completed task fill, paired with text-on-status-success.",
+        use: "Completed status fill, paired with text-on-status-success.",
         status: "core",
       },
       {
         token: "surface-status-danger",
         variable: "--surface-status-danger",
         pointsAt: "red light step 11",
-        use: "Failed task fill, paired with text-on-status.",
+        use: "Failed status fill, paired with text-on-status.",
         status: "core",
       },
       {
         token: "text-on-status-success",
         variable: "--text-on-status-success",
         pointsAt: "citrus ink",
-        use: "Foreground on solid Citrus completed task status.",
+        use: "Foreground on solid Citrus completed status.",
         status: "core",
       },
       {
         token: "text-on-status",
         variable: "--text-on-status",
         pointsAt: "white",
-        use: "Foreground on solid failed task status.",
+        use: "Foreground on solid failed status.",
         status: "core",
       },
       {
@@ -1711,6 +1711,13 @@ export const ROLE_GROUPS: RoleGroup[] = [
         variable: "--bg-media-glass",
         pointsAt: "black 35% + 24px blur + 150% saturation",
         use: "Floating video-preview controls in either app mode; static fill during hover and press.",
+        status: "core",
+      },
+      {
+        token: "media-caption",
+        variable: "--bg-media-caption",
+        pointsAt: "black 60%",
+        use: "Glass behind white captions, including over bright images.",
         status: "core",
       },
       {
@@ -2088,10 +2095,12 @@ export const TYPE_RAMPS = [
   {
     id: "weight",
     name: "Weight",
-    description: "400 for reading, 500 for labels and structure.",
+    description:
+      "400 for reading, 500 for labels and structure. 700 only for unread navigation labels.",
     steps: [
       { step: 400, job: "reading", value: "400" },
       { step: 500, job: "structure", value: "500" },
+      { step: 700, job: "unread navigation", value: "700" },
     ],
   },
 ];
@@ -2333,8 +2342,8 @@ export const BLUR = [
 /** The entire exception list. Everything else points at a ramp step. */
 export const EXCEPTIONS = [
   {
-    name: "--bg-media-glass, --border-media-glass, --text-on-media, --bg-media-track",
-    why: "Media preview glass remains black at 35% with a white 10% rim and white icons in either app mode; the unplayed track remains white at 16%. These paired values preserve the video beneath it.",
+    name: "--bg-media-glass, --bg-media-caption, --border-media-glass, --text-on-media, --bg-media-track",
+    why: "Media preview glass remains black at 35% with a white 10% rim and white icons in either app mode; the unplayed track remains white at 16%. Caption glass uses 60% black to keep white text readable over white images.",
   },
   {
     name: "text-on-accent, text-on-inverse, and the four status pairings",

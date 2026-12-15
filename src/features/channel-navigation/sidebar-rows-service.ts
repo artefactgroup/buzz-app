@@ -36,6 +36,24 @@ export type SidebarRowSortModifier = Readonly<{
    */
   compare: (a: SidebarRow, b: SidebarRow) => number;
 }>;
+export type SidebarRowMenuGroup = Readonly<{
+  id: string;
+  label: string;
+}>;
+/**
+ * Items sharing a group path (outermost first) form nested submenus at the
+ * first item's position at each level. Host items come first, then
+ * contributions by key, each in returned order. At each level, the first
+ * member supplies the label; the trigger uses the first descendant icon that
+ * renders and is absent if all fail. Groups are keyed by parent path, so the
+ * same id under two parents makes two separate submenus. A group with a single
+ * action flattens into its enclosing menu, and items with an invalid group
+ * path stay flat at the top level. A throwing contribution adds nothing and a
+ * failed item hides only itself. Grouping grants no control over another
+ * item's action or label.
+ */
+export type SidebarRowMenuItem = SidebarSectionAction &
+  Readonly<{ group?: readonly SidebarRowMenuGroup[] }>;
 export type SidebarRowContribution = Readonly<{
   version: 1;
   id: string;
@@ -49,13 +67,15 @@ export type SidebarRowContribution = Readonly<{
   sortModifiers?: readonly SidebarRowSortModifier[];
   /** Items for a row's menu, after Mute, in the sidebar and the channel
    * header. Asked each time the menu renders. */
-  menuItems?: (row: SidebarRow) => readonly SidebarSectionAction[];
+  menuItems?: (row: SidebarRow) => readonly SidebarRowMenuItem[];
 }>;
 export type RegisteredSidebarRows = Contribution<SidebarRowContribution>;
 export type SidebarRows = Readonly<{
   version: 1;
   /** Present and true on hosts that apply `sortModifiers` in the Sort menu. */
   readonly sortModifiers?: true;
+  /** Present and true on hosts that honor a row menu item's `group`. */
+  readonly menuGroups?: true;
   snapshot: () => readonly RegisteredSidebarRows[];
   subscribe: (listener: () => void) => () => void;
   settled?: () => boolean;
@@ -74,6 +94,7 @@ const idPattern = /^[a-z0-9][a-z0-9._-]*$/;
 export class SidebarRowsService extends Service implements SidebarRows {
   readonly version = 1 as const;
   readonly sortModifiers = true as const;
+  readonly menuGroups = true as const;
   private readonly contributions;
   private source: readonly RegisteredSidebarRows[] = [];
   private ordered: readonly RegisteredSidebarRows[] = [];
@@ -197,6 +218,25 @@ export function pluginRowSectionKey(
   return sectionKey.startsWith("group:") ? sectionKey.slice(6) : "";
 }
 
+function normalizeGroupPath(
+  group: SidebarRowMenuItem["group"],
+): readonly SidebarRowMenuGroup[] | undefined {
+  if (!Array.isArray(group) || group.length === 0) return undefined;
+  const path: SidebarRowMenuGroup[] = [];
+  for (const segment of group) {
+    if (
+      !segment ||
+      typeof segment.id !== "string" ||
+      !idPattern.test(segment.id) ||
+      typeof segment.label !== "string" ||
+      !segment.label.trim()
+    )
+      return undefined;
+    path.push({ id: segment.id, label: segment.label });
+  }
+  return path;
+}
+
 /** Each contribution's valid menu items for a row; a throwing or invalid
  * contribution adds none. */
 export function sidebarRowMenuItems(
@@ -221,12 +261,93 @@ export function sidebarRowMenuItems(
               (item, index, valid) =>
                 valid.findIndex((other) => other.id === item.id) === index,
             )
-            .map((item) => ({ ...item, key: `${entry.key}/${item.id}` }))
+            .map(({ group, ...item }: SidebarRowMenuItem) => ({
+              ...item,
+              key: `${entry.key}/${item.id}`,
+              group: normalizeGroupPath(group),
+            }))
         : [];
     } catch {
       return [];
     }
   });
+}
+
+export type SidebarRowMenuLayoutNode<T> =
+  | Readonly<{ kind: "item"; item: T }>
+  | Readonly<{
+      kind: "submenu";
+      pathKey: string;
+      label: string;
+      members: readonly T[];
+      children: readonly SidebarRowMenuLayoutNode<T>[];
+    }>;
+
+type MutableRowMenuGroup<T> = {
+  kind: "group";
+  pathKey: string;
+  label: string;
+  members: T[];
+  children: (MutableRowMenuGroup<T> | { kind: "leaf"; item: T })[];
+  byId: Map<string, MutableRowMenuGroup<T>>;
+};
+
+export function sidebarRowMenuLayout<
+  T extends { group?: readonly SidebarRowMenuGroup[] | undefined },
+>(entries: readonly T[]): readonly SidebarRowMenuLayoutNode<T>[] {
+  const root: MutableRowMenuGroup<T> = {
+    kind: "group",
+    pathKey: "",
+    label: "",
+    members: [],
+    children: [],
+    byId: new Map(),
+  };
+  for (const item of entries) {
+    let parent = root;
+    for (const segment of item.group ?? []) {
+      let node = parent.byId.get(segment.id);
+      if (!node) {
+        node = {
+          kind: "group",
+          pathKey: parent.pathKey
+            ? `${parent.pathKey}/${segment.id}`
+            : segment.id,
+          label: segment.label,
+          members: [],
+          children: [],
+          byId: new Map(),
+        };
+        parent.byId.set(segment.id, node);
+        parent.children.push(node);
+      }
+      node.members.push(item);
+      parent = node;
+    }
+    parent.children.push({ kind: "leaf", item });
+  }
+  const finish = (
+    node: MutableRowMenuGroup<T>,
+  ): SidebarRowMenuLayoutNode<T>[] => {
+    const out: SidebarRowMenuLayoutNode<T>[] = [];
+    for (const child of node.children) {
+      if (child.kind === "leaf") {
+        out.push({ kind: "item", item: child.item });
+      } else if (child.members.length < 2) {
+        out.push(...finish(child));
+      } else {
+        out.push({
+          kind: "submenu",
+          pathKey: child.pathKey,
+          label: child.label,
+          members: child.members,
+          children: finish(child),
+        });
+      }
+    }
+    return out;
+  };
+  return finish(root);
 }
 
 export function sidebarRowSortModes(entries: readonly RegisteredSidebarRows[]) {

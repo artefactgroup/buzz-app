@@ -2,6 +2,7 @@ import { beforeEach, afterEach, assert, expect, it, vi } from "vitest";
 import { connectSignedTransport } from "./transport";
 import { createOutbox, PublishNotSent, PublishRejected } from "./outbox";
 import { hostSigner } from "./testing";
+import { retryRead } from "./read-retry";
 
 const filters = [{ kinds: [0], limit: 1 }];
 beforeEach(() => {
@@ -13,6 +14,37 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 const signer = () => hostSigner();
+it("a signed read with an authorization outage pauses other reads", async () => {
+  const fetcher = vi.fn(
+    async () =>
+      new Response("authorization unavailable\n", {
+        status: 503,
+        headers: { "Retry-After": "3" },
+      }),
+  );
+  vi.stubGlobal("fetch", fetcher);
+  const transport = await connectSignedTransport(
+    signer(),
+    "https://outage.example.org",
+    "relay",
+  );
+  await expect(transport.query(filters)).rejects.toMatchObject({ status: 503 });
+  assert.exists(transport.searchProfiles);
+  await expect(
+    transport.searchProfiles(
+      "Alex",
+      1,
+      0,
+      new AbortController().signal,
+      "foreground",
+    ),
+  ).rejects.toMatchObject({
+    status: 429,
+    retryAfterMs: 3000,
+  });
+  expect(fetcher).toHaveBeenCalledTimes(1);
+});
+
 it("signed reads/writes share cooldown across constructor recreation; viewer/community are independent", async () => {
   const identity = signer();
   const fetcher = vi.fn(async (_url: string, init?: RequestInit) => {
@@ -77,6 +109,30 @@ it("signed reads/writes share cooldown across constructor recreation; viewer/com
   expect(fetcher).toHaveBeenCalledTimes(4);
   expect(fetcher.mock.lastCall?.[1]?.body).toBe(JSON.stringify(event));
 });
+it.each([
+  ["filter refusal", '{"error":"invalid filters: unsupported combination"}', 1],
+  ["edge failure", "<html>Bad request</html>", 4],
+] as const)(
+  "sends a finite read %s the expected number of times",
+  async (_kind, body, attempts) => {
+    const request = vi.fn(async () => new Response(body, { status: 400 }));
+    const transport = await connectSignedTransport(
+      hostSigner(undefined, request),
+      "https://read-refusal.test",
+      "relay",
+    );
+    const pending = retryRead(
+      (signal) => transport.query(filters, signal),
+      new AbortController().signal,
+    );
+    const failure = expect(pending).rejects.toMatchObject({ status: 400 });
+
+    await vi.advanceTimersByTimeAsync(7_000);
+    await failure;
+
+    expect(request).toHaveBeenCalledTimes(attempts);
+  },
+);
 it("explicit quota rejection is retryable; missing response stays unknown with no transparent resend", async () => {
   const identity = signer();
   const transport = await connectSignedTransport(

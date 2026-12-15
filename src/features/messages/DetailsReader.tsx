@@ -10,6 +10,7 @@ import { useChannelWindow, useRowProfiles } from "../relay/react";
 import type { RelaySession } from "../relay/session";
 import { useComposerScope } from "./composer-overlay";
 import { LinkPreviews } from "./LinkPreviews";
+import { useAttachmentRenderers } from "../conversation/AttachmentView";
 import {
   attachmentCards,
   inRail,
@@ -76,6 +77,7 @@ function ReaderAttachments({
 }) {
   const { session, extensions, canOpenLink, onOpenMediaReview } =
     useConversation();
+  const renderers = useAttachmentRenderers(extensions?.attachments);
   const { groups, drawn } = useReaderAttachments(
     message,
     extensions,
@@ -93,6 +95,7 @@ function ReaderAttachments({
     attachments: groups.filter(inRail).flat(),
     reader: true,
     extensions,
+    renderers,
     media,
     onOpenLink,
   });

@@ -181,7 +181,7 @@ it.each([
   },
 );
 
-it("exposes sortModifiers capability and applies stacked modifiers stably while skipping broken ones", async () => {
+it("exposes sortModifiers and menuGroups capabilities and applies stacked modifiers stably while skipping broken ones", async () => {
   const root = new Context();
   root.provide("pluginStatus", {
     isActive: () => true,
@@ -189,6 +189,7 @@ it("exposes sortModifiers capability and applies stacked modifiers stably while 
   });
   const registry = new SidebarRowsService(root);
   expect(registry.sortModifiers).toBe(true);
+  expect(registry.menuGroups).toBe(true);
   const fiber = root
     .extend({ pluginOwner: { id: "example.plugin", revision: "one" } })
     .plugin((ctx) => {

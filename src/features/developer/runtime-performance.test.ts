@@ -208,3 +208,212 @@ it("releases a failed setup and preserves JSON encoding failures", async () => {
   });
   expect(vi.getTimerCount()).toBe(0);
 });
+
+it.each([
+  { stopAt: 400, elapsedMs: 400, expired: false },
+  { stopAt: 1400, elapsedMs: 1000, expired: true },
+])(
+  "returns the held window when collected at $stopAt ms",
+  async ({ stopAt, elapsedMs, expired }) => {
+    let tool!: AddedTool;
+    const lifetime = new AbortController();
+    registerPerformanceTool(
+      {
+        addTool: (value) => {
+          tool = value;
+        },
+        subscribe: () => () => {},
+      },
+      lifetime.signal,
+    );
+    const call = async (
+      args: Record<string, unknown>,
+      pubkey = "test-caller",
+    ) =>
+      JSON.parse(
+        (await tool.call({ pubkey } as BuzzClient, {}, args)) as string,
+      );
+
+    try {
+      await expect(call({ ledger_hold_ms: 600001 })).rejects.toThrow(
+        "ledger_hold_ms",
+      );
+      const start = call({ duration_ms: 1000, ledger_hold_ms: 1000 });
+      runtimePerformance.tally("work", "items", 100);
+      await vi.advanceTimersByTimeAsync(1000);
+      const initial = await start;
+      const id = initial.nextHold.id;
+      expect(initial.tallies).toEqual({ work: { items: 100 } });
+      await expect(call({})).rejects.toThrow("ledger_hold_id");
+      await expect(
+        call({ ledger_hold_id: id }, "other-caller"),
+      ).rejects.toThrow("ledger_hold_id");
+      await expect(call({ ledger_hold_id: "wrong" })).rejects.toThrow(
+        "ledger_hold_id",
+      );
+
+      const outer = runtimePerformance.begin("work");
+      await vi.advanceTimersByTimeAsync(10);
+      const inner = runtimePerformance.begin("work");
+      await vi.advanceTimersByTimeAsync(20);
+      runtimePerformance.end(inner);
+      const child = runtimePerformance.begin("child");
+      await vi.advanceTimersByTimeAsync(15);
+      runtimePerformance.end(child);
+      runtimePerformance.end(outer);
+      runtimePerformance.tally("work", "items", 2);
+      runtimePerformance.tally("work", "items");
+      runtimePerformance.tallyMax("work", "largest", 8);
+      runtimePerformance.tallyMax("work", "largest", 6);
+
+      await vi.advanceTimersByTimeAsync(stopAt - 45);
+      await expect(
+        call({ ledger_hold_id: id }, "other-caller"),
+      ).rejects.toThrow("ledger_hold_id");
+      const overlapping = expired ? call({ duration_ms: 1000 }) : undefined;
+      if (overlapping) {
+        await expect(
+          call({ ledger_hold_id: id, ledger_hold_ms: 1000 }),
+        ).rejects.toThrow("already running");
+      }
+      const report = await call({ ledger_hold_id: id });
+      expect(report).toMatchObject({
+        elapsedMs,
+        sessionId: initial.sessionId,
+        pageStartedAt: initial.pageStartedAt,
+        hold: { id, requestedMs: 1000, expired },
+        timeLedger: {
+          valid: true,
+          outermost: { count: 1, totalMs: 45, maxMs: 45 },
+          groups: {
+            work: {
+              count: 1,
+              totalMs: 45,
+              selfMs: 30,
+              maxSelfMs: 20,
+              nested: 1,
+            },
+            child: { count: 1, totalMs: 15, selfMs: 15 },
+          },
+          open: 0,
+          abandoned: 0,
+        },
+        tallies: { work: { items: 3, largest: 8 } },
+      });
+      expect(Date.parse(report.endedAt) - Date.parse(report.startedAt)).toBe(
+        elapsedMs,
+      );
+      expect(JSON.stringify(report)).not.toContain("test-caller");
+      if (overlapping) {
+        await vi.advanceTimersByTimeAsync(1000);
+        expect((await overlapping).tallies).toEqual({});
+      }
+      await expect(call({ ledger_hold_id: id })).rejects.toThrow(
+        "No ledger hold",
+      );
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      lifetime.abort();
+    }
+  },
+);
+
+it("reports unfinished spans and discards a hold when the plugin stops", async () => {
+  const metrics = createRuntimePerformance();
+  const lifetime = new AbortController();
+  const subscribe = () => () => {};
+  const pending = metrics.capture(1000, subscribe, [lifetime.signal], {
+    hold: { ms: 600000, lifetime: lifetime.signal },
+  });
+  const parent = metrics.begin("parent");
+  metrics.begin("child");
+  metrics.end(parent);
+  const unfinished = metrics.begin("unfinished");
+  await vi.advanceTimersByTimeAsync(1000);
+  const report = await pending;
+  expect(report.timeLedger).toMatchObject({
+    valid: false,
+    open: 1,
+    abandoned: 1,
+  });
+  metrics.end(unfinished);
+  expect(metrics.begin("held")).toBeDefined();
+  lifetime.abort();
+  expect(vi.getTimerCount()).toBe(0);
+  expect(metrics.begin("idle")).toBeUndefined();
+  expect(() =>
+    metrics.capture(1000, subscribe, [], { holdId: report.nextHold?.id ?? "" }),
+  ).toThrow("No ledger hold");
+});
+
+it("excludes work after a hold deadline while its timer is still pending", async () => {
+  const metrics = createRuntimePerformance();
+  const lifetime = new AbortController();
+  const subscribe = () => () => {};
+  const now = performance.now.bind(performance);
+  let delay = 0;
+  vi.spyOn(performance, "now").mockImplementation(() => now() + delay);
+  const pending = metrics.capture(1000, subscribe, [], {
+    hold: { ms: 1000, lifetime: lifetime.signal },
+  });
+  await vi.advanceTimersByTimeAsync(1000);
+  const { nextHold } = await pending;
+  const frame = metrics.begin("work");
+  metrics.tally("work", "items");
+
+  // Let the clock pass the deadline before JavaScript can run its timer.
+  delay = 1200;
+  metrics.end(frame);
+  expect(metrics.begin("late")).toBeUndefined();
+  metrics.tally("work", "items");
+  const report = await metrics.capture(1000, subscribe, [], {
+    holdId: nextHold?.id ?? "",
+  });
+  expect(report).toMatchObject({
+    elapsedMs: 1000,
+    visibility: { visibleMs: 1000, hiddenMs: 0 },
+    hold: { expired: true },
+    tallies: { work: { items: 1 } },
+    timeLedger: { valid: false, open: 1 },
+  });
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+it("includes queued Long Tasks inside the window when collection closes it", async () => {
+  vi.stubGlobal(
+    "PerformanceObserver",
+    class {
+      static supportedEntryTypes = ["longtask"];
+      observe() {}
+      disconnect() {}
+      takeRecords() {
+        return [
+          { startTime: 900, duration: 50 },
+          { startTime: 1050, duration: 60 },
+          { startTime: 1350, duration: 100 },
+        ];
+      }
+    },
+  );
+  try {
+    const metrics = createRuntimePerformance();
+    const lifetime = new AbortController();
+    const subscribe = () => () => {};
+    const pending = metrics.capture(1000, subscribe, [], {
+      hold: { ms: 1000, lifetime: lifetime.signal },
+    });
+    await vi.advanceTimersByTimeAsync(1400);
+    const { nextHold } = await pending;
+    const report = await metrics.capture(1000, subscribe, [], {
+      holdId: nextHold?.id ?? "",
+    });
+    expect(report.mainThread.longTasks).toEqual({
+      supported: true,
+      count: 1,
+      totalMs: 60,
+      maxMs: 60,
+    });
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});

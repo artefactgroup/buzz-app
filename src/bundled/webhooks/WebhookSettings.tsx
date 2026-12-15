@@ -50,6 +50,7 @@ import {
   latestIntegrationSources,
   ownerLabel,
 } from "./integrations";
+import { MessageDataPreview } from "./MessageDataPreview";
 import { summarizePagerDutyFilter } from "./pagerduty-filter";
 import { parseSubscription, SUBSCRIPTION_TYPE } from "./subscriptions";
 import styles from "./Webhooks.module.css";
@@ -296,6 +297,7 @@ function EditExpressions({
   gateway,
   relay,
   id,
+  provider,
   settings,
   onSaved,
   reload,
@@ -303,6 +305,7 @@ function EditExpressions({
   gateway: Gateway;
   relay: string;
   id: string;
+  provider: string;
   settings: IntegrationSettings;
   onSaved: (settings: unknown) => void;
   reload: () => Promise<IntegrationSettings>;
@@ -426,11 +429,15 @@ function EditExpressions({
       />
       <Expression
         label="Message data expression"
-        description="Optional. A card layout for the message."
+        description="Optional. A CEL expression that returns a card layout."
         rows={draft.expressions.messageData ? 10 : 2}
         value={draft.expressions.messageData}
         disabled={locked}
         onChange={edit("messageData")}
+      />
+      <MessageDataPreview
+        provider={provider}
+        expression={draft.expressions.messageData}
       />
       <Expression
         label="Group id expression"
@@ -729,11 +736,17 @@ function Form({
           />
           <Expression
             label="Message data expression"
-            description="Optional. A card layout for the message; see the plugin's README."
+            description="Optional. A CEL expression that returns a card layout."
             rows={expressions.messageData ? 10 : 2}
             value={expressions.messageData}
             disabled={locked}
             onChange={edit("messageData")}
+          />
+          <MessageDataPreview
+            key={providerId}
+            active={advanced}
+            provider={providerId}
+            expression={expressions.messageData}
           />
           {grouped && (
             <Expression
@@ -965,6 +978,7 @@ function IntegrationDetail({
               gateway={gateway}
               relay={relay}
               id={integration.id}
+              provider={integration.provider ?? ""}
               settings={settings}
               onSaved={onSaved}
               reload={reload}

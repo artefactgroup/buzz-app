@@ -204,6 +204,26 @@
   text-align: right;
   overflow-wrap: anywhere;
 }
+.changeBreakdown {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  column-gap: var(--space-1h);
+  row-gap: var(--space-half);
+  margin-top: var(--space-half);
+  color: var(--text-subtle);
+  font-variant-numeric: tabular-nums;
+}
+.changeBreakdownItem {
+  white-space: nowrap;
+}
+.changeBreakdownItem .additions,
+.changeBreakdownItem .deletions {
+  font-weight: normal;
+}
+.changeBreakdownSep {
+  margin-inline-end: var(--space-1h);
+}
 .branch,
 .branchLabel {
   font-family: var(--font-system-mono);

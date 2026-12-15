@@ -17,7 +17,7 @@ import { type AgentStore, localStore } from "../../features/agents/store";
 import { memoryStorage } from "../../features/agents/test-fakes";
 import { assignConversationFolder } from "../../features/agents/conversation-folders";
 import { messageTokenTags } from "../../features/messages/message-tokens";
-import { ownerReads } from "../../features/agents/reads";
+import { ownerReads, readyAgentReads } from "../../features/agents/reads";
 import type { MemoryEntry } from "../../features/agents/memory";
 import type {
   Agent,
@@ -86,6 +86,7 @@ function setup(
   canvas?: { content: string; pubkey?: string },
   repositories?: (scope: string | undefined) => string,
   seam?: GatewaySeam,
+  readyReads?: ConstructorParameters<typeof PiRuntime>[10],
 ) {
   let submissions = 0;
   const host = fakeHost({
@@ -172,7 +173,7 @@ function setup(
     undefined,
     storage,
     seam,
-    undefined,
+    readyReads,
     () => relay.snapshot().scope,
   );
   const published: { kind: number; content: string; tags: string[][] }[] = [];
@@ -2144,9 +2145,13 @@ it("refuses the turn of a conversation whose folder is gone, naming the folder",
   expect(published.at(-1)?.content).toContain("/repos/worktree");
 });
 
-/** Reads that wait for Buzz to be back, as `readyOwnerReads` does. */
-function waitingReads(runtime: PiRuntime) {
+/** Reads for `setup` to pass to `PiRuntime`: they answer at once until
+ * `wait`, then wait for Buzz to be back, as `readyAgentReads` does. */
+function waitingReads() {
   const back = deferred<void>();
+  let held = Promise.resolve();
+  const runtime: { reads?: (key: string) => ReturnType<PiRuntime["reads"]> } =
+    {};
   const readyReads = vi.fn(
     async (
       _agent: unknown,
@@ -2154,25 +2159,39 @@ function waitingReads(runtime: PiRuntime) {
       _channel: string | undefined,
       _what?: string,
     ) => {
-      await back.promise;
-      return runtime["reads"](self);
+      await held;
+      return runtime.reads?.(self);
     },
   );
-  Object.assign(runtime, { readyReads });
-  return { readyReads, back: () => back.resolve() };
+  return {
+    readyReads,
+    back: () => back.resolve(),
+    bind: (pi: PiRuntime) => (runtime.reads = (key) => pi["reads"](key)),
+    wait: () => {
+      held = back.promise;
+      readyReads.mockClear();
+    },
+  };
 }
 
 it("starts a turn while Buzz reconnects in its folder, and routes one that comes then once it is back", async () => {
   const placed = deferred<{ seen: number }>();
-  const { deliver, host, storage, published, desktop, link, runtime } = setup({
-    place: () => placed.promise,
-  });
+  const { readyReads, back, bind, wait } = waitingReads();
+  const { deliver, host, storage, published, desktop, link, runtime } = setup(
+    { place: () => placed.promise },
+    [],
+    undefined,
+    undefined,
+    undefined,
+    readyReads,
+  );
+  bind(runtime);
   Object.assign(desktop, { resolveDirectory: folders() });
   await assign(storage);
   // Taken in while Buzz is connected; it starts while Buzz reconnects.
   const first = deliver({ type: "mention", event: reply("2", "@Pi look") });
   await vi.waitFor(() => expect(host.requests("place")).toHaveLength(1));
-  const { readyReads, back } = waitingReads(runtime);
+  wait();
   link.status = "connecting";
   placed.resolve({ seen: 0 });
   await first.run;
@@ -2198,11 +2217,20 @@ it("starts a turn while Buzz reconnects in its folder, and routes one that comes
 });
 
 it("answers a Solo chat that writes while Buzz reconnects in its own conversation", async () => {
-  const { deliver, host, storage, desktop, link, runtime, solo } = setup();
+  const { readyReads, back, bind, wait } = waitingReads();
+  const { deliver, host, storage, desktop, link, runtime, solo } = setup(
+    {},
+    [],
+    undefined,
+    undefined,
+    undefined,
+    readyReads,
+  );
+  bind(runtime);
   Object.assign(desktop, { resolveDirectory: folders() });
   solo.add("solo-1");
   await assign(storage, "solo-1");
-  const { readyReads, back } = waitingReads(runtime);
+  wait();
   link.status = "connecting";
   const turn = deliver(
     {
@@ -3914,7 +3942,11 @@ function relayFixture() {
     };
   };
   const listeners = new Set<() => void>();
-  let snapshot: { status: string; session: ReturnType<typeof session> } = {
+  let snapshot: {
+    status: string;
+    session: ReturnType<typeof session>;
+    viewer?: string;
+  } = {
     status: "connecting",
     session: session(),
   };
@@ -3942,7 +3974,7 @@ function relayFixture() {
     followed: () => listeners.size > 0,
     /** The relay is ready with a new session. */
     connect() {
-      snapshot = { status: "ready", session: session() };
+      snapshot = { status: "ready", session: session(), viewer: alice };
       for (const listener of listeners) listener();
     },
     /** The relay's state changed without replacing its session. */
@@ -5845,4 +5877,43 @@ it("stops the rest of a usage read when one conversation fails", async () => {
   for (let tick = 0; tick < 10; tick += 1)
     await new Promise((resolve) => setTimeout(resolve, 0));
   expect(late).toBe(0);
+});
+
+it("runs a turn on a session signed in as the agent itself", async () => {
+  const ready = deferred<void>();
+  const own = {
+    snapshot: () => ({
+      status: "ready",
+      session: f.session,
+      viewer: self,
+      origin: "https://agent.example",
+      scope: `https://agent.example:${self}`,
+    }),
+    subscribe: () => () => {},
+  } as unknown as RelayData;
+  const f = setup(
+    {},
+    [],
+    undefined,
+    undefined,
+    undefined,
+    async (agent, signal, channelId, what) => {
+      await ready.promise;
+      return readyAgentReads(
+        own,
+        { ...agent, relay: "wss://agent.example" },
+        signal,
+        channelId,
+        what,
+      );
+    },
+  );
+  const turn = f.deliver({ type: "mention", event: message("3", "@Pi hi") });
+  for (let tick = 0; tick < 10; tick += 1)
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  // No turn starts until the agent's own session is ready.
+  expect(f.host.requests("deliver")).toHaveLength(0);
+  ready.resolve();
+  await turn.run;
+  expect(f.host.requests("deliver")).toHaveLength(1);
 });

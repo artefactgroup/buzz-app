@@ -122,15 +122,15 @@ if that desktop app is up and running.
   to the main sidebar.
 - **Threads and tabs**: threads, Canvas, profiles and link panels open by default
   as a sheet over the conversation's message box; Back or **X** closes it (on a
-  page such as a task page, only **X** does: Back leaves the page). **Move to
+  plugin page with its own conversation, only **X** does: Back leaves the page). **Move to
   side panel** on the sheet moves its content into a tab on the right. To open them as tabs
   instead, set **Settings → Appearance → Open threads in** to **Side pane** or
   **Main pane**. A thread opened from the side pane, as from a link in a thread
   or canvas there or from **Pinned messages**, opens as a tab in its channel's
   side pane, not as a sheet, and a sheet already open stays. A link in a
   conversation to a thread in another channel opens that thread over the
-  conversation you are in. A page with a conversation of its own, such as a
-  task's, shows its threads, and messages it opens, in a sheet over its own
+  conversation you are in. A page with a conversation of its own, such as one a
+  plugin adds, shows its threads, and messages it opens, in a sheet over its own
   message box, so you stay on the page. A thread another page opens, such as
   a plugin's link to a message, returns you to that page when you close it.
   The channel's name at the top of a thread shown
@@ -181,7 +181,8 @@ if that desktop app is up and running.
   groups:
   - **Community**: **Profile**, **Local settings** (community address,
     repositories folder, cache, **New Solo chats** lifetime), **Mobile app**
-    (or **Pair mobile**) and **Leave or remove**.
+    (or **Pair mobile**) and **Leave or remove**. Mobile pairing is built into
+    Settings and also available in **Personal space**.
   - **Community admin**: **Membership** for owners and admins.
   - **Buzz**: **Identity**, **Security** (desktop only), **Appearance**,
     **Notifications**, **Shortcuts**, **Agent setup**, **Decisions API**,
@@ -301,6 +302,13 @@ if that desktop app is up and running.
   Click the mark to show its title rows inline. Click the mark again or press
   Escape to close the rows.
   Command- or Control-click a single mark to open it directly.
+  With **Gutter marks**, newly arriving messages briefly pop out beside their
+  mark (in full when short, or as a two-line preview when longer or with
+  attachments) before tucking back into the mark. Hover or focus the card or
+  mark to pause dismissal silently, click an item to open it, click the mark to
+  show its rows inline, or press Escape to dismiss it. Arrivals settle straight
+  into their mark when you are scrolled up, the window is unfocused, or history
+  is loading.
   Messages with screenshots or files can also be shown as compact rows; open
   the thread to view the message and its attachments.
   Ask an agent, in a request or a standing instruction, to post a message as
@@ -316,6 +324,9 @@ if that desktop app is up and running.
   renders inline inside that community.
 - **Web links.** Right-click a link in a message to open or copy it. When a
   plugin offers a panel action, it appears below **Copy link**.
+  Some web links, such as GitHub pages and apps, open in a Buzz panel. Turn on
+  **Settings → Appearance → Open links in your browser** to open them in your
+  default browser instead; Buzz message links still open in Buzz.
 - **Pins.** **Pin to channel** (**Pin to DM** in a DM) in a message's More
   menu adds it to the pin list, up to 250. Open **Channel actions → View
   pinned messages** to see the Pinned tab. The header pin appears when the
@@ -329,7 +340,8 @@ if that desktop app is up and running.
   plugin offers a panel action, it appears below **Copy link**. Attach files by
   pasting or dragging them in. Audio files (WAV, MP3, FLAC, M4A and others)
   convert to AAC `.m4a` and play inline; the original file isn't kept.
-  Markdown formats as you type.
+  Markdown formats as you type. Backspace on an empty last line of a quote
+  makes it a plain line.
   **Settings → Appearance → Disable formatting while typing** leaves the
   Markdown as plain characters until you send and hides the formatting toolbar.
   An emoticon typed as its own word, such as `:D`, `;)` or `<3`, becomes its
@@ -396,7 +408,9 @@ if that desktop app is up and running.
   action, such as a **+** button, to a workspace or Solo channel heading,
   **⋯** offers it too, even when the button is hidden.
   Plugins can add actions after **View channel details** in a Solo channel’s
-  **⋯** menu.
+  **⋯** menu. In a conversation’s sidebar and header menus, plugins can group
+  related actions into submenus; when a plugin adds actions to the notifications
+  group, **Mute** appears inside a **Notifications** submenu with them.
 - **Draft titles.** A plugin can show a workspace and parent in its draft title.
   These labels describe the draft. They do not set its destination.
   Open **Chat settings and draft location** to read the full path.
@@ -440,7 +454,9 @@ if that desktop app is up and running.
 - **GitHub code links.** A link to a file on github.com shows the file's name,
   and opening it shows the whole file highlighted in a side panel. A line or
   range link (`#L42-L60`) also gets a card with those lines under the message.
-  Private files need the `gh` CLI signed in (desktop only).
+  Private files need the `gh` CLI signed in (desktop only). Turn off
+  **Settings → Plugins → GitHub → Links → Show GitHub cards** to hide those
+  preview cards on this device; links stay clickable.
 
 - **Video speed.** The speed control opens a menu of playback speeds.
   Option-click (Alt-click) it to toggle the speed instead of picking from the
@@ -697,7 +713,9 @@ workflow being enabled, so turning it on again is a separate choice.
 
 **Settings → Plugins → Manage plugins** shows which plugins are on, turns them
 on and off, adds them from a Git repository or a local folder, and updates
-them. When a repository or folder contains multiple plugins, you can select
+them. Below Core, plugins are grouped by task. Search Settings by category
+name, such as **Documents**, to find plugins in that group.
+When a repository or folder contains multiple plugins, you can select
 several (or choose **Select all**) to review and install them together. Don't assume an
 optional plugin is on. Agents can ask to install or enable one, which you
 approve or decline.
@@ -718,7 +736,7 @@ For a Git-installed plugin, an agent's update request or a pinned install link
 can switch the tracked branch even when the code is unchanged. Review and
 confirm the update to save the new source; no reinstall is needed.
 
-Manage plugins shows **Update** as soon as the background check finds a newer version, and the top bar shows an **Update** button for it (one menu when several plugins have updates). Hover the button and choose its **×** to hide it until Buzz restarts or a newer version arrives; it stays in Manage plugins. Buzz checks plugins that support updates, whether installed from a folder or Git, at startup and hourly while the app is visible; turn this off per plugin with **Check for updates automatically** in its menu. Saved folders are checked offline too. Opening Settings or returning to the window does not start a separate check. Automatic checks require update support; Git sources also need a network connection. To check a saved folder or Git source yourself, open the plugin’s details and choose **Check for updates**. Choosing **Update** opens a review before installing anything. A new plugin update appears in the top bar at most once per interval: every 2 hours by default, or the choice in **Manage plugins → Update notices**. Manage plugins and the profile menu’s **Plugins** list show every available update at any time.
+Manage plugins shows **Update** as soon as the background check finds a newer version, and the top bar shows an **Update** button for it (one menu when several plugins have updates). Hover the button and choose its **×** to hide it until Buzz restarts or a newer version arrives; it stays in Manage plugins. Buzz checks plugins that support updates, whether installed from a folder or Git, at startup and hourly while the app is visible; turn this off per plugin with **Check for updates automatically** in its menu. Saved folders are checked offline too. Opening Settings or returning to the window does not start a separate check. Automatic checks require update support; Git sources also need a network connection. To check a saved folder or Git source yourself, open the plugin’s details and choose **Check for updates**. Choosing **Update** opens a review before installing anything. A new plugin update appears in the top bar at most once per interval: every 2 hours by default, or the choice in **Manage plugins → Update notices**. Manage plugins and the profile menu’s **Plugins** list show every available update at any time. Launching Buzz with `BUZZ_AUTOMATIC_PLUGIN_UPDATES` set to plugin ids lets those Git plugins update with no review when the update is the tip of the named branch they were installed from, keeps their host access and publisher, and passes the usual checks; see [plugins](plugins.md#updates-without-review).
 
 If your desktop plugin catalog offers **Select updates…**, Buzz opens one review
 for supported package updates. Check the ones you want. **Select all** checks
@@ -733,6 +751,27 @@ one only if you trust its author with your account and your computer. An optiona
 publishers and can include plugins you sign with your own Buzz identity. Manage
 the policy with `buzzodz plugin trust`. Blocked plugins stay listed with the reason.
 
+A plugin can make agents' messages quiet in the conversations it names, such
+as task threads. There, an agent's message doesn't count as unread, doesn't
+show in Activity, doesn't move the channel up in Recent and doesn't notify.
+People's messages count as usual, and DMs are never quiet. The plugin decides
+whether an agent's mention of you there still counts. While such mentions stay
+quiet, your own agents can't mention you there, and they are told to ask
+another way. A message that went quiet stays quiet if its conversation leaves
+the list, until Buzz restarts. **Mark unread** still works on it.
+
+A plugin can offer a button such as **Connect** to open a private credential
+window when you click it or activate it with the keyboard. You can also choose
+**Set** or **Replace** under **Credentials** in the plugin’s details. Check
+the plugin ID and destinations before saving. Expand **Request details** for
+methods, paths and headers. A credential is 16 to 512 characters with no
+spaces. Buzz adds it only to matching
+requests from that plugin. Replacing it won’t change a request already sent.
+The window opens only in a packaged build of Buzz, not the development
+server. If a credential can't be read, **Reset saved credentials** deletes this
+identity's saved plugin credentials across its profiles in this plugin home,
+data folder and build.
+
 ## Docs
 
 Docs is a bundled plugin for live Markdown documents shared with people and
@@ -741,6 +780,11 @@ plugins**, then open it from the dock. Auto-save waits until you pause typing.
 You can keep editing while a save is in progress. If a save fails, use Retry save.
 Unsaved drafts survive browsing within the connected session and are cleared
 when you restart the app.
+
+Beside Search, choose **Grid view** for previews or **List view** for compact
+rows. Docs remembers your choice on this device. In narrow panes, select the
+magnifying glass to search. Clear the query and press Escape or click outside
+the field to bring back the view controls.
 
 Docs supports up to 256 KiB of Markdown per save, subject to the community's
 relay limit. The Doc's top bar warns at 90% and autosave continues. Open the
@@ -814,6 +858,13 @@ same tab lists its Interests, watches and timers, but you can't change them:
 ask the agent instead. Buzz asks the host when you open the agent and again
 when you look after a minute, and **Retry** reads it again after an error.
 
+Agents, Attention and plugins ask for quick judgments through the **Decisions
+API**. **Settings → Buzz → Decisions API** chooses, for each community, which
+provider answers them: Builderlab (signed in to that community's server),
+TypeSafe (with that community's own API key) or **Off**. Until you choose, Builderlab
+answers where it's offered, otherwise TypeSafe. If the chosen provider can't
+answer, the row says why; no other provider answers instead.
+
 ## Saved
 
 Saved is a bundled plugin, off by default in new profiles. Turn it on in **Settings → Plugins →
@@ -868,11 +919,12 @@ the decision; agents can read recent decisions with `smart_routing_log`.
   **Acknowledge** and **Resolve** on a PagerDuty incident, which run as you
   through the community's sign-in server. Where a community runs a webhook
   gateway, the **Webhooks** page lists them, and its **Create a webhook**
-  keyboard shortcut creates one and shows its URL. Open a webhook you own to
-  edit its expressions, reset its signing secret or delete it. The **Webhooks**
-  button in a channel's header chooses which integrations post there and
-  filters them. Both need Buzz desktop, and creating a webhook needs the
-  community to have a sign-in server.
+  keyboard shortcut creates one and shows its URL. In **Advanced formatting**,
+  preview a **Message data expression** with a sample payload before creating
+  the webhook. Open a webhook you own to edit its expressions, reset its
+  signing secret or delete it. The **Webhooks** button in a channel's header
+  chooses which integrations post there and filters them. Both need Buzz
+  desktop, and creating a webhook needs the community to have a sign-in server.
 
 ## Troubleshooting
 
@@ -915,6 +967,21 @@ computer running Buzz, then select **Retry upload**.
 
 - **Buzz couldn't open** or **Buzz stopped working**: **Reload** or **Restart
   Buzz**. Messages and settings are safe.
+- **Signed out, but some saved plugin credentials couldn't be removed**: the
+  sign-out finished. Those credentials stay unavailable, even if you sign in
+  again, and Buzz tries to remove them each time it opens. Allow access to
+  the OS credential store and reopen Buzz.
+- **Signed out, but some saved plugin credentials may not have been removed**:
+  the sign-out finished, but some plugin credentials couldn't be removed, and
+  Buzz won't try again. Saved plugin credentials stay unavailable until Buzz
+  opens again; after that, restored storage or a later sign-in could make
+  them usable.
+- **Sign out of Buzz didn't finish**. Buzz stops before opening the account.
+  Close other copies, allow access to the OS credential store and open Buzz
+  again to retry.
+- If **another sign-out interrupted your erase**, Buzz left data in place
+  to protect a newer sign-in. Reopen Buzz and choose **Sign out and erase**
+  again if you still want to remove the local data.
 - **Buzz needs a newer version of macOS**: the Mac's web engine is older than
   Safari 17.4. Install every update in Software Update, including Safari on
   macOS 12 or 13, then reopen Buzz.
@@ -981,7 +1048,9 @@ Keyring.
 
 For the selected community, the Dock badge counts unread conversations in
 Activity: mentions, direct messages and replies in threads you follow. It
-hides the number while Buzz is offline. When Activity has none, other unread messages show a dot; turn that off with
+hides the number while Buzz is offline. Muted conversations count only explicit
+mentions of you. When the count is zero, unread messages in unmuted
+conversations show a dot; turn that off with
 **Settings → Notifications → Show a dot for other unread messages**. An enabled
 plugin can replace the badge with its own number, and its description explains
 what the number counts. Buzz still owns badge permission.

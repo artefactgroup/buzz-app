@@ -556,7 +556,11 @@ it("keeps the last decoded image during rapid gallery changes and cancels pendin
 it("changes gallery photos immediately when reduced motion is requested", () => {
   vi.stubGlobal(
     "matchMedia",
-    vi.fn(() => ({ matches: true })),
+    vi.fn(() => ({
+      matches: true,
+      addEventListener() {},
+      removeEventListener() {},
+    })),
   );
   const animate = vi.fn();
   Object.defineProperty(HTMLElement.prototype, "animate", {
@@ -1073,3 +1077,343 @@ it("hides Copy when the host does not provide image clipboard access", () => {
     screen.queryByRole("button", { name: "Copy image" }),
   ).not.toBeInTheDocument();
 });
+
+function stubVariants(
+  sizes: Record<string, [number, number]>,
+  {
+    dimensions = { width: 4000, height: 3200 },
+    onImageError = () => {},
+  }: {
+    dimensions?: { width: number; height: number };
+    onImageError?: (source: string) => void;
+  } = {},
+) {
+  const reads: string[] = [];
+  vi.stubGlobal(
+    "Image",
+    class {
+      decoding = "";
+      referrerPolicy = "";
+      set src(url: string) {
+        reads.push(url);
+      }
+      decode() {
+        return Promise.resolve();
+      }
+    },
+  );
+  const size = (image: HTMLImageElement) =>
+    sizes[new URL(image.src).searchParams.get("size") ?? ""] ?? [0, 0];
+  vi.spyOn(
+    HTMLImageElement.prototype,
+    "naturalWidth",
+    "get",
+  ).mockImplementation(function (this: HTMLImageElement) {
+    return size(this)[0];
+  });
+  vi.spyOn(
+    HTMLImageElement.prototype,
+    "naturalHeight",
+    "get",
+  ).mockImplementation(function (this: HTMLImageElement) {
+    return size(this)[1];
+  });
+  const [first, next] = [
+    "https://relay.test/photo.png",
+    "https://relay.test/next.png",
+  ] as const;
+  const gallery = (selectedUrl: string) => (
+    <ImageReviewStage
+      attachments={[first, next].map((url) => ({
+        url,
+        kind: "image",
+        dimensions,
+      }))}
+      selectedUrl={selectedUrl}
+      media={(url, size) =>
+        `https://app.test/media?url=${encodeURIComponent(url)}&size=${size ?? "original"}`
+      }
+      select={() => {}}
+      onOpenLink={() => false}
+      onImageError={onImageError}
+    />
+  );
+  const { rerender, unmount } = render(gallery(first));
+  const showNext = () => rerender(gallery(next));
+  const image = screen.getByRole("img") as HTMLImageElement;
+  // jsdom never completes a load, so an element counts as complete once it
+  // has fired load for its current src.
+  const loaded = new Set<string>();
+  image.addEventListener("load", () => loaded.add(image.src));
+  vi.spyOn(HTMLImageElement.prototype, "complete", "get").mockImplementation(
+    function (this: HTMLImageElement) {
+      return loaded.has(this.src);
+    },
+  );
+  const stage = image.parentElement;
+  if (!stage) throw new Error("Missing stage");
+  vi.spyOn(stage, "getBoundingClientRect").mockReturnValue(
+    new DOMRect(0, 0, 1000, 800),
+  );
+  const shown = () =>
+    new URL((screen.getByRole("img") as HTMLImageElement).src).searchParams.get(
+      "size",
+    );
+  return { image, stage, reads, shown, showNext, unmount };
+}
+
+it("opens on the medium image, steps to large when it is drawn upscaled, and to the original past fit", async () => {
+  vi.stubGlobal("devicePixelRatio", 2);
+  const { image, reads, shown } = stubVariants({
+    medium: [1280, 1024],
+    large: [2560, 2048],
+    original: [4000, 3200],
+  });
+  expect(shown()).toBe("medium");
+  fireEvent.load(image);
+  await waitFor(() => expect(shown()).toBe("large"));
+  fireEvent.load(image);
+  // Click zoom reaches the original's actual pixels: fit is 1/4 of 4000.
+  press(image, { x: 500, y: 400 });
+  expect(percent()).toBe("400%");
+  await waitFor(() => expect(shown()).toBe("original"));
+  // The original loads only on stage, so it is never read twice.
+  expect(reads.map((url) => new URL(url).searchParams.get("size"))).toEqual([
+    "large",
+  ]);
+});
+
+it("keeps panning and zooming by the sender's size while the original loads", async () => {
+  vi.stubGlobal("devicePixelRatio", 1);
+  // The original is still loading, and the element still reports the size
+  // of the medium it draws.
+  const { image, shown } = stubVariants({
+    medium: [1280, 1024],
+    original: [1280, 1024],
+  });
+  fireEvent.load(image);
+  press(image, { x: 500, y: 400 });
+  await waitFor(() => expect(shown()).toBe("original"));
+  press(image, { x: 500, y: 400 }, { x: 300, y: 400 });
+  expect(image.style.transform).toBe("translate(-200px, 0px) scale(4)");
+  // The 4000px original allows 800%, not the medium's 400%.
+  fireEvent.click(screen.getByRole("button", { name: "Zoom in" }));
+  expect(percent()).toBe("425%");
+});
+
+it("goes back to the variant it showed when the original fails to load", async () => {
+  vi.stubGlobal("devicePixelRatio", 1);
+  const { image, reads, shown } = stubVariants({ medium: [1280, 1024] });
+  fireEvent.load(image);
+  press(image, { x: 500, y: 400 });
+  await waitFor(() => expect(shown()).toBe("original"));
+  fireEvent.error(image);
+  expect(shown()).toBe("medium");
+  expect(screen.getByRole("img")).toBe(image);
+  // Zooming out and back in keeps the medium instead of retrying.
+  press(image, { x: 500, y: 400 });
+  press(image, { x: 500, y: 400 });
+  await act(async () => {});
+  expect(shown()).toBe("medium");
+  expect(reads).toEqual([]);
+});
+
+it("tries the original once when the medium fails to load, then reports it", () => {
+  vi.stubGlobal("devicePixelRatio", 1);
+  const onImageError = vi.fn();
+  const { image, shown } = stubVariants({}, { onImageError });
+  fireEvent.error(image);
+  expect(shown()).toBe("original");
+  expect(onImageError).not.toHaveBeenCalled();
+  fireEvent.error(image);
+  expect(shown()).toBe("original");
+  expect(onImageError).toHaveBeenCalledOnce();
+});
+
+it("reports the image when the original and the variant it replaced both fail", async () => {
+  vi.stubGlobal("devicePixelRatio", 1);
+  const onImageError = vi.fn();
+  const { image, shown } = stubVariants({}, { onImageError });
+  press(image, { x: 500, y: 400 });
+  await waitFor(() => expect(shown()).toBe("original"));
+  fireEvent.error(image);
+  expect(shown()).toBe("medium");
+  fireEvent.error(image);
+  expect(shown()).toBe("medium");
+  expect(onImageError).toHaveBeenCalledOnce();
+});
+
+it("goes back to medium when large and then the original fail on stage", async () => {
+  vi.stubGlobal("devicePixelRatio", 2);
+  const onImageError = vi.fn();
+  const { image, shown } = stubVariants(
+    { medium: [1280, 1024] },
+    { onImageError },
+  );
+  fireEvent.load(image);
+  await waitFor(() => expect(shown()).toBe("large"));
+  fireEvent.error(image);
+  expect(shown()).toBe("original");
+  fireEvent.error(image);
+  expect(shown()).toBe("medium");
+  expect(onImageError).not.toHaveBeenCalled();
+});
+
+it("zooms by the original's measured pixels once it is drawn, not the sender's size", async () => {
+  vi.stubGlobal("devicePixelRatio", 1);
+  const { image, shown } = stubVariants(
+    { medium: [1280, 640], original: [3200, 1600] },
+    { dimensions: { width: 320, height: 160 } },
+  );
+  fireEvent.load(image);
+  press(image, { x: 500, y: 400 });
+  await waitFor(() => expect(shown()).toBe("original"));
+  fireEvent.load(image);
+  press(image, { x: 500, y: 400 });
+  press(image, { x: 500, y: 400 });
+  // The original fits at 1000 / 3200 of its pixels.
+  expect(percent()).toBe("320%");
+});
+
+it("bounds the zoom a sender's oversized dimensions ask for", () => {
+  vi.stubGlobal("devicePixelRatio", 1);
+  const { image } = stubVariants(
+    { medium: [1280, 1024] },
+    { dimensions: { width: 1_280_000, height: 1_024_000 } },
+  );
+  fireEvent.load(image);
+  press(image, { x: 500, y: 400 });
+  expect(percent()).toBe("3200%");
+});
+
+it("ignores a step up that finishes loading after browsing away", async () => {
+  vi.stubGlobal("devicePixelRatio", 2);
+  const { image, shown, showNext } = stubVariants({
+    medium: [1280, 1024],
+    large: [2560, 2048],
+  });
+  const decodes = new Map<string, () => void>();
+  vi.stubGlobal(
+    "Image",
+    class {
+      decoding = "";
+      referrerPolicy = "";
+      src = "";
+      decode() {
+        return new Promise<void>((resolve) => decodes.set(this.src, resolve));
+      }
+    },
+  );
+  const settle = (name: string) =>
+    act(async () => {
+      for (const [url, resolve] of decodes) if (url.includes(name)) resolve();
+    });
+  fireEvent.load(image);
+  await act(async () => {});
+  showNext();
+  fireEvent.load(screen.getByRole("img"));
+  await act(async () => {});
+  await settle("photo.png");
+  expect(shown()).toBe("medium");
+  await settle("next.png");
+  expect(shown()).toBe("large");
+});
+
+it("opens the next image on its medium after browsing away while zoomed", async () => {
+  vi.stubGlobal("devicePixelRatio", 1);
+  const { image, shown, showNext } = stubVariants({ medium: [1280, 1024] });
+  fireEvent.load(image);
+  press(image, { x: 500, y: 400 });
+  await waitFor(() => expect(shown()).toBe("original"));
+  showNext();
+  await act(async () => {});
+  expect(screen.getByRole("img")).not.toBe(image);
+  expect(percent()).toBe("100%");
+  expect(shown()).toBe("medium");
+});
+
+it("steps up to large when the stage grows after opening", async () => {
+  vi.stubGlobal("devicePixelRatio", 1);
+  const resized: Array<() => void> = [];
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      constructor(callback: () => void) {
+        resized.push(callback);
+      }
+      observe() {}
+      disconnect() {}
+    },
+  );
+  const { image, stage, shown } = stubVariants({
+    medium: [1280, 1024],
+    large: [2560, 2048],
+  });
+  fireEvent.load(image);
+  await act(async () => {});
+  expect(shown()).toBe("medium");
+  vi.mocked(stage.getBoundingClientRect).mockReturnValue(
+    new DOMRect(0, 0, 2000, 1600),
+  );
+  act(() => {
+    for (const callback of resized) callback();
+  });
+  await waitFor(() => expect(shown()).toBe("large"));
+});
+
+it("follows each display density change while open, and stops when closed", async () => {
+  vi.stubGlobal("devicePixelRatio", 1);
+  // A resolution query matches one density, so only its listeners hear a
+  // change away from it.
+  const listeners = new Map<string, Set<() => void>>();
+  vi.stubGlobal("matchMedia", (media: string) => {
+    const watching = listeners.get(media) ?? new Set();
+    listeners.set(media, watching);
+    return {
+      matches: false,
+      addEventListener: (_: string, listener: () => void) =>
+        watching.add(listener),
+      removeEventListener: (_: string, listener: () => void) =>
+        watching.delete(listener),
+    };
+  });
+  const changeTo = (density: number) => {
+    const query = `(resolution: ${window.devicePixelRatio}dppx)`;
+    const left = [...(listeners.get(query) ?? [])];
+    vi.stubGlobal("devicePixelRatio", density);
+    act(() => {
+      for (const listener of left) listener();
+    });
+  };
+  const { image, shown, unmount } = stubVariants({
+    medium: [1280, 1024],
+    large: [2560, 2048],
+  });
+  fireEvent.load(image);
+  await act(async () => {});
+  changeTo(1.25);
+  await act(async () => {});
+  expect(shown()).toBe("medium");
+  changeTo(2);
+  await waitFor(() => expect(shown()).toBe("large"));
+  unmount();
+  const watched = [...listeners.values()].filter((set) => set.size > 0);
+  expect(watched).toEqual([]);
+});
+
+it.each([
+  ["smaller", [800, 640]],
+  ["larger", [4000, 3200]],
+] as const)(
+  "keeps a medium that fits the stage and is %s than the variant, even when zoomed",
+  async (_, medium) => {
+    vi.stubGlobal("devicePixelRatio", 1);
+    const { image, reads, shown } = stubVariants({ medium: [...medium] });
+    fireEvent.load(image);
+    press(image, { x: 500, y: 400 });
+    expect(percent()).not.toBe("100%");
+    await act(async () => {});
+    expect(shown()).toBe("medium");
+    expect(reads).toEqual([]);
+  },
+);

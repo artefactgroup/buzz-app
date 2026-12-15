@@ -1,5 +1,7 @@
 import type { RelayEvent } from "./events";
-/** Verified live-route message only. Not an activity feed, replay, or read intent. */
+/** Verified live-route message only. Not an activity feed, replay, or read
+ * intent. Never the viewer's own, except one the viewer relayed for an agent
+ * (`own`). */
 export type IncomingMessage = Readonly<{
   channelId: string;
   messageId: string;
@@ -10,6 +12,13 @@ export type IncomingMessage = Readonly<{
   previewContent: string;
   /** Signed `audience` tag: `agents` is coordination between agents. */
   audience?: "agents";
+  /** A reply's marked thread root; absent for a top-level message. */
+  threadRootId?: string;
+  /** The agent a signed `relayed-from` tag names as the text's writer: a
+   * claim, verified only against the agent's attested owner. */
+  relayedFrom?: string;
+  /** The viewer signed it, relaying an agent's text. */
+  own?: true;
 }>;
 export type IncomingListener = (messages: readonly IncomingMessage[]) => void;
 /** Verified events from one delivery. `channelId` is the route's channel

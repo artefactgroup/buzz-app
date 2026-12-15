@@ -1483,7 +1483,6 @@ it("keeps grouped cards available without a selected community", () => {
   const { cards } = registry([
     card("hosted", "Hosted communities", "Communities"),
     card("groups", "Personal groups"),
-    { ...card("mobile", "Pair mobile"), personal: true },
   ]);
   const noCommunityState = { ...communityState, selected: null };
   render(
@@ -1514,7 +1513,7 @@ it("keeps grouped cards available without a selected community", () => {
   expect(screen.queryByRole("button", { name: "Personal groups" })).toBeNull();
   // Personal-space pairing collects its own address and has no community.
   fireEvent.click(screen.getByRole("button", { name: "Pair mobile" }));
-  expect(screen.getByText("Pair mobile body")).toBeVisible();
+  expect(screen.getByRole("heading", { name: "Pair mobile" })).toBeVisible();
 });
 
 it("shows administration only within a selected community", () => {
@@ -1551,6 +1550,9 @@ it("opens Manage plugins from the Decisions API hint", async () => {
   const providers: never[] = [];
   const decisions = {
     backend: () => undefined,
+    status: () => "unavailable" as const,
+    chosenIn: () => undefined,
+    unsavedIn: () => false,
     providers: () => providers,
     subscribe: () => () => {},
     setBackend: vi.fn(),
@@ -1669,13 +1671,36 @@ it("opens Builderlab from Identity sync only while its card is registered", asyn
   expect(sentence()).not.toBeNull();
 });
 
+const VIEWER = "a".repeat(64);
+const readySnapshot = { status: "ready", viewer: VIEWER } as const;
+const readyIdentity = {
+  subscribe: () => () => {},
+  snapshot: () => readySnapshot,
+} as unknown as Parameters<typeof Settings>[0]["identity"];
+
 function pluginSectionsFixture(
   cards: SettingsCards,
   decisions?: DecisionsService,
   manager?: object,
+  credentials?: Parameters<typeof Settings>[0]["credentials"],
 ) {
+  // Two plugins declare the same slot id.
+  const secrets = (label: string) => [
+    {
+      id: "api",
+      label,
+      origins: ["https://api.example.test"],
+      header: "authorization",
+      scheme: "Bearer",
+    },
+  ];
   const plugin = (id: string, name: string) => ({
-    manifest: { id, name, apiVersion: 1 as const },
+    manifest: {
+      id,
+      name,
+      apiVersion: 1 as const,
+      host: { secrets: secrets(`${name} API key`) },
+    },
     source: "bundled" as const,
     enabled: true,
     revision: "bundled",
@@ -1750,6 +1775,8 @@ function pluginSectionsFixture(
         onSection={onSection}
         onPluginDetailsClosed={onPluginDetailsClosed}
         onPluginImportClosed={onPluginImportClosed}
+        credentials={credentials}
+        identity={readyIdentity}
         navigationPane
       />
     </div>
@@ -1785,6 +1812,7 @@ type Visit = {
   entryId?: string;
   traversal?: true;
   pluginId?: string;
+  secretSlot?: string;
   pluginImport?:
     | { repository: string; reference: string }
     | { id: string; url: string; sha256: string };
@@ -2388,6 +2416,9 @@ it("links a decision provider's details to Decisions API", async () => {
   ];
   const decisions = {
     backend: () => undefined,
+    status: () => "unavailable" as const,
+    chosenIn: () => undefined,
+    unsavedIn: () => false,
     providers: () => providers,
     subscribe: () => () => {},
     setBackend: vi.fn(),
@@ -4752,6 +4783,54 @@ it("reviews a requested plugin artifact in place of the add dialog and cancels i
   expect(git).not.toHaveBeenCalled();
   view.unmount();
   await expect(outcome).resolves.toBe("cancelled");
+});
+
+it("shows the credential a link names in that plugin's details once, not on Back or Forward", async () => {
+  const status = vi.fn(async () => "missing" as const);
+  const credentials = {
+    status,
+    open: vi.fn(async () => null),
+    clear: vi.fn(async () => {}),
+    reset: vi.fn(async () => {}),
+    observeStatus: vi.fn(async () => () => {}),
+  };
+  const fixture = pluginSectionsFixture(
+    registry([]).cards,
+    undefined,
+    undefined,
+    credentials,
+  );
+  const { rerender } = render(
+    fixture.view("plugins", undefined, { entryId: "p1" }),
+  );
+  const linked = { entryId: "p2", pluginId: "buzz.codex", secretSlot: "api" };
+  rerender(fixture.view("plugins", undefined, linked));
+  const set = await screen.findByRole("button", { name: "Set Codex API key" });
+  // The row takes focus, never one of its actions.
+  const shown = set.closest("[tabindex='-1']");
+  await waitFor(() => expect(shown).toHaveFocus());
+  expect(status).toHaveBeenCalledExactlyOnceWith({
+    id: "buzz.codex",
+    revision: "bundled",
+    slot: "api",
+    viewer: VIEWER,
+  });
+  expect(credentials.open).not.toHaveBeenCalled();
+
+  rerender(
+    fixture.view("plugins", undefined, { entryId: "p1", traversal: true }),
+  );
+  rerender(fixture.view("plugins", undefined, { ...linked, traversal: true }));
+  const again = await screen.findByRole("button", {
+    name: "Set Codex API key",
+  });
+  expect(again).not.toHaveFocus();
+  // Only the Settings content itself stays focusable, not this row.
+  expect(again.closest("[tabindex='-1']")).toHaveAttribute(
+    "id",
+    "settings-content",
+  );
+  expect(credentials.open).not.toHaveBeenCalled();
 });
 
 it("retries an unavailable managed policy once on Settings open without visiting Plugins", async () => {

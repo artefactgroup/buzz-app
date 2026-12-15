@@ -74,6 +74,8 @@ export type SignatureVerifier = (
   signal?: AbortSignal,
 ) => Promise<readonly boolean[]>;
 
+export const SIGNATURE_CHECK_TIMEOUT_MS = 15_000;
+
 /** One owner's bounded proof memo (an HTTP connection, or a live subscription
  * across its reconnects), not an event/result cache. Only a matching content
  * hash AND exact signature can reuse a successful verification. Retains no

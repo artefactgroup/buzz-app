@@ -717,6 +717,16 @@ it("selects multiple plugins with checkboxes and Select all, reviews access toge
                 args: ["status"],
               },
             ],
+            networkOrigins: ["https://api.example.com"],
+            secrets: [
+              {
+                id: "key",
+                label: "Example key",
+                origins: ["https://api.example.com"],
+                header: "Authorization",
+                scheme: "Bearer",
+              },
+            ],
           },
         },
         revision: "rev-one",
@@ -796,7 +806,12 @@ it("selects multiple plugins with checkboxes and Select all, reviews access toge
     screen.getByRole("dialog", { name: "Review access for 2 plugins" }),
   ).toHaveAccessibleDescription("Only install code you trust.");
   expect(screen.getByRole("region", { name: "Computer access" })).toBeVisible();
-  expect(screen.getByRole("region", { name: "Plugin One" })).toBeVisible();
+  expect(
+    within(screen.getByRole("region", { name: "Plugin One" })).getByRole(
+      "button",
+      { name: /saved credential for Example key/ },
+    ),
+  ).toBeVisible();
   expect(screen.getByRole("region", { name: "Plugin Three" })).toBeVisible();
   expect(screen.getByRole("switch", { name: "Enable plugins" })).toBeChecked();
 

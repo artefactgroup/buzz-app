@@ -25,6 +25,11 @@ use url::Url;
 
 pub(crate) fn init() -> TauriPlugin<tauri::Wry> {
     let builder = Builder::new("app-navigation").on_navigation(|webview, url| {
+        // The credential form loads only its own document; it never opens
+        // or reports anywhere else.
+        if crate::host_secrets::is_entry(webview.label()) {
+            return crate::host_secrets::is_document(url);
+        }
         // Packaged builds keep `devUrl` in their config but never load it.
         let development = webview
             .config()

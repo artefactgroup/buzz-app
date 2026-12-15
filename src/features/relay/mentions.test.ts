@@ -55,6 +55,7 @@ function setup(
   });
   let currentRoster: RelayEvent | undefined;
   let replicaRoster: RelayEvent | undefined;
+  let holdRoster = false;
   const profileEvents: RelayEvent[] = [];
   const owner = createRelaySession(
     {
@@ -62,6 +63,7 @@ function setup(
       ...(agents ? { scope: "https://relay.example.test" } : {}),
       query: (filters, ...args) => {
         if (
+          !holdRoster &&
           filters[0]?.authors?.[0] === relay.pubkey &&
           filters[0]?.kinds?.[0] === 39002 &&
           filters[0]?.limit === 1
@@ -145,11 +147,14 @@ function setup(
       assert(live, "setup(_, true) subscribes a live stream");
       return live;
     },
-    setRoster: (keys: readonly string[]) => {
-      currentRoster = roster(relay, "c", keys, 1700000001);
+    setRoster: (keys: readonly string[], time = 1700000001) => {
+      currentRoster = roster(relay, "c", keys, time);
     },
     lagReplica: () => {
       replicaRoster = currentRoster;
+    },
+    holdRoster: () => {
+      holdRoster = true;
     },
     async agentProfile(key: typeof honey) {
       profileEvents.push(
@@ -641,6 +646,71 @@ it("mentions a just-added member despite an older replica roster", async () => {
   expect(h.publish.mock.calls[0]?.[0].tags).toContainEqual(["p", honey.pubkey]);
 });
 
+it.each([true, false])(
+  "checks a fresh roster with 128 pending reads (recipient is still a member: %s)",
+  async (isMember) => {
+    const h = setup();
+    await h.members();
+    h.holdRoster();
+    const controller = new AbortController();
+    const reads = Promise.allSettled(
+      Array.from({ length: 128 }, (_, i) =>
+        h.session.read([{ kinds: [0], limit: i + 1 }], {
+          fresh: true,
+          priority: "background",
+          signal: controller.signal,
+        }),
+      ),
+    );
+    try {
+      const stalled = [...h.pending];
+      expect(stalled).toHaveLength(4);
+      const id = h.session.messages.send("c", "@Honey help", [honey.pubkey]);
+      const result = () =>
+        h.session.outbox?.snapshot().find((item) => item.event.id === id);
+      const rosterRead = () =>
+        h.pending.find(({ filters }) => filters[0]?.kinds?.includes(39002));
+      await vi.waitFor(() => {
+        expect(result()?.error).toBeUndefined();
+        expect(rosterRead()?.filters).toEqual([
+          {
+            kinds: [39002],
+            consistency: "strong",
+            authors: [relay.pubkey],
+            "#d": ["c"],
+            limit: 1,
+          },
+        ]);
+      });
+      expect(h.publish).not.toHaveBeenCalled();
+      const request = rosterRead();
+      assert(request);
+      const members = isMember
+        ? [viewer.pubkey, honey.pubkey]
+        : [viewer.pubkey];
+      request.respond([roster(relay, "c", members, 1700000001)]);
+
+      await vi.waitFor(() =>
+        expect(result()?.delivery).toBe(isMember ? "accepted" : "failed"),
+      );
+      if (isMember) {
+        expect(h.publish).toHaveBeenCalledOnce();
+        expect(h.publish.mock.calls[0]?.[0]).toMatchObject({
+          id,
+          tags: expect.arrayContaining([["p", honey.pubkey]]),
+        });
+        expect(stalled.every(({ signal }) => !signal?.aborted)).toBe(true);
+      } else {
+        expect(result()?.error).toMatch(/no longer a channel member/);
+        expect(h.publish).not.toHaveBeenCalled();
+      }
+    } finally {
+      controller.abort();
+      await reads;
+    }
+  },
+);
+
 it("typed names create no recipient tags; unconfirmed or forged membership cannot grant mention permission", async () => {
   const h = setup();
   expect(() => h.session.messages.send("c", "@Honey", [honey.pubkey])).toThrow(
@@ -682,6 +752,67 @@ it("publishes roster changes even when channel names/previews are unchanged and 
   ).toThrow(/no longer/);
   expect(h.sign).not.toHaveBeenCalled();
 });
+it.each(["stream", "system"])(
+  "addresses members in a %s without navigation discovery and fences revocation at publication and retry",
+  async (channelType) => {
+    const h = setup(false, true);
+    h.live().state({ status: "connected", routes: [] });
+    const meta = metadata(relay, "c", "Work", undefined, [
+      ["t", channelType],
+      ["private"],
+    ]);
+    const members = (keys: string[], time: number) => {
+      h.setRoster(keys, time);
+      h.live().receive([roster(relay, "c", keys, time)]);
+    };
+    const everyone = [viewer.pubkey, honey.pubkey];
+    await h.members(everyone, 1700000000, relay, meta);
+    expect(h.session.channels.get?.("c")?.members).toEqual(
+      [...everyone].sort(),
+    );
+    expect(
+      h.session.channels.list().channels.some(({ id }) => id === "c"),
+    ).toBe(channelType !== "system");
+    const id = h.session.messages.send("c", "@Honey help", [honey.pubkey]);
+    await vi.waitFor(() => expect(h.publish).toHaveBeenCalledOnce());
+    expect(h.publish.mock.calls[0]?.[0]).toMatchObject({
+      id,
+      kind: 9,
+      tags: expect.arrayContaining([
+        ["h", "c"],
+        ["p", honey.pubkey],
+      ]),
+    });
+
+    // Both viewer and recipient revocation must still fence an admitted send.
+    for (const [index, removed] of [honey.pubkey, viewer.pubkey].entries()) {
+      const remaining = everyone.filter((key) => key !== removed);
+      h.hold();
+      const pending = h.session.messages.send("c", "@Honey follow up", [
+        honey.pubkey,
+      ]);
+      await vi.waitFor(() => expect(h.sign).toHaveBeenCalledTimes(2 + index));
+      try {
+        members(remaining, 1700000001 + index * 2);
+      } finally {
+        h.release();
+      }
+      const delivery = () =>
+        h.session.outbox?.snapshot().find((item) => item.event.id === pending);
+      await vi.waitFor(() => expect(delivery()?.delivery).toBe("failed"));
+      expect(h.publish).toHaveBeenCalledOnce();
+      expect(() =>
+        h.session.messages.send("c", "@Honey", [honey.pubkey]),
+      ).toThrow();
+      h.session.messages.retry(pending);
+      await flush();
+      expect(delivery()?.delivery).toBe("failed");
+      expect(h.publish).toHaveBeenCalledOnce();
+      members(everyone, 1700000002 + index * 2);
+    }
+  },
+);
+
 it("membership loss while signing blocks publication; retry checks again without silently replacing the recipient", async () => {
   const h = setup();
   await h.members();

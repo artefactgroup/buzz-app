@@ -21,7 +21,7 @@ import {
   turnRoute,
 } from "./model-routes";
 import { fromOwner as ownerSent, workflowOf } from "./owner-attestation";
-import { ownerReads, readyOwnerReads, workflowMarked } from "./reads";
+import { ownerReads, readyAgentReads, workflowMarked } from "./reads";
 import { onAutomatic } from "./recommended";
 import type {
   Agent,
@@ -175,9 +175,11 @@ export async function resolveModelRoute(
       // As every owner-facing view of an agent's conversations checks.
       ownerReadable: () =>
         !!channelId &&
-        ownerReads(deps.relay(agent.key), agent.pubkey)?.ownerReadable(
-          channelId,
-        ) === true,
+        ownerReads(
+          deps.relay(agent.key),
+          agent.pubkey,
+          agent.owner,
+        )?.ownerReadable(channelId) === true,
     });
     const { key } = where;
     return key
@@ -207,7 +209,7 @@ async function ownerMention(
   try {
     // A workflow's mention waits out a reconnect, as the harness's does.
     const reads = workflowMarked(event, agent.owner)
-      ? await readyOwnerReads(relay, agent, signal, channelId)
+      ? await readyAgentReads(relay, agent, signal, channelId)
       : ownerReads(relay, agent.pubkey);
     return await ownerSent(event, agent.owner, workflowOf(reads, agent.pubkey));
   } catch (error) {

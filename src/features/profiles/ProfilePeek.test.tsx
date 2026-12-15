@@ -297,3 +297,43 @@ it("opens on hover over revealed message actions only in compact density", async
     vi.useRealTimers();
   }
 });
+
+it("suppresses hover on a newly mounted avatar until the pointer moves", async () => {
+  vi.useFakeTimers();
+  const rest = () => act(() => vi.advanceTimersByTimeAsync(PREVIEW_REST_MS));
+  // Simulate clicking a control at (140, 80) just before a new avatar mounts
+  // under that resting pointer (e.g. jumping from Pinned to a thread).
+  fireEvent.pointerDown(document.body, { clientX: 140, clientY: 80 });
+  fireEvent.mouseDown(document.body, { clientX: 140, clientY: 80 });
+  const f = fixture();
+  const avatar = screen.getByRole("button", { name: "Avatar" });
+  try {
+    // Synthetic hover/mousemove at the resting click coordinates must not open.
+    fireEvent.mouseEnter(avatar, { clientX: 140, clientY: 80 });
+    fireEvent.mouseMove(avatar, {
+      clientX: 140,
+      clientY: 80,
+      movementX: 0,
+      movementY: 0,
+    });
+    await rest();
+    expect(
+      screen.queryByRole("dialog", { name: "Morgan profile preview" }),
+    ).toBeNull();
+    // Moving the pointer after mount allows hover to open normally.
+    fireEvent.mouseMove(avatar, {
+      clientX: 144,
+      clientY: 80,
+      movementX: 4,
+      movementY: 0,
+    });
+    await rest();
+    expect(
+      screen.getByRole("dialog", { name: "Morgan profile preview" }),
+    ).toBeVisible();
+  } finally {
+    f.view.unmount();
+    f.owner.dispose();
+    vi.useRealTimers();
+  }
+});

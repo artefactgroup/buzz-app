@@ -1,9 +1,10 @@
 import {
   useEffect,
   useRef,
+  useState,
+  type MouseEvent,
   type ReactNode,
   type Ref,
-  type RefObject,
 } from "react";
 import { docKey, docUrl, type DocCard } from "./model";
 import { plainText } from "../../features/markdown/plain-text";
@@ -11,8 +12,9 @@ import {
   ArrowsClockwiseIcon,
   CaretRightIcon,
   CircleNotchIcon,
+  ListBulletsIcon,
+  SquaresFourIcon,
   NoteIcon,
-  PlusIcon,
   TrashIcon,
   UsersIcon,
 } from "../../shared/design-system/icons";
@@ -27,10 +29,27 @@ import {
   PanelHeader,
   PanelHeaderLabel,
 } from "../../shared/design-system/ui/PanelHeader";
-import { SearchField } from "../../shared/design-system/ui/SearchField";
+import {
+  SearchToolbar,
+  type SearchToolbarHandle,
+} from "../../shared/design-system/ui/SearchToolbar";
+import { NavigationItem } from "../../shared/design-system/ui/NavigationItem";
+import { Tabs } from "../../shared/design-system/ui/Tabs";
 import { SurfaceButton } from "../../shared/design-system/ui/SurfaceButton";
 import { DocAuthor, DocTime } from "./DocMetadata";
+import { MAX_QUERY_LENGTH } from "./working-route";
 import styles from "./DocsPage.module.css";
+
+const viewKey = "buzz-docs-view.v1";
+type DocsView = "grid" | "list";
+
+function initialView(): DocsView {
+  try {
+    return localStorage.getItem(viewKey) === "list" ? "list" : "grid";
+  } catch {
+    return "grid";
+  }
+}
 
 const indexFolders = [
   { id: "shared", label: "Shared", Icon: UsersIcon },
@@ -66,7 +85,7 @@ export type DocsPageProps = {
   bodySearch?: { loading: boolean; error: string | undefined; retry(): void };
   trash: boolean;
   shared: boolean;
-  searchRef: RefObject<HTMLElement | null>;
+  searchRef: Ref<SearchToolbarHandle>;
   loaded: boolean;
   loading: boolean;
   showRefresh: boolean;
@@ -112,6 +131,8 @@ export function DocsPage({
   open,
   browse,
 }: DocsPageProps) {
+  const [view, setView] = useState(initialView);
+  const list = view === "list";
   const foldersRef = useRef<HTMLDivElement>(null);
   const docsCrumbRef = useRef<HTMLButtonElement>(null);
   const backRef = useRef<HTMLButtonElement>(null);
@@ -223,9 +244,8 @@ export function DocsPage({
               }
             />
             <div className={styles.body}>
-              <SearchField
-                variant="capsule"
-                inputRef={searchRef}
+              <SearchToolbar
+                ref={searchRef}
                 label={
                   trash
                     ? "Search Trash"
@@ -250,6 +270,7 @@ export function DocsPage({
                     </span>
                   ) : undefined
                 }
+                maxLength={MAX_QUERY_LENGTH}
                 value={query}
                 onValueChange={(value) => search(value)}
                 onBlur={({ relatedTarget }) => {
@@ -264,7 +285,42 @@ export function DocsPage({
                 onKeyDown={(event) => {
                   if (event.key === "Enter") search(query, true);
                 }}
-              />
+              >
+                <Tabs<DocsView>
+                  label="Docs view"
+                  variant="segmented-icons"
+                  value={view}
+                  items={[
+                    {
+                      value: "grid",
+                      label: "Grid view",
+                      icon: <SquaresFourIcon size={16} />,
+                    },
+                    {
+                      value: "list",
+                      label: "List view",
+                      icon: <ListBulletsIcon size={16} />,
+                    },
+                  ]}
+                  onValueChange={(next) => {
+                    setView(next);
+                    try {
+                      localStorage.setItem(viewKey, next);
+                    } catch {
+                      // Keep switching available when device storage is disabled.
+                    }
+                  }}
+                />
+                {!folder && (
+                  <Button
+                    variant="prominent"
+                    aria-label="New doc"
+                    onClick={create}
+                  >
+                    New
+                  </Button>
+                )}
+              </SearchToolbar>
               {matchingFolders.length > 0 && (
                 <div ref={foldersRef} className={styles.folders}>
                   {matchingFolders.map(({ id, label, Icon }) => (
@@ -317,26 +373,21 @@ export function DocsPage({
                             {grouped && (
                               <InlineHeader title={label} icon={icon} />
                             )}
-                            <ul className={styles.docGrid} aria-label={label}>
-                              {!trash && !resultsQuery && !showShared && (
-                                <li>
-                                  <SurfaceButton
-                                    className={styles.newDoc}
-                                    aria-label="New doc"
-                                    title="New doc"
-                                    onClick={create}
-                                  >
-                                    <PlusIcon size={20} aria-hidden="true" />
-                                  </SurfaceButton>
-                                </li>
-                              )}
+                            <ul
+                              className={
+                                list ? styles.titleList : styles.docGrid
+                              }
+                              aria-label={label}
+                            >
                               {!showShared &&
                                 showPending &&
                                 !entries.length &&
                                 !error &&
                                 ["first", "second", "third"].map((slot) => (
                                   <li key={slot} aria-hidden="true">
-                                    <div className={styles.thumbnail} />
+                                    {!list && (
+                                      <div className={styles.thumbnail} />
+                                    )}
                                     <div
                                       className={styles.loadingTitlePlaceholder}
                                     />
@@ -344,6 +395,7 @@ export function DocsPage({
                                 ))}
                               {docs.map((doc) => (
                                 <DocPreview
+                                  list={list}
                                   key={docKey(doc)}
                                   doc={doc}
                                   title={title(doc)}
@@ -456,12 +508,14 @@ function Breadcrumb({
 }
 
 function DocPreview({
+  list,
   doc,
   title,
   author,
   href,
   onOpen,
 }: {
+  list: boolean;
   doc: DocCard;
   title: string;
   author: Parameters<typeof DocAuthor>[0];
@@ -469,28 +523,59 @@ function DocPreview({
   onOpen(): void;
 }) {
   const editedBy = `Last edited by ${author.name}`;
+  const link = {
+    nativeButton: false,
+    role: "link",
+    "aria-label": title,
+    "aria-description": editedBy,
+    onClick(event: MouseEvent) {
+      if (
+        event.button !== 0 ||
+        event.metaKey ||
+        event.ctrlKey ||
+        event.shiftKey ||
+        event.altKey
+      )
+        return;
+      event.preventDefault();
+      onOpen();
+    },
+  } as const;
+  const metadata = (
+    <span
+      className={`${list ? styles.rowMetadata : styles.previewMetadata} text-caption text-subtle`}
+    >
+      <span title={editedBy}>
+        <DocAuthor {...author} avatarOnly />
+      </span>
+      <DocTime doc={doc.event} />
+    </span>
+  );
+  if (list)
+    return (
+      <li>
+        <NavigationItem
+          {...link}
+          render={<a href={href} />}
+          label={
+            <span className="text-label" dir="auto">
+              {title}
+            </span>
+          }
+          icon={
+            <NoteIcon size={20} className="text-subtle" aria-hidden="true" />
+          }
+          trailing={metadata}
+        />
+      </li>
+    );
   const excerpt = previewExcerpt(doc);
   return (
     <li>
       <SurfaceButton
-        className={styles.docPreview}
-        nativeButton={false}
-        role="link"
-        aria-label={title}
-        aria-description={editedBy}
+        {...link}
         render={<a href={href} />}
-        onClick={(event) => {
-          if (
-            event.button !== 0 ||
-            event.metaKey ||
-            event.ctrlKey ||
-            event.shiftKey ||
-            event.altKey
-          )
-            return;
-          event.preventDefault();
-          onOpen();
-        }}
+        className={styles.docPreview}
       >
         <svg
           className={styles.thumbnail}
@@ -530,12 +615,7 @@ function DocPreview({
         >
           {title}
         </span>
-        <span className={`${styles.previewMetadata} text-caption text-subtle`}>
-          <span title={editedBy}>
-            <DocAuthor {...author} avatarOnly />
-          </span>
-          <DocTime doc={doc.event} />
-        </span>
+        {metadata}
       </SurfaceButton>
     </li>
   );

@@ -198,7 +198,7 @@
 /* Bold is Solo's only unread cue, as on Team rows. */
 .organizedRow [data-channel-unread-title="true"] {
   color: var(--text-navigation-unread);
-  font-weight: var(--type-weight-semibold);
+  font-weight: var(--type-weight-unread);
 }
 .organizedRow:has([aria-current="page"]) [data-channel-unread-title="true"] {
   color: var(--text-row-selected);

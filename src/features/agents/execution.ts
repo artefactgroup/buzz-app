@@ -153,6 +153,14 @@ export function createAgentExecutions(root: Context, storage: AgentStore) {
   return {
     read,
     bindingChanges: () => bindingChanges,
+    /** The plugins whose execution providers have open sessions. */
+    inUse: () => [
+      ...new Set(
+        [...opened.values()].map(({ provider }) =>
+          provider.slice(0, provider.indexOf("/")),
+        ),
+      ),
+    ],
     inspect,
     register(ctx: Context, provider: AgentExecutionProvider) {
       if (

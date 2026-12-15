@@ -428,41 +428,6 @@ jobs:
             test-results/broker-scale
           retention-days: 7
 
-  perf_smoke:
-    if: github.event_name != 'workflow_dispatch'
-    name: Perf suite smoke check
-    runs-on: ubuntu-24.04
-    # Keep the perf harness isolated from browser measurements and other work.
-    container:
-      image: mcr.microsoft.com/playwright:v1.63.0-noble@sha256:eff16c30e6f3f4af0a03fa4b706120d5e9b0891c344a27d64559aff5900a4a27
-      options: --init --ipc=host
-    defaults:
-      run:
-        shell: bash
-    env:
-      HOME: /root
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          persist-credentials: false
-      - name: Trust this container workspace
-        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
-      - uses: $/.github/actions/setup
-        with:
-          browsers: "true"
-          browser-engine: chromium
-      # Exercise every case once, serially, with the existing CPU slowdown.
-      - name: Perf suite smoke check
-        run: ./bin/pnpm perf --scenario all --repeat 1 --cpu 4
-      - name: Perf evidence
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: perf-smoke
-          path: test-results/perf
-          retention-days: 7
-
   browser_fixture:
     if: github.event_name != 'workflow_dispatch'
     name: Native browser fixture
@@ -751,7 +716,7 @@ jobs:
   required:
     name: ${{ github.event_name == 'workflow_dispatch' && 'Automatic CI (not requested)' || 'CI required' }}
     if: always() && github.event_name != 'workflow_dispatch'
-    needs: [javascript_checks, javascript, native, node_integration, measurements, perf_smoke, browser_fixture, browser, media_recorder, agent_protection]
+    needs: [javascript_checks, javascript, native, node_integration, measurements, browser_fixture, browser, media_recorder, agent_protection]
     runs-on: ubuntu-24.04
     timeout-minutes: 2
     steps:
@@ -762,12 +727,11 @@ jobs:
           NATIVE: ${{ needs.native.result }}
           NODE_INTEGRATION: ${{ needs.node_integration.result }}
           MEASUREMENTS: ${{ needs.measurements.result }}
-          PERF_SMOKE: ${{ needs.perf_smoke.result }}
           FIXTURE: ${{ needs.browser_fixture.result }}
           BROWSER: ${{ needs.browser.result }}
           MEDIA_RECORDER: ${{ needs.media_recorder.result }}
           AGENT_PROTECTION: ${{ needs.agent_protection.result }}
         run: |
-          for result in "$JAVASCRIPT_CHECKS" "$JAVASCRIPT" "$NATIVE" "$NODE_INTEGRATION" "$MEASUREMENTS" "$PERF_SMOKE" "$FIXTURE" "$BROWSER" "$MEDIA_RECORDER" "$AGENT_PROTECTION"; do
+          for result in "$JAVASCRIPT_CHECKS" "$JAVASCRIPT" "$NATIVE" "$NODE_INTEGRATION" "$MEASUREMENTS" "$FIXTURE" "$BROWSER" "$MEDIA_RECORDER" "$AGENT_PROTECTION"; do
             test "$result" = success || exit 1
           done

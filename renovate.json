@@ -36,10 +36,10 @@
       "allowedVersions": "<0.31"
     },
     {
-      "description": "mesh-llm's log store requires rusqlite 0.40, and only one libsqlite3-sys may link sqlite3.",
+      "description": "mesh-llm's log store requires rusqlite 0.41, and only one libsqlite3-sys may link sqlite3.",
       "matchManagers": ["cargo"],
       "matchPackageNames": ["rusqlite"],
-      "allowedVersions": "<0.41"
+      "allowedVersions": "<0.42"
     },
     {
       "description": "Upgrade cordis only with a port of its patch, which pnpm-workspace.yaml applies to 4.0.2 by exact version.",

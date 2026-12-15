@@ -70,6 +70,8 @@ export type OpenTarget = Readonly<{ join?: JoinPresentation }> &
         scope?: NavigationScope | null;
         pluginImport?: PluginLinkSource;
         pluginId?: string;
+        /** A credential slot of `pluginId` to show; presentation only. */
+        secretSlot?: string;
       }>
     | Readonly<{
         version: 1;
@@ -145,6 +147,8 @@ export type OpenTarget = Readonly<{ join?: JoinPresentation }> &
 
 const MAX_BYTES = 8192;
 const token = /^[a-z0-9][a-z0-9._-]{0,127}$/;
+// A manifest identifier, as the plugin manager validates one.
+const identifier = /^(?=.{1,80}$)[a-z][a-z0-9]*(?:[.-][a-z0-9]+)*$/;
 // Built-in section, or a grouped plugin card's contribution key (`plugin/card`).
 const section = /^[a-z0-9][a-z0-9._-]{0,127}(?:\/[a-z0-9][a-z0-9._-]{0,127})?$/;
 const provider = /^[a-z0-9][a-z0-9._-]{0,127}\/[a-z0-9][a-z0-9._-]{0,127}$/;
@@ -409,7 +413,10 @@ export function parseOpenTarget(input: unknown): OpenTarget {
           "scope",
           "pluginImport",
           "pluginId",
+          "secretSlot",
         ]);
+        if (value.secretSlot !== undefined && value.pluginId === undefined)
+          throw invalid();
         if (value.provider !== undefined && value.section !== "agents")
           throw invalid();
         if (
@@ -447,6 +454,9 @@ export function parseOpenTarget(input: unknown): OpenTarget {
             : {}),
           ...(value.pluginId !== undefined
             ? { pluginId: text(value.pluginId) }
+            : {}),
+          ...(value.secretSlot !== undefined
+            ? { secretSlot: text(value.secretSlot, identifier) }
             : {}),
         };
         break;

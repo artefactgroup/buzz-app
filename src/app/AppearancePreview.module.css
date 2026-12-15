@@ -87,7 +87,7 @@
 }
 .received {
   display: flex;
-  align-items: flex-end;
+  align-items: flex-start;
   gap: var(--space-2);
 }
 .bubble {
@@ -116,9 +116,6 @@
 .messageColumn[data-message-density="compact"] .messages {
   gap: var(--space-1);
   padding-block: var(--space-3);
-}
-.messageColumn[data-message-density="compact"] .received {
-  align-items: flex-start;
 }
 .messageColumn[data-message-density="compact"] .bubble,
 .messageColumn[data-message-density="compact"] .bubble[data-own] {

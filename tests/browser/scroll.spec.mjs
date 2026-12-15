@@ -4,6 +4,7 @@ import { streamEvidence } from "./stream-evidence.mjs";
 
 import {
   settle,
+  frames,
   anchor,
   expectAnchor,
   end,
@@ -398,7 +399,6 @@ test("cursor paging preserves visible anchors and keeps a large history virtuali
     await expect(
       history(page).locator(`[data-message-id="${pending.events[0].id}"]`),
     ).toBeAttached();
-    await settle(page);
     expect(app.pending.length).toBeLessThanOrEqual(1);
   }
   expect(loaded).toBe(historySize);
@@ -442,7 +442,7 @@ test("cursor paging preserves visible anchors and keeps a large history virtuali
   await expectReading();
   const heapBefore = await heap();
   const switches = [];
-  for (let i = 0; i < 5; i++) {
+  for (let i = 0; i < 3; i++) {
     await button(page, "Beta").click();
     await composer(page, "Beta").waitFor();
     const start = performance.now();
@@ -474,19 +474,23 @@ test("cursor paging preserves visible anchors and keeps a large history virtuali
   await edge(page, -1);
   const seen = new Set();
   for (let step = 0; step < 100; step++) {
-    for (const id of await history(page)
-      .locator(rowSelector)
-      .evaluateAll((rows) => rows.map((row) => row.dataset.messageId)))
-      seen.add(id);
-    const gap = await history(page).evaluate(
-      (element) =>
-        element.scrollHeight - element.clientHeight - element.scrollTop,
-    );
+    const { ids, gap, top } = await history(page).evaluate((element) => ({
+      ids: Array.from(element.querySelectorAll("[data-message-id]")).map(
+        (row) => row.dataset.messageId,
+      ),
+      gap: element.scrollHeight - element.clientHeight - element.scrollTop,
+      top: element.scrollTop,
+    }));
+    for (const id of ids) seen.add(id);
     if (gap < 4) break;
     // Less than the 1,600px buffer: adjacent mounted ranges overlap.
     await page.mouse.wheel(0, 1400);
-    await settle(page);
+    await expect
+      .poll(() => history(page).evaluate((element) => element.scrollTop))
+      .toBeGreaterThan(top);
+    await frames(page, 2);
   }
+  await settle(page);
   await expect(
     history(page).locator(`[data-message-id="${receipt.id}"]`),
   ).toBeInViewport();

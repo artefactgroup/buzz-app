@@ -324,56 +324,72 @@
   }
 }
 
-/* Tint the blue source artwork to each category’s shared palette pair. */
+:where(.publisherMediaCarousel) .pluginMediaImage > img {
+  aspect-ratio: 16 / 10;
+  object-fit: contain;
+}
+
+/* Keep the gradient and glyph tint together for current and legacy categories. */
+.pluginIcon[data-branded] img {
+  filter: var(--plugin-icon-tint, none);
+}
+
+.pluginIcon[data-branded][data-category="catch-up"] {
+  --plugin-icon-tint: hue-rotate(-6deg);
+  --plugin-icon-gradient: var(--art-plugin-catch-up-gradient);
+}
+
+.pluginIcon[data-branded][data-category="messaging"],
 .pluginIcon[data-branded][data-category="communication"] {
+  --plugin-icon-tint: hue-rotate(-35deg);
   --plugin-icon-gradient: var(--art-plugin-communication-gradient);
 }
 
-.pluginIcon[data-branded][data-category="communication"] img {
-  filter: hue-rotate(-35deg);
+.pluginIcon[data-branded][data-category="docs-files"] {
+  --plugin-icon-tint: hue-rotate(12deg) saturate(0.48);
+  --plugin-icon-gradient: var(--art-plugin-docs-files-gradient);
+}
+
+.pluginIcon[data-branded][data-category="tasks-projects"],
+.pluginIcon[data-branded][data-category="other"],
+.pluginIcon[data-branded][data-category="productivity"] {
+  --plugin-icon-tint: hue-rotate(-155deg);
+  --plugin-icon-gradient: var(--art-plugin-productivity-gradient);
 }
 
 .pluginIcon[data-branded][data-category="agents"] {
+  --plugin-icon-tint: hue-rotate(25deg);
   --plugin-icon-gradient: var(--art-plugin-agents-gradient);
 }
 
-.pluginIcon[data-branded][data-category="agents"] img {
-  filter: hue-rotate(25deg);
-}
-
-.pluginIcon[data-branded][data-category="agent-tools"] {
-  --plugin-icon-gradient: var(--art-plugin-agent-tools-gradient);
-}
-
-.pluginIcon[data-branded][data-category="agent-tools"] img {
-  filter: hue-rotate(75deg);
-}
-
+.pluginIcon[data-branded][data-category="engineering"],
 .pluginIcon[data-branded][data-category="developer-tools-and-integrations"] {
+  --plugin-icon-tint: hue-rotate(-180deg);
   --plugin-icon-gradient: var(
     --art-plugin-developer-tools-and-integrations-gradient
   );
 }
 
-.pluginIcon[data-branded][data-category="developer-tools-and-integrations"]
-  img {
-  filter: hue-rotate(-180deg);
+.pluginIcon[data-branded][data-category="data-insights"] {
+  --plugin-icon-tint: hue-rotate(-100deg);
+  --plugin-icon-gradient: var(--art-plugin-data-insights-gradient);
 }
 
+.pluginIcon[data-branded][data-category="people-communities"],
 .pluginIcon[data-branded][data-category="people-and-communities"] {
+  --plugin-icon-tint: hue-rotate(125deg);
   --plugin-icon-gradient: var(--art-plugin-people-and-communities-gradient);
 }
 
-.pluginIcon[data-branded][data-category="people-and-communities"] img {
-  filter: hue-rotate(125deg);
+.pluginIcon[data-branded][data-category="customize"] {
+  --plugin-icon-tint: hue-rotate(58deg);
+  --plugin-icon-gradient: var(--art-plugin-customize-gradient);
 }
 
-.pluginIcon[data-branded][data-category="productivity"] {
-  --plugin-icon-gradient: var(--art-plugin-productivity-gradient);
-}
-
-.pluginIcon[data-branded][data-category="productivity"] img {
-  filter: hue-rotate(-165deg);
+.pluginIcon[data-branded][data-category="just-for-fun"],
+.pluginIcon[data-branded][data-category="agent-tools"] {
+  --plugin-icon-tint: hue-rotate(94deg);
+  --plugin-icon-gradient: var(--art-plugin-agent-tools-gradient);
 }
 
 :root[data-color-mode="dark"] .pluginIcon[data-branded] {
@@ -447,6 +463,29 @@
     max-width: 100%;
     align-self: flex-start;
   }
+}
+
+.publisherMediaCarousel .pluginMediaImage {
+  --media-preview-radius: var(--radius-row);
+  --media-controls-inset: var(--space-2);
+  isolation: isolate;
+  border-radius: var(--media-preview-radius);
+  background: var(--bg-media-canvas);
+  container: media-preview / inline-size;
+}
+
+.publisherMediaCaption {
+  --bg-media-glass: var(--bg-media-caption);
+  @apply text-caption;
+  display: flex;
+  align-items: center;
+  text-align: start;
+  color: var(--text-on-media);
+}
+
+.publisherMediaCaption > span {
+  align-content: center;
+  min-height: var(--size-control-sm);
 }
 
 .pluginAside {

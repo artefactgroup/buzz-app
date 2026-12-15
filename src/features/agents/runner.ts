@@ -42,6 +42,7 @@ import type {
   WorkOutcome,
 } from "./local-activity";
 import { mayDirect, type MentionRefusal } from "./owner-attestation";
+import { isTurnFolderErrorCode, TurnFolderError } from "./turn-folder-fallback";
 import type { MentionPlacement } from "./mention-placement";
 import { actualTurnNotes } from "./mention-context";
 import { threadReference } from "../relay/thread-reference";
@@ -92,7 +93,7 @@ import {
   type ClassifierOutcome,
   type ClassifierInput,
 } from "./classifier";
-import type { Decisions } from "../decisions/service";
+import { MAX_TIMEOUT_MS, type Decisions } from "../decisions/service";
 import { readErrorKind } from "../relay/errors";
 import type { EventWatch } from "./attention";
 import type { AgentsNative, Membership } from "./native";
@@ -330,6 +331,12 @@ async function pickFor(
 }
 
 type WakeOutcome = Awaited<ReturnType<Agents["wake"]>>;
+export type GuardedWakeOptions = Readonly<{
+  signal?: AbortSignal;
+  current: () => boolean | "pending";
+}>;
+export type GuardedWakeOutcome = WakeOutcome | Readonly<{ status: "pending" }>;
+type WakeAvailability = "available" | "reconnecting" | "unavailable";
 export type MentionDelivery =
   | Readonly<{ status: "delivered" }>
   | Readonly<{
@@ -374,6 +381,7 @@ type Job = {
     current(): boolean;
     accepted(): void;
     drop(reason?: WakeDropReason): void;
+    settle(): void;
   };
 };
 type WatchTrigger = Extract<Trigger, { type: "watch" }>;
@@ -474,12 +482,16 @@ const summary = (
  * when the job starts, and the watches are recompiled only when its attention
  * changes. */
 type Runner = {
+  /** Before this replacement page has loaded the agent's harness. */
+  recoveringMentions: boolean;
   /** Its membership's key. */
   readonly key: AgentKey;
   /** The agent there, as custody signs and reads in that community. */
   readonly member: Membership;
   /** The partition its community's activity is kept under. */
   readonly scope: string;
+  /** Every scope its work was begun under. */
+  readonly worked: Set<string>;
   /** The registration whose `run` it calls; a new one aborts the in-flight run. */
   type: RegisteredAgentType | undefined;
   protectionRevision: number;
@@ -575,6 +587,8 @@ type Runner = {
     watches: readonly CompiledWatch[];
   };
 };
+/** Whether a runner has a job in a lane or a turn still working. */
+const hasWork = (runner: Runner) => runner.busy.size > 0 || runner.working > 0;
 
 /** The session's live connection: `since` is when it last connected, and is
  * absent while it is down; `epoch` counts its connects; `start` is when its
@@ -582,6 +596,8 @@ type Runner = {
 export type Connection = {
   epoch: number;
   start: number;
+  /** The prior document's listener boundary, only for mention catch-up. */
+  mentionStart?: number;
   since?: number | undefined;
 };
 /** An agent's community while it is live: one object for as long as its
@@ -661,6 +677,7 @@ export type RunnerMember = Readonly<{
 /** What the runner needs of its host. Each agent it names is a membership,
  * by its key. */
 export type RunnerHost = RunnerHandleHost & {
+  recoveringPage?: boolean;
   /** Session controls refresh when this copy gains or loses native custody. */
   ownershipChanged?(): void;
   /** A timer handoff stopped settling here, so its outcome may be unknown. */
@@ -673,6 +690,15 @@ export type RunnerHost = RunnerHandleHost & {
   /** Whether the agent's community is reloading in place: it starts nothing
    * new until ready, but keeps custody and its turn meanwhile. */
   reloading?(key: AgentKey): boolean;
+  /** Whether discovery has decided the agent's membership of `channel`. */
+  known?(agent: Agent, channel: string): boolean;
+  /** Whether the agent's live socket is connected and proven: after a sleep
+   * it may still look connected until it answers a probe. */
+  online?(agent: Agent): boolean;
+  /** Resolves once the agent's live socket answers a fresh probe or
+   * reconnects, and the agent's membership of `channel` is known; rejects
+   * when `signal` aborts. */
+  recheck?(agent: Agent, channel: string, signal: AbortSignal): Promise<void>;
   /** The membership's saved Attention, even while it is disconnected. */
   savedAttention(key: AgentKey): Agent["attention"];
   /** Whether the agent's own read of DMs its owner cannot read is due: false
@@ -988,6 +1014,8 @@ export class AgentRunners {
   /** Whether startup is over for Attention: plugins have finished starting,
    * or Attention has been shown, since this copy started. */
   private settled = false;
+  /** Whether the replacement page is still loading its initial plugins. */
+  private recoveryStarting: boolean;
   /** Whether Attention is still waiting for startup, so neither its checkpoints
    * nor the live events it would hear can be decided yet. */
   private starting() {
@@ -1038,6 +1066,7 @@ export class AgentRunners {
   private workingNow = false;
   private readonly workingListeners = new Set<() => void>();
   constructor(private readonly host: RunnerHost) {
+    this.recoveryStarting = host.recoveringPage === true;
     this.checkpoints = host.checkpoints.read();
     this.turns = this.left = this.stopped = host.interrupted.read();
   }
@@ -1045,6 +1074,13 @@ export class AgentRunners {
   /** Whether any agent has a job in a lane or a turn still working. */
   isWorking() {
     return this.workingNow;
+  }
+  /** The plugins whose agent types have a job in a lane or a turn working. */
+  workingPlugins() {
+    const plugins = new Set<string>();
+    for (const runner of this.runners.values())
+      if (runner.type && hasWork(runner)) plugins.add(runner.type.pluginId);
+    return plugins;
   }
   /** Whether an agent holds a voice seat, opening or live. */
   inVoiceCall() {
@@ -1055,9 +1091,7 @@ export class AgentRunners {
     return () => void this.workingListeners.delete(listener);
   }
   private noteWorking() {
-    const working = [...this.runners.values()].some(
-      (runner) => runner.busy.size > 0 || runner.working > 0,
-    );
+    const working = [...this.runners.values()].some(hasWork);
     if (working === this.workingNow) return;
     this.workingNow = working;
     for (const listener of this.workingListeners) listener();
@@ -1261,6 +1295,7 @@ export class AgentRunners {
         if (!this.host.ready(identity.key)) runner.changed = true;
         this.endRuns(runner);
         runner.type = type;
+        if (type?.run) runner.recoveringMentions = false;
         void this.drain(runner);
       }
     }
@@ -1387,10 +1422,11 @@ export class AgentRunners {
   wakeGuarded(
     key: AgentKey,
     trigger: PluginTrigger,
-    options: Parameters<Agents["wake"]>[2],
-    available: () => boolean,
+    options: GuardedWakeOptions &
+      Readonly<{ durable?: { custodyGeneration: number } }>,
+    availability: () => WakeAvailability,
     lifetime: AbortSignal,
-  ): Promise<WakeOutcome> {
+  ): Promise<GuardedWakeOutcome> {
     const runner = this.runners.get(key);
     if (!runner || !this.runs(key) || !this.host.ready(key))
       return Promise.resolve({ status: "dropped", reason: "unavailable" });
@@ -1398,18 +1434,18 @@ export class AgentRunners {
       return Promise.resolve({ status: "dropped", reason: "refused" });
     const controller = runner.controller.signal;
     return new Promise((resolve) => {
-      let outcome: WakeOutcome | undefined;
+      let outcome: GuardedWakeOutcome | undefined;
       const signals = [
         controller,
         lifetime,
         ...(options.signal ? [options.signal] : []),
       ];
-      const finish = (result: WakeOutcome) => {
+      const finish = (result: GuardedWakeOutcome) => {
         if (outcome) return;
         outcome = result;
         for (const signal of signals)
           signal.removeEventListener("abort", cancel);
-        if (result.status === "dropped") {
+        if (result.status !== "delivered") {
           const index = runner.queues.mention.indexOf(job);
           if (index >= 0) runner.queues.mention.splice(index, 1);
           job.work?.remove();
@@ -1418,22 +1454,42 @@ export class AgentRunners {
       };
       const drop = (reason: WakeDropReason = "refused") =>
         finish({ status: "dropped", reason });
-      const current = () => {
-        if (outcome?.status === "dropped") return false;
-        if (controller.aborted || lifetime.aborted || !available()) {
+      const state = (): WakeAvailability => {
+        const lostCustody =
+          options.durable &&
+          options.durable.custodyGeneration !== this.custodyGeneration(key);
+        return controller.aborted ||
+          lifetime.aborted ||
+          lostCustody ||
+          !this.runs(key)
+          ? "unavailable"
+          : availability();
+      };
+      const canCheck = (state: WakeAvailability) => {
+        if (
+          state === "unavailable" ||
+          (state === "reconnecting" && !options.durable)
+        ) {
           drop("unavailable");
           return false;
         }
-        if (options.signal?.aborted) {
-          drop("aborted");
-          return false;
-        }
+        if (!options.signal?.aborted) return true;
+        drop(state === "available" ? "aborted" : "unavailable");
+        return false;
+      };
+      const current = (beforeHandoff = true) => {
+        if (outcome && outcome.status !== "delivered") return false;
         try {
-          const valid = options.current() === true;
-          if (controller.aborted || lifetime.aborted || !available())
-            drop("unavailable");
-          else if (options.signal?.aborted) drop("aborted");
-          else if (valid) return true;
+          const before = state();
+          if (!canCheck(before)) return false;
+          const valid = options.current();
+          const after = state();
+          if (!canCheck(after)) return false;
+          const reconnecting =
+            before === "reconnecting" || after === "reconnecting";
+          if (valid === true && !reconnecting) return true;
+          if (beforeHandoff && (valid === true || valid === "pending"))
+            finish({ status: "pending" });
           else drop("stale");
         } catch {
           drop("guard-error");
@@ -1447,6 +1503,11 @@ export class AgentRunners {
           current,
           accepted: () => finish({ status: "delivered" }),
           drop,
+          settle: () => {
+            // Cleanup can follow a transport attempt with no handoff result.
+            current(false);
+            drop();
+          },
         },
       };
       const cancel = () => {
@@ -1457,7 +1518,9 @@ export class AgentRunners {
       for (const signal of signals)
         signal.addEventListener("abort", cancel, { once: true });
       if (!current()) return;
-      if (!this.enqueue(runner, job)) drop();
+      if (this.enqueue(runner, job, options.durable ? "defer" : "drop")) return;
+      if (options.durable) finish({ status: "pending" });
+      else drop();
     });
   }
   wakeSource(
@@ -1776,7 +1839,9 @@ export class AgentRunners {
       key,
       member: { pubkey, relay },
       scope,
+      worked: new Set(),
       type,
+      recoveringMentions: this.recoveryStarting && !type?.run,
       protectionRevision: protectionRevision ?? 0,
       controller: new AbortController(),
       turns: new AbortController(),
@@ -1819,6 +1884,12 @@ export class AgentRunners {
     runner.controller.abort();
     runner.controller = new AbortController();
   }
+  /** Clears the runner's activity in every scope its work was kept under,
+   * which an agent connected as itself may not share with its runner. */
+  private clearActivity(runner: Runner) {
+    for (const scope of new Set([runner.scope, ...runner.worked]))
+      this.host.activity.clear(scope, runner.member.pubkey);
+  }
   private retire(runner: Runner) {
     this.releaseFollowUps(runner.key);
     for (const lane of PASSES) {
@@ -1826,7 +1897,7 @@ export class AgentRunners {
       this.passes.get(key)?.controller.abort();
       this.passes.delete(key);
     }
-    this.host.activity.clear(runner.scope, runner.member.pubkey);
+    this.clearActivity(runner);
     this.dropMentions(runner, true);
     this.dropWatchWork(runner);
     runner.held.clear();
@@ -2214,6 +2285,7 @@ export class AgentRunners {
     // is not read yet waits the same way, alone.
     const shown = this.host.attentionShown();
     const held = this.starting();
+    this.recoveryStarting &&= !this.host.pluginsSettled();
     for (const runner of this.runners.values()) {
       this.resumeTurns(runner);
       const agent = this.host.agent(runner.key);
@@ -2248,6 +2320,15 @@ export class AgentRunners {
         held || (!!agent?.attentionPending && !stream.mentions);
       for (const stream of streams.filter((stream) => !waits(stream))) {
         const checkpoint = this.checkpoints[stream.key];
+        // A harness still loading in the replacement page has not stopped
+        // listening. Keep the prior mention progress until it can read again.
+        if (
+          stream.mentions &&
+          checkpoint &&
+          this.recoveryStarting &&
+          runner.recoveringMentions
+        )
+          continue;
         // Mentions are answered with Attention off or not shown.
         const hidden = !shown && !stream.mentions;
         if (!(stream.mentions ? runner.type?.run : on) || !stream.enabled) {
@@ -2927,6 +3008,14 @@ export class AgentRunners {
     const watches = new Map<string, WatchTrigger[]>();
     let taken = 0;
     let bytes = 0;
+    const { start, mentionStart } = pass.community.connection;
+    // A watch can lag behind the owner's mention stream when WebKit exits.
+    const mentionCheckpoint =
+      mentionStart !== undefined &&
+      slug !== MENTIONS &&
+      slug !== PRIVATE_MENTIONS
+        ? this.checkpoints[streamKey(runner.key, MENTIONS)]
+        : undefined;
     for (const event of events) {
       const channel = channelOf(event);
       // Seen once its first watches have it; the rest still get it.
@@ -2952,8 +3041,11 @@ export class AgentRunners {
         };
       }
       const answerable =
-        event.created_at >= pass.community.connection.start &&
-        event.created_at >= seconds() - MISSED_MENTION_MAX_AGE;
+        event.created_at >= (mentionStart ?? start) &&
+        event.created_at >= seconds() - MISSED_MENTION_MAX_AGE &&
+        (!mentionCheckpoint ||
+          !addressedTo(event, agent.pubkey) ||
+          undelivered(mentionCheckpoint, event));
       const triggers = heard.triggers.filter((trigger) =>
         trigger.type === "watch"
           ? !fanning?.done.has(trigger.slug) && this.missed(runner, trigger)
@@ -3074,6 +3166,18 @@ export class AgentRunners {
     slug: string,
     skipped: boolean,
   ) {
+    // The mention pass can still be behind a watch that admitted its turn.
+    if (mentions.length && slug !== MENTIONS && slug !== PRIVATE_MENTIONS) {
+      const key = streamKey(runner.key, MENTIONS);
+      let changed = false;
+      for (const { trigger } of mentions)
+        if (
+          trigger.type === "mention" &&
+          addressedTo(trigger.event, agent.pubkey)
+        )
+          changed = this.heardIn(key, trigger.event) || changed;
+      if (changed) this.saveCheckpoints();
+    }
     for (const { trigger, channel } of mentions)
       this.enqueue(runner, {
         trigger,
@@ -3413,11 +3517,17 @@ export class AgentRunners {
     const decisions = this.host.decisions();
     if (!decisions) return notRun();
     // A provider still checking its setup, such as reading a saved key, is
-    // waited for rather than let the event pass unchecked. One that cannot
-    // confirm its setup is still asked: it may be able to answer.
-    await statusKnown(decisions);
-    const status = decisions.status();
-    if (status === "needs-setup" || status === "unavailable") return notRun();
+    // waited for rather than let the event pass unchecked, for as long as a
+    // decision may take; one still checking then does not run. One that
+    // cannot confirm its setup is still asked: it may be able to answer.
+    await statusKnown(decisions, agent.relay);
+    const status = decisions.status(agent.relay);
+    if (
+      status === "needs-setup" ||
+      status === "unavailable" ||
+      status === "checking"
+    )
+      return notRun();
     // Only the copy of the app that holds the agent sends its events out.
     if (!(await this.claim(runner)) || !live()) return undefined;
     const facts: ClassifierInput =
@@ -4106,7 +4216,11 @@ export class AgentRunners {
     return listed;
   }
   /** Queues `job`, or drops it when the lane is full; returns whether queued. */
-  private enqueue(runner: Runner, job: Job) {
+  private enqueue(
+    runner: Runner,
+    job: Job,
+    capacity: "drop" | "defer" = "drop",
+  ) {
     // Like a tag, a mention a plugin delivered (`deliverMention`) means no
     // watch turn for the same message.
     if (
@@ -4136,6 +4250,7 @@ export class AgentRunners {
         0,
       )
     ) {
+      if (capacity === "defer") return false;
       if (runner.activityClaimed) {
         this.showWork(runner, job);
         job.work?.finish({
@@ -4213,6 +4328,7 @@ export class AgentRunners {
       !channel.pending &&
       !channel.metadataPending;
     const conversationName = channel?.name?.trim();
+    runner.worked.add(scope);
     job.work = this.host.activity.begin(
       {
         scope,
@@ -4305,7 +4421,7 @@ export class AgentRunners {
       // An agent this copy cannot run is left to another copy of the app.
       if (!agent || !type || !run) {
         if (agent) {
-          this.host.activity.clear(runner.scope, runner.member.pubkey);
+          this.clearActivity(runner);
           this.dropMentions(runner);
           runner.queues.watch.length = 0;
         }
@@ -4320,7 +4436,7 @@ export class AgentRunners {
       // takes over within a tick of the holder quitting or letting go.
       const held = await this.claim(runner);
       if (!held) {
-        this.host.activity.clear(runner.scope, runner.member.pubkey);
+        this.clearActivity(runner);
         runner.activityClaimed = false;
         // Only confirmed custody elsewhere discards this copy's work. An
         // uncertain claim stays closed and retries the same queues on a wake.
@@ -4365,6 +4481,9 @@ export class AgentRunners {
       const [queued] = watch.splice(index, 1) as [Job];
       return { lane: lane(queued), job: this.current(runner, agent, queued) };
     }
+    // A timer waits until the socket is proven after a sleep: it fired in the
+    // seconds of a wake before the network was back.
+    if (this.host.online?.(agent) === false) return undefined;
     // A due timer, of an Interest with nothing running or waiting.
     const timer = this.dueTimer(
       runner,
@@ -4878,7 +4997,15 @@ export class AgentRunners {
       if (anchor) {
         if (!delivery.current()) return;
         if (anchor.root) {
-          if (!(await this.rootInChannel(agent, anchor.channel, anchor.root))) {
+          if (
+            !(await this.wakeRoot(
+              agent,
+              anchor.channel,
+              anchor.root,
+              signal,
+              delivery.current,
+            ))
+          ) {
             rootRefused = true;
             throw new Error("The delivery root is not in its channel");
           }
@@ -4947,8 +5074,7 @@ export class AgentRunners {
     });
     void working.settled
       .then(async () => {
-        job.guardedWake?.current();
-        job.guardedWake?.drop();
+        job.guardedWake?.settle();
         this.sourceJobs.delete(job);
         // Set once another copy moved its timer on: nothing here writes it.
         let stale = false;
@@ -5116,7 +5242,13 @@ export class AgentRunners {
       },
       (error) => {
         if (!attempted && !this.stillCurrent(runner, job)) job.work?.remove();
-        working.release({ ok: false, error: message(error) });
+        working.release({
+          ok: false,
+          error: message(error),
+          ...(error instanceof TurnFolderError
+            ? { errorCode: error.code }
+            : {}),
+        });
         // A wake that fails before its turn is handed over has no harness to
         // report it, so it says so where its turn would have been, once until
         // one of its turns starts again.
@@ -5324,6 +5456,9 @@ export class AgentRunners {
             "error" in result
               ? String(result.error)
               : "Could not finish this request",
+          ...("errorCode" in result && isTurnFolderErrorCode(result.errorCode)
+            ? { errorCode: result.errorCode }
+            : {}),
         };
       } else if (
         result &&
@@ -5522,6 +5657,39 @@ export class AgentRunners {
   private rootInChannel(member: Membership, channel: string, root: string) {
     return rootInChannel(this.host, member, channel, root);
   }
+  /** Whether a wake's thread root is in its channel: the first read a wake
+   * makes, and the likeliest to fail when a timer fires in the seconds a
+   * sleeping machine wakes before its network is back. A read the network cut
+   * off is tried once more after the live socket proves itself; the original
+   * error stands if it never does in the turn's time. */
+  private async wakeRoot(
+    agent: Agent,
+    channel: string,
+    root: string,
+    signal: AbortSignal,
+    current: () => boolean,
+  ) {
+    try {
+      return await this.rootInChannel(agent, channel, root);
+    } catch (error) {
+      if (!this.host.recheck || !message(error).startsWith("Agent read failed"))
+        throw error;
+      // A wake no longer current reads nothing more; its caller drops it.
+      // An in-place reload only hides its binding, and membership discovery
+      // hasn't decided yet is pending: both wait for the recheck.
+      if (
+        !current() &&
+        !this.host.reloading?.(agent.key) &&
+        this.host.known?.(agent, channel) !== false
+      )
+        return true;
+      await this.host.recheck(agent, channel, signal).catch(() => {
+        throw error;
+      });
+      if (!current()) return true;
+      return this.rootInChannel(agent, channel, root);
+    }
+  }
 
   private require() {
     return requireCustody(this.host);
@@ -5552,14 +5720,19 @@ async function standalone<T>(
   }
 }
 
-/** Resolves once the selected provider's status is not `checking`. */
-function statusKnown(decisions: Decisions): Promise<void> {
-  if (decisions.status() !== "checking") return Promise.resolve();
+/** Resolves once the status of the provider that answers in `community` is
+ * not `checking`, or after as long as the longest decision may take. */
+function statusKnown(decisions: Decisions, community: string): Promise<void> {
+  if (decisions.status(community) !== "checking") return Promise.resolve();
   return new Promise((resolve) => {
-    const stop = decisions.subscribe(() => {
-      if (decisions.status() === "checking") return;
+    const done = () => {
+      clearTimeout(timer);
       stop();
       resolve();
+    };
+    const timer = setTimeout(done, MAX_TIMEOUT_MS);
+    const stop = decisions.subscribe(() => {
+      if (decisions.status(community) !== "checking") done();
     });
   });
 }

@@ -7,6 +7,7 @@ import { createModuleLoader } from "./modules";
 import { withTimeout } from "./timeout";
 import { createPluginRequests } from "./requests";
 import { providePluginManagement } from "./review-access";
+import { bindPluginInstallation } from "./installation-status";
 import type {
   StorageResult,
   ConfigurationState,
@@ -141,6 +142,7 @@ export function createPluginManager(
     refreshError,
   });
   let snapshot = read();
+  const unbindInstallation = bindPluginInstallation(ctx, () => snapshot);
   const publish = () => {
     if (closed) return;
     snapshot = read();
@@ -220,7 +222,7 @@ export function createPluginManager(
       throw new Error("Plugin catalog read is still in progress");
     catalogPending = true;
     try {
-      return await storage.getCatalog();
+      return await storage.getCatalog(inUse?.());
     } finally {
       catalogPending = false;
     }
@@ -309,6 +311,7 @@ export function createPluginManager(
   }
   // Set by agents: what each plugin protects, released before it's deleted.
   let protection: RemovalProtection | undefined;
+  let inUse: (() => readonly string[]) | undefined;
   const change = async (action: ManagementAction, id: string) => {
     if (action === "remove" && protection && !busy && !closed) {
       // Holds busy so no other edit starts between the release and the delete;
@@ -383,6 +386,14 @@ export function createPluginManager(
         if (protection === guard) protection = undefined;
       };
     },
+    /** Names the plugins with running work, which an update with no review leaves
+     * until it ends, since replacing a plugin stops its work. */
+    holdUpdates(read: () => readonly string[]) {
+      inUse = read;
+      return () => {
+        if (inUse === read) inUse = undefined;
+      };
+    },
     requests,
     reload: (id: string) => update(() => storage.reloadPlugin(id), 120_000),
     retryPlugin: (id: string) => {
@@ -404,6 +415,7 @@ export function createPluginManager(
     },
     async dispose() {
       closed = true;
+      unbindInstallation();
       clearTimeout(timer);
       unsubscribe();
       listeners.clear();

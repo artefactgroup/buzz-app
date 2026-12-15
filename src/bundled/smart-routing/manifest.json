@@ -4,7 +4,7 @@
   "apiVersion": 1,
   "description": "When you send a message, Jev decides which of your agents answers (if you tag no one) and whether the answer goes at the top level or in a thread.",
   "discovery": {
-    "category": "agent-tools",
+    "category": "agents",
     "tags": ["messaging"]
   }
 }

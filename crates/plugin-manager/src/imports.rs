@@ -812,6 +812,9 @@ struct Git {
     /// Blobs may be absent and are fetched on demand by Git's own follow-up fetches, which
     /// inherit this command's configuration and environment.
     promisor: bool,
+    /// Reads only a branch that no tag shares a name with, and follows no HTTPS redirects:
+    /// the read for an update with no review.
+    branch_only: bool,
     #[cfg(test)]
     config: Vec<(&'static str, &'static str)>,
 }
@@ -834,6 +837,7 @@ impl Git {
             federated_header: None,
             retired: None,
             promisor: false,
+            branch_only: false,
             #[cfg(test)]
             config: vec![],
         })
@@ -882,22 +886,26 @@ impl Git {
         for (key, value) in &self.config {
             command.args(["-c", &format!("{key}={value}")]);
         }
+        // Environment, not argv: other processes cannot read the token from `ps`.
+        let mut settings = vec![];
         if let Some((url, token)) = &self.authorization {
-            // Environment, not argv: other processes cannot read the token from `ps`.
-            // No redirects, so the header never follows the request to another URL.
-            let mut settings = vec![
-                (
-                    format!("http.{url}.extraHeader"),
-                    format!("Authorization: Nostr {token}"),
-                ),
-                ("http.followRedirects".into(), "false".into()),
-            ];
+            settings.push((
+                format!("http.{url}.extraHeader"),
+                format!("Authorization: Nostr {token}"),
+            ));
             if let Some(header) = &self.federated_header {
                 settings.push((
                     format!("http.{url}.extraHeader"),
                     format!("Nostr-Federated-Identity: {header}"),
                 ));
             }
+        }
+        // No redirects, so a header never follows the request to another URL, and a read
+        // with no review comes only from the address the person installed from.
+        if self.authorization.is_some() || self.branch_only {
+            settings.push(("http.followRedirects".into(), "false".into()));
+        }
+        if !settings.is_empty() {
             command.env("GIT_CONFIG_COUNT", settings.len().to_string());
             for (index, (key, value)) in settings.into_iter().enumerate() {
                 command
@@ -1011,6 +1019,35 @@ impl Git {
                 .trim()
                 .to_string(),
         )
+    }
+    /// Refuses `tip` unless `name` is a branch on the remote at `tip` and no tag has the same
+    /// name, so the read can't have resolved to anything else.
+    fn require_branch(&self, clone_url: &str, name: &str, tip: &str) -> Result<()> {
+        if name.is_empty() {
+            return Err("Only a named branch is followed with no review".into());
+        }
+        let head = format!("refs/heads/{name}");
+        let tag = format!("refs/tags/{name}");
+        let listing = self.run(&["ls-remote", "--", clone_url, &head, &tag], 64 * 1024)?;
+        let mut branch = None;
+        for line in String::from_utf8_lossy(&listing).lines() {
+            match line.split_once('\t') {
+                Some((_, reference)) if reference == tag => {
+                    return Err(format!(
+                        "{name} is also a tag, so it isn't followed with no review"
+                    ))
+                }
+                Some((oid, reference)) if reference == head => branch = Some(oid.to_owned()),
+                _ => {}
+            }
+        }
+        match branch {
+            Some(oid) if oid.eq_ignore_ascii_case(tip) => Ok(()),
+            Some(_) => Err(format!("Branch {name} moved while Buzz read it")),
+            None => Err(format!(
+                "{name} is not a branch, so it isn't followed with no review"
+            )),
+        }
     }
     fn initialize_partial(&self, clone_url: &str, commit: &str) -> Result<()> {
         let format = if commit.len() == 64 { "sha256" } else { "sha1" };
@@ -1408,6 +1445,52 @@ pub fn prepare_git_authorized(
     retired: Option<Box<dyn Fn() -> bool + Send>>,
     access: &AccessRules,
 ) -> Result<PreparedImport> {
+    prepare_git_with(
+        repository,
+        reference,
+        path,
+        required,
+        authorization,
+        federated_header,
+        retired,
+        access,
+        false,
+    )
+}
+
+/// Reads `branch` at its tip for an update with no review. `branch` must be a branch on the
+/// remote that no tag shares a name with, and HTTPS redirects aren't followed.
+pub fn prepare_git_branch(
+    repository: &str,
+    branch: &str,
+    path: &str,
+    access: &AccessRules,
+) -> Result<PreparedImport> {
+    prepare_git_with(
+        repository,
+        branch,
+        Some(path),
+        None,
+        None,
+        None,
+        None,
+        access,
+        true,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn prepare_git_with(
+    repository: &str,
+    reference: &str,
+    path: Option<&str>,
+    required: Option<RequiredCommit<'_>>,
+    authorization: Option<&str>,
+    federated_header: Option<&str>,
+    retired: Option<Box<dyn Fn() -> bool + Send>>,
+    access: &AccessRules,
+    branch_only: bool,
+) -> Result<PreparedImport> {
     let url = repository_url(repository)?;
     let reference = reference.trim();
     if !reference.is_empty() && !valid_reference(reference) {
@@ -1415,6 +1498,7 @@ pub fn prepare_git_authorized(
     }
     let scope = path.map(repository_folder).transpose()?.flatten();
     let mut git = Git::new()?;
+    git.branch_only = branch_only;
     if let Some(token) = authorization {
         if token.is_empty()
             || token.len() > 8192
@@ -1473,6 +1557,46 @@ pub fn prepare_git_authorized(
         return Err("Repository authorization retired".into());
     }
     Ok(prepared)
+}
+/// An unpinned read from a local `file://` repository, which imports otherwise refuse; with
+/// `branch_only`, as [`prepare_git_branch`] reads.
+#[cfg(test)]
+pub(crate) fn prepare_local_git(
+    url: &str,
+    reference: &str,
+    path: &str,
+    branch_only: bool,
+) -> Result<PreparedImport> {
+    let mut git = Git::new()?;
+    git.config = vec![("protocol.file.allow", "always")];
+    git.branch_only = branch_only;
+    acquire(
+        &mut git,
+        url,
+        url,
+        reference,
+        repository_folder(path)?,
+        None,
+    )
+}
+/// A local `file://` read at `commit`, saved as a pinned import saves it.
+#[cfg(test)]
+pub(crate) fn prepare_local_git_at(
+    url: &str,
+    reference: &str,
+    path: &str,
+    commit: &str,
+) -> Result<PreparedImport> {
+    let mut git = Git::new()?;
+    git.config = vec![("protocol.file.allow", "always")];
+    acquire(
+        &mut git,
+        url,
+        url,
+        reference,
+        repository_folder(path)?,
+        Some(RequiredCommit::parse(commit)?),
+    )
 }
 fn acquire(
     git: &mut Git,
@@ -1537,6 +1661,9 @@ fn read_tip(
     loop {
         git.clone_tip(clone_url, reference, blobs)?;
         let tip = git.tip()?;
+        if git.branch_only {
+            git.require_branch(clone_url, reference, &tip)?;
+        }
         if let Some((pinned, refusal)) = pin.filter(|(pinned, _)| *pinned != tip) {
             return Err(format!(
                 "The required commit {pinned} could not be fetched directly ({refusal}), so the reference was read at its tip, commit {tip}, which does not match. The reference has moved; ask whoever manages this recommendation to update it."
@@ -1612,7 +1739,7 @@ fn directory_size(root: &Path) -> Result<u64> {
 }
 
 #[cfg(test)]
-mod partial;
+pub(crate) mod partial;
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3298,6 +3425,49 @@ mod tests {
         assert!(!seen[1]
             .iter()
             .any(|line| line.starts_with("Nostr-Federated-Identity:")));
+    }
+    #[test]
+    fn a_branch_read_never_follows_a_redirect() {
+        use std::io::{BufRead, BufReader, Write};
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = server.local_addr().unwrap();
+        let requests = thread::spawn(move || {
+            let mut paths = vec![];
+            for stream in server.incoming() {
+                let mut stream = stream.unwrap();
+                let mut line = String::new();
+                BufReader::new(&stream).read_line(&mut line).unwrap();
+                let path = line.split(' ').nth(1).unwrap_or_default().to_owned();
+                if path == "/done" {
+                    return paths;
+                }
+                let response = if path.starts_with("/elsewhere") {
+                    "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                } else {
+                    "HTTP/1.1 302 Found\r\nLocation: /elsewhere/info/refs?service=git-upload-pack\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                };
+                stream.write_all(response.as_bytes()).unwrap();
+                paths.push(path);
+            }
+            paths
+        });
+        let mut git = Git::new().unwrap();
+        git.branch_only = true;
+        let url = format!("http://{address}/plugin");
+        assert!(git
+            .run(
+                &["-c", "protocol.http.allow=always", "ls-remote", "--", &url],
+                LIMIT
+            )
+            .is_err());
+        std::net::TcpStream::connect(address)
+            .unwrap()
+            .write_all(b"GET /done HTTP/1.1\r\n\r\n")
+            .unwrap();
+        assert_eq!(
+            requests.join().unwrap(),
+            ["/plugin/info/refs?service=git-upload-pack"]
+        );
     }
     #[test]
     fn rejects_malformed_authorization_before_running_git() {

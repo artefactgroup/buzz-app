@@ -380,6 +380,221 @@ it.each([
   expect(screen.queryByRole("button", { name })).toBeNull();
 });
 
+type Slot = NonNullable<NonNullable<PluginManifest["host"]>["secrets"]>[number];
+const ORIGINS = ["https://a.example.com", "https://b.example.com"];
+const slot = (overrides: Partial<Slot> = {}): Slot => ({
+  id: "key",
+  label: "Example key",
+  origins: [ORIGINS[0] ?? ""],
+  header: "Authorization",
+  scheme: "Bearer",
+  ...overrides,
+});
+const slots = (...secrets: Slot[]): PluginManifest => ({
+  id: "example.slots",
+  name: "Slots",
+  apiVersion: 1,
+  host: { networkOrigins: ORIGINS, secrets },
+});
+const both = { origins: ORIGINS };
+
+it("discloses each credential slot's exact request scope", async () => {
+  render(
+    <PluginAccessReview
+      manifest={slots(
+        slot({ origins: [...ORIGINS].reverse() }),
+        slot({
+          id: "raw",
+          label: "Raw key",
+          header: "X-API-Key",
+          scheme: "",
+          methods: ["POST", "GET"],
+          pathPrefixes: ["/v1/"],
+        }),
+      )}
+    />,
+  );
+  fireEvent.click(
+    screen.getByRole("button", { name: /saved credential for Example key/ }),
+  );
+  const bearer = await screen.findByRole("region", {
+    name: "Saved credential key details",
+  });
+  await waitFor(() => expect(bearer).toBeVisible());
+  expect(
+    within(bearer)
+      .getAllByRole("listitem")
+      .map((item) => item.textContent),
+  ).toEqual(ORIGINS);
+  expect(bearer).toHaveTextContent("Methods: any");
+  expect(bearer).toHaveTextContent("Paths: any");
+  expect(within(bearer).getByText("Bearer <credential>")).toBeVisible();
+  fireEvent.click(
+    screen.getByRole("button", { name: /saved credential for Raw key/ }),
+  );
+  const raw = await screen.findByRole("region", {
+    name: "Saved credential raw details",
+  });
+  await waitFor(() => expect(raw).toBeVisible());
+  expect(
+    within(raw)
+      .getAllByRole("listitem")
+      .map((item) => item.textContent),
+  ).toEqual([ORIGINS[0], "GET", "POST", "/v1/"]);
+  expect(within(raw).getByText("X-API-Key")).toBeVisible();
+});
+
+it.each([
+  [
+    "a new slot, even on an origin another slot uses",
+    [slot()],
+    [slot(), slot({ id: "other", label: "Other" })],
+    true,
+    "Added",
+  ],
+  ["an added origin", [slot()], [slot(both)], true, "Changed"],
+  [
+    "a header change, even with an origin removed",
+    [slot(both)],
+    [slot({ header: "X-API-Key" })],
+    true,
+    "Changed",
+  ],
+  ["a scheme change", [slot()], [slot({ scheme: "" })], true, "Changed"],
+  [
+    "dropping a method restriction",
+    [slot({ methods: ["GET"] })],
+    [slot()],
+    true,
+    "Changed",
+  ],
+  [
+    "an added method",
+    [slot({ methods: ["GET"] })],
+    [slot({ methods: ["GET", "POST"] })],
+    true,
+    "Changed",
+  ],
+  [
+    "dropping a path restriction",
+    [slot({ pathPrefixes: ["/v1/"] })],
+    [slot()],
+    true,
+    "Changed",
+  ],
+  [
+    "a sibling path",
+    [slot({ pathPrefixes: ["/v1/"] })],
+    [slot({ pathPrefixes: ["/v10/"] })],
+    true,
+    "Changed",
+  ],
+  [
+    "an added request header",
+    [slot({ requestHeaders: ["x-one"] })],
+    [slot({ requestHeaders: ["x-one", "x-two"] })],
+    true,
+    "Changed",
+  ],
+  [
+    "a removed request header",
+    [slot({ requestHeaders: ["x-one"] })],
+    [slot()],
+    false,
+    "Changed",
+  ],
+  ["a strict origin subset", [slot(both)], [slot()], false, "Changed"],
+  [
+    "a new method restriction",
+    [slot()],
+    [slot({ methods: ["GET"] })],
+    false,
+    "Changed",
+  ],
+  [
+    "a narrower path",
+    [slot({ pathPrefixes: ["/v1/"] })],
+    [slot({ pathPrefixes: ["/v1/items/"] })],
+    false,
+    "Changed",
+  ],
+  [
+    "a path under a root grant",
+    [slot({ pathPrefixes: ["/"] })],
+    [slot()],
+    false,
+    "Changed",
+  ],
+  [
+    "a removed slot",
+    [slot(), slot({ id: "other", label: "Other" })],
+    [slot()],
+    false,
+    "Removed",
+  ],
+  [
+    "reordered lists",
+    [slot({ ...both, methods: ["GET", "POST"] })],
+    [slot({ origins: [...ORIGINS].reverse(), methods: ["POST", "GET"] })],
+    false,
+    undefined,
+  ],
+  [
+    "header case alone",
+    [slot()],
+    [slot({ header: "authorization" })],
+    false,
+    undefined,
+  ],
+  [
+    "a label change alone",
+    [slot()],
+    [slot({ label: "Renamed key" })],
+    false,
+    undefined,
+  ],
+] as const)(
+  "compares credential authority: %s",
+  (_, before, after, increases, change) => {
+    const previous = slots(...before);
+    const next = slots(...after);
+    expect(pluginAccessIncreases(next, previous)).toBe(increases);
+    render(<PluginAccessReview manifest={next} previousManifest={previous} />);
+    if (!change) {
+      expect(screen.getByText("No declared access changes")).toBeVisible();
+      return;
+    }
+    expect(
+      within(
+        screen.getByRole("region", { name: `${change} declarations` }),
+      ).getAllByRole("button", { name: /saved credential for/ }).length,
+    ).toBeGreaterThan(0);
+  },
+);
+
+it("shows a changed slot's previous and new scope side by side", async () => {
+  render(
+    <PluginAccessReview
+      manifest={slots(
+        slot({ header: "X-API-Key", scheme: "", methods: ["GET"] }),
+      )}
+      previousManifest={slots(slot(both))}
+    />,
+  );
+  fireEvent.click(
+    within(
+      screen.getByRole("region", { name: "Changed declarations" }),
+    ).getByRole("button", { name: /Example key \(changed\)/ }),
+  );
+  const details = await screen.findByRole("region", {
+    name: "Saved credential key details",
+  });
+  await waitFor(() => expect(details).toBeVisible());
+  expect(details).toHaveTextContent(
+    /Previously.*https:\/\/b\.example\.com.*Methods: any.*Bearer <credential>.*After this update.*GET.*X-API-Key.*the credential alone/,
+  );
+});
+
 const copy = (
   managed?: NonNullable<
     NonNullable<

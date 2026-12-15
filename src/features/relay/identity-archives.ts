@@ -16,6 +16,8 @@ import { isStableArray, publishStable } from "../../shared/freeze-array.ts";
 export type IdentityArchiveSnapshot = Readonly<{
   status: "unavailable" | "idle" | "loading" | "ready" | "error";
   archived: readonly string[];
+  /** The replacement key each archived key's snapshot entry names, if any. */
+  replacements?: Readonly<Record<string, string>>;
   eventId?: string;
   createdAt?: number;
   readAt?: number;
@@ -65,6 +67,31 @@ const archivedSets = new WeakMap<readonly string[], ReadonlySet<string>>();
 const empty: readonly string[] = Object.freeze([]);
 const HEX = /^[0-9a-f]{64}$/;
 const MAX_BYTES = 2 * 1024 * 1024;
+const noReplacements: Readonly<Record<string, string>> = Object.freeze({});
+
+/** NIP-IA: an archived key's snapshot entry may name its replacement as a
+ * third element. One that is not another valid key names none, and so does a
+ * key whose entries disagree. */
+function replacements(event: RelayEvent): Readonly<Record<string, string>> {
+  const named = new Map<string, string | undefined>();
+  for (const [name, key, next] of event.tags) {
+    if (name !== "p" || !key || !HEX.test(key)) continue;
+    const replacement =
+      next && HEX.test(next) && next !== key ? next : undefined;
+    named.set(
+      key,
+      named.has(key) && named.get(key) !== replacement
+        ? undefined
+        : replacement,
+    );
+  }
+  const found = [...named].filter(
+    (entry): entry is [string, string] => !!entry[1],
+  );
+  return found.length
+    ? Object.freeze(Object.fromEntries(found))
+    : noReplacements;
+}
 
 /** Relay-scoped NIP-IA visibility, never access, membership or liveness evidence.
  * The caller supplies only explicit NIP-11 self, never the contact-key fallback.
@@ -86,10 +113,14 @@ export function createIdentityArchives(
   let backgroundRead = false;
   // A read in flight across a reconnect may predate a change; retire its result.
   let retire = false;
-  // The current read's result even when retired; only confirmation uses it.
-  let lastRead: readonly string[] | undefined;
+  // The current read's own result, kept even when retired; only confirmation
+  // uses it. Each read has its own, so a later read can't erase an earlier one.
+  let currentRead: { archived?: readonly string[] } | undefined;
   let controller: AbortController | undefined;
   let pending: Promise<void> | undefined;
+  // One shared read after the pending one, for callers that need a read
+  // started after their call (see `refresh({ fresh: true })`).
+  let followUp: Promise<void> | undefined;
   // Keep only the ordering fence across cache clears; never revive old contents.
   // This is session-local rollback resistance, not a cross-device durable fence.
   let head: Pick<RelayEvent, "id" | "created_at"> | undefined;
@@ -110,7 +141,8 @@ export function createIdentityArchives(
   function settle(next: IdentityArchiveSnapshot) {
     const stale = retire && !next.transient;
     retire = false;
-    if (next.status === "ready") lastRead = next.archived;
+    if (next.status === "ready" && currentRead)
+      currentRead.archived = next.archived;
     publish(stale ? retired(next) : next);
   }
   function refresh(background = false): Promise<void> {
@@ -119,7 +151,7 @@ export function createIdentityArchives(
     if (!background) backgroundRead = false;
     if (pending) return pending;
     retire = false;
-    lastRead = undefined;
+    currentRead = {};
     backgroundRead = background;
     const owned = new AbortController();
     controller = owned;
@@ -183,6 +215,7 @@ export function createIdentityArchives(
         settle({
           status: "ready",
           archived: publishStable(archived),
+          replacements: replacements(event),
           eventId: event.id,
           createdAt: event.created_at,
           readAt: Date.now(),
@@ -213,6 +246,17 @@ export function createIdentityArchives(
       }
     })();
     return completion;
+  }
+  /** A read that starts after this call. One already in flight may predate a
+   * change, so callers share one more read after it. */
+  function refreshFresh(): Promise<void> {
+    if (!pending) return refresh();
+    backgroundRead = false;
+    followUp ??= pending.then(() => {
+      followUp = undefined;
+      return refresh();
+    });
+    return followUp;
   }
   /** Render and submit guard: self, relay owner/admin from the relay-signed
    * 13534 roster, or verified NIP-OA owner. `auth` is ownership evidence even
@@ -344,10 +388,13 @@ export function createIdentityArchives(
     }
     // A read started before acceptance cannot confirm it; a failed re-read stays unknown.
     await pending;
-    await refresh();
+    const confirming = refresh();
+    const read = currentRead;
+    await confirming;
     if (closed) throw new Error("Archive request was interrupted");
-    // This read's result, even if a reconnect retired it for other consumers.
-    if (lastRead?.includes(target) !== (action === "archive"))
+    // This read's result, even if a reconnect retired it for other consumers
+    // or another read started after it.
+    if (read?.archived?.includes(target) !== (action === "archive"))
       throw (
         uncertain ?? new Error("The relay did not confirm the change. Retry.")
       );
@@ -365,7 +412,8 @@ export function createIdentityArchives(
   }
   function stopRead() {
     retire = false;
-    lastRead = undefined;
+    currentRead = undefined;
+    followUp = undefined;
     controller?.abort();
     controller = undefined;
     pending = undefined;
@@ -401,7 +449,10 @@ export function createIdentityArchives(
         if (snapshot.status !== "idle") return Promise.resolve();
         return refresh(background);
       },
-      refresh: () => refresh(),
+      /** With `fresh`, the read starts after this call: one already in flight
+       * is followed by one more, shared. */
+      refresh: ({ fresh = false }: { fresh?: boolean } = {}) =>
+        fresh ? refreshFresh() : refresh(),
       /** Whether this community advertises an archive authority; fixed per session. */
       supported: available,
       writable: !!writer,

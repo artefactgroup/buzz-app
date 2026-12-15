@@ -35,6 +35,7 @@ import {
 import { connectBrokerTransport } from "../src/features/relay/transport.ts";
 import { createOutbox, PublishRejected } from "../src/features/relay/outbox.ts";
 import { createRelaySession } from "../src/features/relay/session.ts";
+import { isRetryableRead } from "../src/features/relay/read-retry.ts";
 import { feedbackEvent } from "../src/features/relay/product-feedback.ts";
 import { archiveRequestTemplate } from "../src/features/relay/identity-archive-protocol.ts";
 import { docTemplate } from "../src/bundled/docs/model.ts";
@@ -1130,6 +1131,30 @@ test("media proxy accepts only the media URLs the native proxy accepts", async (
   }
 });
 
+test("a broker query with a shared-admission outage pauses profile writes", async () => {
+  const h = await harness(() =>
+    Response.json(
+      { error: "rate-limited: shared admission unavailable" },
+      {
+        status: 503,
+        headers: { "Retry-After": "3" },
+      },
+    ),
+  );
+  try {
+    const transport = await connectBrokerTransport(h.base);
+    await expect(transport.query(filters)).rejects.toMatchObject({
+      status: 503,
+    });
+    const response = await h.post("profile", { name: "Fixture", picture: "" });
+    expect(response.status).toBe(429);
+    expect(await response.json()).toMatchObject({ paused: true, sent: false });
+    expect(h.calls).toHaveLength(1);
+  } finally {
+    await h.close();
+  }
+});
+
 test("upstream quota survives browser recreation, gates reads/profile and leaves other communities independent", async () => {
   const h = await harness((call, count, event) =>
     count === 1
@@ -1176,6 +1201,24 @@ test("upstream quota survives browser recreation, gates reads/profile and leaves
     expect(h.calls).toHaveLength(3);
     expect(h.calls[2].body.kind).toBe(0);
     expect(h.calls[2].at - h.calls[0].at).toBeGreaterThanOrEqual(1000);
+  } finally {
+    await h.close();
+  }
+});
+
+test("keeps a filter refusal without its details through the broker", async () => {
+  const h = await harness(() =>
+    Response.json(
+      { error: "invalid filters: unsupported combination" },
+      { status: 400 },
+    ),
+  );
+  try {
+    const transport = await connectBrokerTransport(h.base);
+    const failure = await transport.query(filters).catch((error) => error);
+    expect(failure).toMatchObject({ status: 400, message: "invalid filters" });
+    expect(isRetryableRead(failure)).toBe(false);
+    expect(h.calls).toHaveLength(1);
   } finally {
     await h.close();
   }

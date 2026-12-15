@@ -589,17 +589,18 @@ for (const width of [1280, 700, 390])
     };
     await page.setViewportSize({ width, height: 950 });
     await expandAll();
-    // Stacked bubbles share one avatar, so only the last of a run hooks in.
+    // Stacked bubbles share one avatar on the first row, so only the first of a
+    // run hooks in.
     const hooks = await panel
       .locator(
-        `[data-message-id="${ids[9]}"], [data-message-id="${continuation.id}"]`,
+        `[data-message-id="${ids[8]}"], [data-message-id="${ids[9]}"], [data-message-id="${continuation.id}"]`,
       )
       .evaluateAll((rows) =>
         rows.map(
           (row) => getComputedStyle(row.closest("li"), "::before").content,
         ),
       );
-    expect(hooks).toEqual(["none", '""']);
+    expect(hooks).toEqual(['""', "none", "none"]);
     // A same-parent continuation keeps its full timestamp for assistive
     // technology without an inline clock or a bubble hover.
     const continuationRow = panel.locator(

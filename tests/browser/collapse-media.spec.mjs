@@ -295,12 +295,17 @@ test("reveals one control per group in the channel and in a thread reply", async
 });
 
 async function clickPreviewCenter(page, preview, hide, mouseButton = "left") {
-  const media = await box(preview);
-  const x = media.left + media.width / 2;
-  const y = media.top + media.height / 2;
-  await page.mouse.move(x, y);
+  const { width, height } = await box(preview);
+  // A raw mouse move accepts a center hidden behind the composer. Let locator
+  // actionability scroll and hit-test that exact point before checking Hide.
+  await preview.hover({ position: { x: width / 2, y: height / 2 } });
   await expect.poll(() => opacity(hide)).toBe(1);
-  await page.mouse.click(x, y, { button: mouseButton });
+  const media = await box(preview);
+  await page.mouse.click(
+    media.left + media.width / 2,
+    media.top + media.height / 2,
+    { button: mouseButton },
+  );
 }
 
 for (const [width, scale] of [
@@ -401,7 +406,7 @@ test("keeps corner placement on wide short and narrow tall previews, including R
   page,
   app,
 }, info) => {
-  const { row, append } = await openMediaFixture(page, app);
+  const { row, append, history } = await openMediaFixture(page, app);
   await page.locator("html").evaluate((html) => {
     html.dir = "rtl";
   });
@@ -421,6 +426,9 @@ test("keeps corner placement on wide short and narrow tall previews, including R
     await expect(preview).toHaveAttribute("data-image-ready", "true");
     await preview.scrollIntoViewIfNeeded();
     await hoverMessage(target);
+    // Hovering the caption can scroll the preview back behind the composer.
+    await preview.scrollIntoViewIfNeeded();
+    await settle(page, history);
     await clickPreviewCenter(page, preview, hide);
     await expect(viewer).toBeVisible();
     await page.keyboard.press("Escape");
@@ -782,7 +790,9 @@ test.describe("a forwarded gallery at the latest message", () => {
       const start = await galleryGeometry(hide);
       await wheel(page, -560, history);
       const away = await galleryGeometry(hide);
-      expect(Math.abs(start.scroll - away.scroll - 560)).toBeLessThanOrEqual(1);
+      expect(
+        Math.abs(away.fromLatest - start.fromLatest - 560),
+      ).toBeLessThanOrEqual(1);
       expect(away.tiles[0].top).toBeGreaterThan(away.history.bottom);
       await page.screenshot({ path: info.outputPath(`away-${trip}.png`) });
 
@@ -1517,12 +1527,12 @@ for (const expanded of [false, true]) {
         }),
         mediaPreview,
       );
-    for (const offset of [79, 72]) {
-      if (offset === 79) await page.mouse.move(10, 65);
+    for (const offset of [93, 86]) {
+      if (offset === 93) await page.mouse.move(10, 65);
       await scrollFromLatest(page, history, offset);
-      await expect.poll(() => opacity(hide)).toBe(offset === 79 ? 0 : 1);
+      await expect.poll(() => opacity(hide)).toBe(offset === 93 ? 0 : 1);
       const before = await geometry();
-      if (offset === 79) {
+      if (offset === 93) {
         await page.screenshot({
           path: info.outputPath("crowded-pointer-off.png"),
         });
@@ -1561,7 +1571,7 @@ for (const expanded of [false, true]) {
         (await box(previews.first())).top,
       );
       expect(words.every(Boolean)).toBe(true);
-      if (offset === 72) {
+      if (offset === 86) {
         await pointerClick(page, hide, point);
         await expect(previews).toHaveCount(0);
         await alignForPointer(page, history, show);
@@ -1593,7 +1603,7 @@ for (const expanded of [false, true]) {
     await expect(expand).toHaveAttribute("aria-expanded", "false");
     await expect(previews).toHaveCount(4);
 
-    await scrollFromLatest(page, history, 79);
+    await scrollFromLatest(page, history, 93);
     const tile = center(await box(previews.first()));
     await page.mouse.move(tile.x, tile.y);
     await page.mouse.click(tile.x, tile.y, { button: "right" });
@@ -1653,7 +1663,7 @@ test.describe("without hover", () => {
   }) => {
     const { history, card, previews } = await openCrowdedForward(page, app);
     const hide = button(card, "Hide 4 photos and videos");
-    await scrollFromLatest(page, history, 79);
+    await scrollFromLatest(page, history, 93);
     await expect.poll(() => opacity(hide)).toBe(1);
     const point = center(await box(hide));
     await page.touchscreen.tap(point.x, point.y);

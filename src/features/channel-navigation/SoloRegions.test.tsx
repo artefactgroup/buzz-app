@@ -3353,7 +3353,7 @@ it("keeps a Team-row group out of its channel's tile, which shows the group's at
   ]);
   let setAttention: (attention: string | undefined) => void = () => {};
   function Body({ ui }: SoloRegionProps) {
-    const [attention, set] = useState<string | undefined>("2 tasks need you");
+    const [attention, set] = useState<string | undefined>("2 items to review");
     setAttention = set;
     const Group = ui.ChannelGroup;
     assert(Group);
@@ -3394,7 +3394,7 @@ it("keeps a Team-row group out of its channel's tile, which shows the group's at
     screen.queryByRole("button", { name: "Hide Source tasks" }),
   ).not.toBeInTheDocument();
   const tile = screen.getByRole("status");
-  expect(tile).toHaveTextContent("2 tasks need you");
+  expect(tile).toHaveTextContent("2 items to review");
   act(() => setAttention(undefined));
   expect(tile).toHaveTextContent("No attention");
   act(() => setAttention("1 task needs you"));

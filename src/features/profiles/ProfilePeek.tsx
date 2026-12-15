@@ -9,6 +9,7 @@ import {
   useState,
   useSyncExternalStore,
   useEffect,
+  useLayoutEffect,
   useRef,
   useId,
   cloneElement,
@@ -247,6 +248,50 @@ function ProfilePeekContent({
   );
 }
 
+type PointerTracker = {
+  point: Readonly<{ x: number; y: number }> | null;
+  seq: number;
+};
+
+const pointerTrackers = new WeakMap<Document, PointerTracker>();
+
+function getPointerTracker(doc: Document): PointerTracker {
+  const existing = pointerTrackers.get(doc);
+  if (existing) return existing;
+  const tracker: PointerTracker = { point: null, seq: 0 };
+  const remember = (event: MouseEvent) => {
+    tracker.point = { x: event.clientX, y: event.clientY };
+  };
+  const move = (event: MouseEvent) => {
+    const previous = tracker.point;
+    const next = { x: event.clientX, y: event.clientY };
+    const moved =
+      !previous ||
+      next.x !== previous.x ||
+      next.y !== previous.y ||
+      Boolean(event.movementX) ||
+      Boolean(event.movementY);
+    tracker.point = next;
+    if (moved) tracker.seq += 1;
+  };
+  // Track pointer positions before avatars mount so synthetic hover/mousemove
+  // emitted under a resting pointer (e.g. WebKit after clicking to jump into a
+  // newly mounted thread) does not open a profile preview until real movement.
+  doc.addEventListener("pointerdown", remember, {
+    capture: true,
+    passive: true,
+  });
+  doc.addEventListener("mousedown", remember, { capture: true, passive: true });
+  doc.addEventListener("pointermove", move, { capture: true, passive: true });
+  doc.addEventListener("mousemove", move, { capture: true, passive: true });
+  pointerTrackers.set(doc, tracker);
+  return tracker;
+}
+
+if (typeof document !== "undefined") {
+  getPointerTracker(document);
+}
+
 /** A lightweight look at the same identity the avatar opens in the profile panel. */
 export function ProfilePeek({
   trigger,
@@ -269,8 +314,12 @@ export function ProfilePeek({
   const returningFromProfile = useRef<"pending" | "returned" | null>(null);
   const [watchReturnPointer, setWatchReturnPointer] = useState(false);
   const pointerLeft = useRef(false);
+  const mountPointerSeq = useRef<number | null>(null);
   const triggerId = useId();
   const previewId = useId();
+  useLayoutEffect(() => {
+    mountPointerSeq.current = getPointerTracker(document).seq;
+  }, []);
   useEffect(() => {
     if (!watchReturnPointer) return;
     // The profile can obscure its trigger, so a real pointer exit may not
@@ -347,6 +396,18 @@ export function ProfilePeek({
       id={previewId}
       open={open}
       onOpenChange={(next, details) => {
+        // Suppress hover on a newly mounted avatar until the pointer actually
+        // moves after mount, so a click that mounts a new view under a resting
+        // pointer does not pop open a profile preview over the next target.
+        if (
+          next &&
+          details.reason === "trigger-hover" &&
+          mountPointerSeq.current !== null &&
+          getPointerTracker(document).seq === mountPointerSeq.current
+        ) {
+          details.cancel();
+          return;
+        }
         // Crossing an avatar on the active toolbar's safe pointer route must
         // not put a new preview between the message and its actions. A compact
         // row reveals its actions anywhere in the row, avatar included, so

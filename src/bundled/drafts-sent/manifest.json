@@ -4,7 +4,7 @@
   "apiVersion": 1,
   "description": "Pick up messages you started, and see which of your sent messages got replies.",
   "discovery": {
-    "category": "communication",
+    "category": "messaging",
     "tags": ["Essentials"]
   }
 }

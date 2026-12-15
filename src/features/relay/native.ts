@@ -37,6 +37,7 @@ import {
   UPLOAD_MAX_BYTES,
   validateUploadResult,
   type UploadProgress,
+  type UploadUsage,
 } from "./attachments";
 import {
   createEventVerifier,
@@ -268,6 +269,7 @@ async function nativeUpload(
   signal: AbortSignal,
   preparation?: string,
   progress?: UploadProgress,
+  usage?: UploadUsage,
 ) {
   signal.throwIfAborted();
   const id = crypto.randomUUID();
@@ -314,6 +316,7 @@ async function nativeUpload(
             "x-buzz-community": origin,
             "x-buzz-content-type": file.type || "application/octet-stream",
             ...(preparation ? { "x-buzz-preparation": preparation } : {}),
+            ...(usage ? { "x-buzz-upload-usage": usage } : {}),
             ...(progress && {
               "x-buzz-upload-progress": new Channel<{
                 sent: number;
@@ -350,6 +353,7 @@ async function nativeAttachmentUpload(
   file: File,
   signal: AbortSignal,
   progress?: UploadProgress,
+  usage?: UploadUsage,
 ) {
   signal.throwIfAborted();
   if (!file.size || file.size > UPLOAD_MAX_BYTES) throw new UploadError("size");
@@ -363,7 +367,7 @@ async function nativeAttachmentUpload(
     if (voice || file.type.startsWith("video/")) throw new UploadError("video");
     return hostUpload(
       (item, bounded, report) =>
-        nativeUpload(origin, item, bounded, undefined, report),
+        nativeUpload(origin, item, bounded, undefined, report, usage),
       origin,
     )(file, signal, progress);
   }
@@ -379,6 +383,7 @@ async function nativeAttachmentUpload(
     bounded,
     `${heic ? "image" : voice ? "voice" : "video"}:${demuxer}`,
     progress,
+    usage,
   );
   bounded.throwIfAborted();
   const body = await readUploadResponse(response);
@@ -425,7 +430,8 @@ export function nativeRelaySigner(community: string): Signer {
         signal,
       );
     },
-    upload: (file, signal) => nativeUpload(origin, file, signal),
+    upload: (file, signal, progress, usage) =>
+      nativeUpload(origin, file, signal, undefined, progress, usage),
     media: nativeMediaUrl,
     verifySignatures: verifyNativeSignatures,
   };
@@ -664,6 +670,7 @@ export async function connectNativeTransport(
                 artifactIncrementalFailure,
                 "read",
               ),
+            verifyNativeSignatures,
           ),
         }
       : {}),
@@ -1195,8 +1202,8 @@ export async function connectNativeTransport(
         "background",
       );
     },
-    uploadAttachment: (file, signal, progress) =>
-      nativeAttachmentUpload(origin, file, signal, progress),
+    uploadAttachment: (file, signal, progress, usage) =>
+      nativeAttachmentUpload(origin, file, signal, progress, usage),
     ...(channelIdentity ? { channelIdentity: true as const } : {}),
     ...(searchSort ? { searchSort: true as const } : {}),
     ...(directMessageAgents ? { directMessageAgents: true as const } : {}),

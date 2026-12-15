@@ -151,6 +151,51 @@ fn directory(path: &str, create: bool) -> Result<String, String> {
         .map_err(|_| format!("{path} is not a UTF-8 path"))
 }
 
+/// A canonical directory or confirmed absence. A dangling link and an
+/// unreadable or replaced ancestor are errors, even if canonicalize reports
+/// NotFound for the full path.
+fn probe_directory(path: &str) -> Result<Option<String>, String> {
+    let unavailable = || "Could not verify the directory".to_string();
+    let full = expand_home(path).map_err(|_| unavailable())?;
+    if path.contains('\0')
+        || full
+            .components()
+            .any(|part| part == std::path::Component::ParentDir)
+    {
+        return Err(unavailable());
+    }
+    let resolved = match dunce::canonicalize(&full) {
+        Ok(resolved) => resolved,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound && confirmed_missing(&full) => {
+            return Ok(None);
+        }
+        Err(_) => return Err(unavailable()),
+    };
+    if !std::fs::metadata(resolved.join(".")).is_ok_and(|entry| entry.is_dir()) {
+        return Err(unavailable());
+    }
+    resolved
+        .into_os_string()
+        .into_string()
+        .map(Some)
+        .map_err(|_| unavailable())
+}
+
+fn confirmed_missing(full: &Path) -> bool {
+    for ancestor in full.ancestors() {
+        match std::fs::symlink_metadata(ancestor) {
+            Ok(entry) => {
+                return ancestor != full
+                    && entry.is_dir()
+                    && dunce::canonicalize(ancestor).is_ok_and(|found| found == ancestor);
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(_) => return false,
+        }
+    }
+    false
+}
+
 /// Reads a file for a plugin that declares `host.files`. `path` is absolute,
 /// `~/…`, or relative to `cwd`, which is absolute or `~/…`.
 #[tauri::command]
@@ -186,10 +231,17 @@ pub(crate) async fn plugin_host_resolve_directory(
     revision: String,
     path: String,
     create: Option<bool>,
-) -> Result<String, String> {
+    probe: Option<bool>,
+) -> Result<Option<String>, String> {
     granted(manager, id, revision).await?;
+    if probe == Some(true) {
+        return bounded_listing("Checking the directory took too long", move || {
+            probe_directory(&path)
+        })
+        .await;
+    }
     bounded(&DIRECTORIES, move || {
-        directory(&path, create.unwrap_or(true))
+        directory(&path, create.unwrap_or(true)).map(Some)
     })
     .await
 }
@@ -1268,7 +1320,8 @@ mod tests {
     #[test]
     fn resolves_only_existing_directories_without_creating() {
         let root = tempfile::tempdir().unwrap();
-        let missing = root.path().join("missing");
+        let canonical = dunce::canonicalize(root.path()).unwrap();
+        let missing = canonical.join("missing");
         assert!(directory(missing.to_str().unwrap(), false)
             .unwrap_err()
             .contains("Could not find"));
@@ -1283,6 +1336,39 @@ mod tests {
             dunce::canonicalize(root.path()).unwrap().to_str().unwrap()
         );
         assert!(directory("relative", false).is_err());
+        assert_eq!(
+            probe_directory(canonical.to_str().unwrap()).unwrap(),
+            canonical.to_str().map(str::to_owned)
+        );
+        assert_eq!(
+            probe_directory(missing.join("checkout").to_str().unwrap()).unwrap(),
+            None
+        );
+        assert!(probe_directory(file.join("checkout").to_str().unwrap()).is_err());
+        assert!(probe_directory("relative").is_err());
+        assert!(probe_directory(canonical.join("missing/../checkout").to_str().unwrap()).is_err());
+        assert!(!missing.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_replaced_folder_or_inaccessible_parent_is_not_missing() {
+        use std::os::unix::fs::{symlink, PermissionsExt as _};
+        let root = tempfile::tempdir().unwrap();
+        let canonical = dunce::canonicalize(root.path()).unwrap();
+        let dangling = canonical.join("dangling");
+        symlink(canonical.join("target"), &dangling).unwrap();
+        assert!(probe_directory(dangling.join("checkout").to_str().unwrap()).is_err());
+        let restricted = canonical.join("restricted");
+        std::fs::create_dir(&restricted).unwrap();
+        std::fs::set_permissions(&restricted, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let protected = restricted.join("checkout");
+        let probe = probe_directory(protected.to_str().unwrap());
+        let can_traverse = std::fs::metadata(restricted.join(".")).is_ok();
+        std::fs::set_permissions(&restricted, std::fs::Permissions::from_mode(0o700)).unwrap();
+        if !can_traverse {
+            assert!(probe.is_err());
+        }
     }
 
     #[test]

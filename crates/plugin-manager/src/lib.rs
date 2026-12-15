@@ -8,7 +8,7 @@ use nostr::{
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs::{self, File, OpenOptions},
     io::{Read, Write},
     path::{Path, PathBuf},
@@ -16,10 +16,15 @@ use std::{
 
 pub mod access;
 pub mod automatic;
+mod credential_target;
+pub use credential_target::{CredentialTarget, RegistryHold, Retire, Stale};
 pub mod gateway;
 pub mod imports;
 pub mod managed;
 mod migrate_agent_flag;
+pub mod same_source;
+pub mod secret_slots;
+pub mod secret_vault;
 pub mod trust;
 
 pub type Result<T> = std::result::Result<T, String>;
@@ -132,6 +137,9 @@ pub struct HostGrants {
     /// HTTPS address, one hop at a time, with no cookies; never its HTML.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub public_pages: bool,
+    /// Credential slots, each with the requests its credential may be sent with.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub secrets: Vec<secret_slots::SecretSlot>,
     /// `host.webhookGateway` may read the gateway a community advertises in
     /// its NIP-11 `webhook_gateway_api` and PUT integration settings there,
     /// signed as the user.
@@ -588,6 +596,7 @@ impl Manifest {
                     return Err("Invalid HTTPS origin declaration".into());
                 }
             }
+            secret_slots::validate(host)?;
         }
         Ok(())
     }
@@ -809,8 +818,6 @@ fn bundled_manifests_for(gateway: Option<&gateway::Native>) -> Vec<Manifest> {
         serde_json::from_str(include_str!("../../../src/bundled/huddles/manifest.json"))
             .expect("huddles manifest"),
         builderlab,
-        serde_json::from_str(include_str!("../../../src/bundled/pairing/manifest.json"))
-            .expect("valid pairing manifest"),
         serde_json::from_str(include_str!("../../../src/bundled/diffs/manifest.json"))
             .expect("bundled diffs manifest"),
         webhooks,
@@ -946,7 +953,6 @@ fn enabled_by_default(id: &str) -> bool {
             | "buzz.github"
             | "buzz.bestie"
             | "buzz.watching"
-            | "buzz.pairing"
             | "buzz.inbox"
             | "buzz.scheduled"
             | "buzz.repos"
@@ -973,32 +979,45 @@ const RETIRED_INSTALLS: &[(&str, &str)] = &[(
 )];
 /// Host-owned features stay reserved even though they have no catalog entries.
 const BUILT_IN: &[&str] = &["buzz.emoji", "buzz.mentions", "buzz.plugin-requests"];
+/// Whether bundled `id` is on: Channels always is, even when an older profile
+/// saved a disabled override.
+fn bundled_enabled(registry: &Registry, id: &str) -> bool {
+    id == "buzz.channels"
+        || registry
+            .bundled_overrides
+            .get(id)
+            .copied()
+            .unwrap_or_else(|| enabled_by_default(id))
+}
 fn is_bundled(id: &str) -> bool {
     bundled_manifests().iter().any(|manifest| manifest.id == id)
 }
 fn is_reserved(id: &str) -> bool {
-    BUILT_IN.contains(&id)
+    // Settings owns this ID now, and older releases still bundle it.
+    id == "buzz.pairing"
+        || BUILT_IN.contains(&id)
         || is_bundled(id)
         || RETIRED_INSTALLS.iter().any(|(old_id, _)| *old_id == id)
         || is_org_bundled(id)
 }
 
-fn manifest_without_min_buzz_version<S: serde::Serializer>(
+fn registry_manifest<S: serde::Serializer>(
     manifest: &Manifest,
     serializer: S,
 ) -> std::result::Result<S::Ok, S::Error> {
-    Manifest {
-        min_buzz_version: None,
-        ..manifest.clone()
+    let mut saved = manifest.clone();
+    saved.min_buzz_version = None;
+    if let Some(host) = &mut saved.host {
+        host.secrets.clear();
     }
-    .serialize(serializer)
+    saved.serialize(serializer)
 }
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Installed {
-    /// Saved without `minBuzzVersion`: a Buzz from before the field rejects the
-    /// whole registry over an unknown key, and the gate reads it from the artifact.
-    #[serde(serialize_with = "manifest_without_min_buzz_version")]
+    /// Older builds reject the entire registry on an unknown field. Keep
+    /// minBuzzVersion and credential declarations in the original artifact.
+    #[serde(serialize_with = "registry_manifest")]
     manifest: Manifest,
     current: String,
     #[serde(default)]
@@ -1390,6 +1409,21 @@ fn default_home() -> Result<PathBuf> {
     }
     Ok(home)
 }
+/// The plugins [`same_source::ENV`] lists. A value that lists nothing is reported once
+/// per open, so a typo does not pass silently.
+fn same_source_listed() -> BTreeSet<String> {
+    let value = std::env::var_os(same_source::ENV);
+    let listed = same_source::listed(value.as_deref());
+    if listed.is_empty() && value.is_some_and(|value| !value.is_empty()) {
+        eprintln!(
+            "Ignoring {}: it must list plugin ids separated by commas, with no spaces",
+            same_source::ENV
+        );
+    }
+    listed
+}
+type CatalogSlots = BTreeMap<String, (String, Vec<secret_slots::SecretSlot>)>;
+
 #[derive(Clone)]
 pub struct Manager {
     home: PathBuf,
@@ -1401,9 +1435,28 @@ pub struct Manager {
     gateway: Option<&'static gateway::Native>,
     packaged_fetch: std::sync::Arc<std::sync::Mutex<managed::PackagedFetch>>,
     automatic: automatic::Session,
+    same_source: same_source::Session,
     policy_signer: Option<String>,
+    /// Told before management may take a plugin's authority; see [`Manager::on_retire`].
+    retire: Option<credential_target::Retirement>,
+    /// Told after it; see [`Manager::on_forget`].
+    forgot: Option<credential_target::Forgotten>,
     /// The running Buzz, for manifests' `minBuzzVersion`. `None` refuses nothing.
     buzz_version: Option<BuzzVersion>,
+    /// Only the current revision per plugin. Never used to authorize a request.
+    catalog_slots: std::sync::Arc<std::sync::Mutex<CatalogSlots>>,
+}
+/// The `(slot, policy)` pairs a manifest's credential slots authorize.
+fn slot_policies(manifest: &Manifest) -> Vec<(String, String)> {
+    manifest
+        .host
+        .as_ref()
+        .map_or_else(Vec::new, |host| secret_vault::policies(&host.secrets))
+}
+/// The plugin home [`Manager::from_env`] opens given `home`: `BUZZODZ_HOME`
+/// when set, so the native app finds the same one.
+pub fn env_home(home: Option<PathBuf>) -> Option<PathBuf> {
+    std::env::var_os("BUZZODZ_HOME").map(PathBuf::from).or(home)
 }
 impl Manager {
     /// Host control-plane location that protected workers must not modify.
@@ -1432,9 +1485,13 @@ impl Manager {
             gateway: agent_gateway(),
             packaged_fetch: Default::default(),
             automatic: Default::default(),
+            same_source: same_source::Session::new(same_source_listed()),
             policy_signer: (!managed::PACKAGED_SIGNER.is_empty())
                 .then(|| managed::PACKAGED_SIGNER.to_owned()),
+            retire: None,
+            forgot: None,
             buzz_version: None,
+            catalog_slots: Default::default(),
         })
     }
     /// Refuse to install a plugin, or update, reload or roll one back, when its
@@ -1448,7 +1505,7 @@ impl Manager {
     /// Opens the environment's plugin home, else `home`: the desktop passes its own app data folder.
     pub fn from_env(home: Option<PathBuf>) -> Result<Self> {
         Self::open(
-            std::env::var_os("BUZZODZ_HOME").map(PathBuf::from).or(home),
+            env_home(home),
             &std::env::var("BUZZODZ_PROFILE").unwrap_or_else(|_| "default".into()),
             std::env::var("BUZZODZ_SAFE_MODE").as_deref() == Ok("1"),
         )
@@ -1486,6 +1543,22 @@ impl Manager {
             _ => None,
         }
     }
+    /// Whether the policy has an entry for `id` right now, read afresh; `None` while Buzz
+    /// can't tell, because the policy is loading, unavailable or invalid.
+    fn managed_names(&self, id: &str) -> Option<bool> {
+        let empty = Catalog {
+            profile: self.profile.clone(),
+            location: String::new(),
+            plugins: vec![],
+        };
+        match self.managed(&empty) {
+            managed::Managed::Ready { plugins, .. } => {
+                Some(plugins.iter().any(|entry| entry.plugin.id == id))
+            }
+            managed::Managed::Absent => Some(false),
+            _ => None,
+        }
+    }
     /// Installs and updates the policy's automatic entries that this run has not tried.
     /// Blocks on downloads and Git; another apply in progress makes this a no-op.
     pub fn apply_automatic(&self) -> Result<Vec<automatic::Change>> {
@@ -1494,6 +1567,23 @@ impl Manager {
     /// Whether [`Self::apply_automatic`] has anything to try for `managed`.
     pub fn automatic_due(&self, managed: &managed::Managed, catalog: &Catalog) -> bool {
         !self.external_plugins_paused() && automatic::due(&self.automatic, managed, catalog)
+    }
+    /// Updates the plugins listed in [`same_source::ENV`] from the source they were
+    /// installed from, where no review is needed. Blocks on Git; another apply in progress
+    /// makes this a no-op.
+    pub fn apply_same_source_updates(&self) -> Result<Vec<automatic::Change>> {
+        same_source::apply(self, &same_source::fetch)
+    }
+    /// The plugins with running agent work, which an update with no review would stop:
+    /// [`Self::apply_same_source_updates`] leaves them until they are free.
+    pub fn hold_same_source_updates(&self, plugins: BTreeSet<String>) {
+        if let Ok(mut in_use) = self.same_source.in_use.lock() {
+            *in_use = plugins;
+        }
+    }
+    /// Whether [`Self::apply_same_source_updates`] has a listed plugin to read now.
+    pub fn same_source_updates_due(&self, catalog: &Catalog) -> bool {
+        !self.external_plugins_paused() && same_source::due(&self.same_source, catalog)
     }
     /// Files that decide what Buzz installs without review, which protected workers
     /// must not write: the policy file and the packaged policy's stored copy, each
@@ -1521,6 +1611,12 @@ impl Manager {
     /// Keeps a policy fetched from [`managed::PACKAGED_URL`], with the signature
     /// fetched beside it if any, when Buzz can use it.
     pub fn store_packaged_policy(&self, bytes: &[u8], signature: Option<&[u8]>) -> Result<bool> {
+        // Under the registry lock, so an update with no review that checked the policy
+        // under the lock saves before a new policy takes effect. Only when such updates
+        // are on and the profile exists: storing a policy never creates a profile.
+        let _lock = (!self.same_source.listed.is_empty() && self.root.exists())
+            .then(|| self.lock())
+            .transpose()?;
         let stored = managed::store_packaged(&self.home, managed::PACKAGED_URL, bytes, signature);
         self.record_packaged_fetch(stored.as_ref().map(|_| ()).map_err(Clone::clone));
         stored
@@ -1540,6 +1636,46 @@ impl Manager {
     /// The plugin trust policy beside the profile folders, or `BUZZ_PLUGIN_TRUST`.
     pub fn trust(&self) -> trust::Trust {
         trust::load(&self.home, std::env::var_os(trust::PATH_ENV))
+    }
+    /// This profile's saved credentials, which management forgets by changing
+    /// their incarnations under the registry lock, never touching the key store.
+    fn credentials(&self) -> Result<secret_vault::Profile> {
+        secret_vault::Profile::new(&self.home, &self.profile, &self.root)
+            .map_err(|error| format!("Couldn't check saved credentials: {error}"))
+    }
+    /// The saved identity's publisher, read now if trusting `publisher` needs
+    /// it, before any lock is taken. Checks under the commit locks use the
+    /// result and never wait on secure storage; one that newly needs it there
+    /// refuses.
+    fn own_publisher_unlocked(&self, publisher: Option<&str>) -> impl Fn() -> Result<String> {
+        let mut own = None;
+        let _ = self.trust().check(publisher, || {
+            let result = trust::own_publisher();
+            own = Some(result.clone());
+            result
+        });
+        move || {
+            own.clone().unwrap_or_else(|| {
+                Err("Plugin trust changed while it was checked; try again".into())
+            })
+        }
+    }
+    /// Forget `id`'s saved credentials before it gains authority: all of them
+    /// unless it stays enabled, then those whose slot policy `next` changes.
+    fn purge_before(
+        &self,
+        credentials: &secret_vault::Profile,
+        id: &str,
+        enabled: bool,
+        next: &Manifest,
+    ) -> Result<()> {
+        let removing = |error| format!("Couldn't remove saved credentials: {error}");
+        if !enabled {
+            credentials.forget(Some(id)).map_err(removing)?;
+        }
+        credentials
+            .authorize(id, &slot_policies(next))
+            .map_err(removing)
     }
     fn lock(&self) -> Result<File> {
         fs::create_dir_all(&self.root).map_err(err)?;
@@ -1688,6 +1824,22 @@ impl Manager {
             .join(format!("{revision}.json"))
     }
     fn artifact(&self, id: &str, revision: &str, signature: Option<&Event>) -> Result<Artifact> {
+        self.artifact_trusting(id, revision, signature, trust::own_publisher)
+    }
+    /// [`Self::artifact`], with `own_publisher` naming the self-developed publisher.
+    fn artifact_trusting(
+        &self,
+        id: &str,
+        revision: &str,
+        signature: Option<&Event>,
+        own_publisher: impl FnOnce() -> Result<String>,
+    ) -> Result<Artifact> {
+        let artifact = self.read_artifact(id, revision)?;
+        let publisher = verified_publisher(revision, signature)?;
+        self.trust().check(publisher.as_deref(), own_publisher)?;
+        Ok(artifact)
+    }
+    fn read_artifact(&self, id: &str, revision: &str) -> Result<Artifact> {
         valid_id(id)?;
         valid_hash(revision)?;
         let text = read_limited(&self.artifact_path(id, revision))?;
@@ -1696,9 +1848,6 @@ impl Manager {
                 "Installed artifact failed its integrity check; reinstall or roll back".into(),
             );
         }
-        let publisher = verified_publisher(revision, signature)?;
-        self.trust()
-            .check(publisher.as_deref(), trust::own_publisher)?;
         let a: Artifact = serde_json::from_str(&text).map_err(err)?;
         a.manifest.validate()?;
         if a.manifest.id != id {
@@ -1706,21 +1855,65 @@ impl Manager {
         }
         Ok(a)
     }
+    /// Only a network grant can have slots. Read them once per content hash,
+    /// outside the registry and cache locks, rather than on every catalog poll.
+    fn restore_slots(&self, id: &str, revision: &str, host: &mut HostGrants) -> Result<()> {
+        if host.network_origins.is_empty() {
+            return Ok(());
+        }
+        if let Some((saved, slots)) = self.catalog_slots.lock().map_err(err)?.get(id) {
+            if saved == revision {
+                host.secrets.clone_from(slots);
+                return Ok(());
+            }
+        }
+        let manifest = self.read_artifact(id, revision)?.manifest;
+        host.secrets = manifest.host.unwrap_or_default().secrets;
+        self.catalog_slots
+            .lock()
+            .map_err(err)?
+            .insert(id.to_owned(), (revision.to_owned(), host.secrets.clone()));
+        Ok(())
+    }
     pub fn external_plugins_paused(&self) -> bool {
         self.safe_mode
     }
     pub fn catalog(&self) -> Result<Catalog> {
-        let registry = self.lock().and_then(|_lock| self.read())?;
-        let mut plugins: Vec<PluginInfo> = bundled_manifests_for(self.gateway)
+        let lock = self.lock()?;
+        let registry = self.read()?;
+        let bundled = bundled_manifests_for(self.gateway);
+        // A bundled plugin starts enabled, and a new build changes its slots,
+        // without a management action, so its policies are recorded here.
+        // Best effort, like disabling: the catalog stays readable.
+        let declared: Vec<_> = bundled
+            .iter()
+            .filter(|manifest| bundled_enabled(&registry, &manifest.id))
+            .map(|manifest| (manifest.id.clone(), slot_policies(manifest)))
+            .collect();
+        let recorded = self.credentials().and_then(|credentials| {
+            let error = |error| format!("Couldn't check saved credentials: {error}");
+            credentials.authorize_declared(&declared).map_err(error)
+        });
+        // A change here may have forgotten a credential.
+        let _forgetting = matches!(recorded, Ok(true))
+            .then(|| credential_target::Forgetting(self.forgot.clone()));
+        if let Err(error) = recorded {
+            eprintln!("buzz: {error}");
+        }
+        drop(lock);
+        self.catalog_slots
+            .lock()
+            .map_err(err)?
+            .retain(|id, (revision, _)| {
+                registry
+                    .installed
+                    .get(id)
+                    .is_some_and(|p| p.current == *revision)
+            });
+        let mut plugins: Vec<PluginInfo> = bundled
             .into_iter()
             .map(|manifest| {
-                // Required even when an older profile saved a disabled override.
-                let enabled = manifest.id == "buzz.channels"
-                    || registry
-                        .bundled_overrides
-                        .get(&manifest.id)
-                        .copied()
-                        .unwrap_or_else(|| enabled_by_default(&manifest.id));
+                let enabled = bundled_enabled(&registry, &manifest.id);
                 PluginInfo {
                     manifest,
                     source: "bundled",
@@ -1767,10 +1960,15 @@ impl Manager {
             } else {
                 None
             };
-            let manifest = Manifest {
+            let mut manifest = Manifest {
                 min_buzz_version: self.saved_min_buzz_version(&id, &p.current),
                 ..p.manifest
             };
+            if let Some(host) = &mut manifest.host {
+                if let Err(reason) = self.restore_slots(&id, &p.current, host) {
+                    error.get_or_insert(reason);
+                }
+            }
             // The frontend does not load a plugin the catalog reports an error for.
             if error.is_none() {
                 error = needs_newer_buzz(
@@ -1832,19 +2030,23 @@ impl Manager {
     ) -> Result<bool> {
         let bytes = &release.bytes;
         let artifact = release.artifact()?;
-        self.trust()
-            .check(release.publisher().as_deref(), trust::own_publisher)?;
+        let own = self.own_publisher_unlocked(release.publisher().as_deref());
+        self.trust().check(release.publisher().as_deref(), &own)?;
         let manifest = artifact.manifest.clone();
         manifest.check_buzz_version(self.buzz_version)?;
         let readme_revision = artifact.readme_revision();
         let icon_png_revision = icon_revision(artifact.icon_png.as_deref());
         let icon_jpg_revision = icon_revision(artifact.icon_jpg.as_deref());
         let revision = hash(bytes);
+        let _forgetting = self.retire(Retire::Plugin(&manifest.id));
+        let credentials = self.credentials()?;
+        // Every check passes under the lock before any saved credential goes.
         let _lock = self.lock()?;
         let mut registry = self.read()?;
         let Some(enable) = check(&registry)? else {
             return Ok(false);
         };
+        self.trust().check(release.publisher().as_deref(), &own)?;
         let old = registry.installed.get(&manifest.id);
         if let Some(old) = old {
             if let Some(previous) = &old.current_signature {
@@ -1854,6 +2056,9 @@ impl Manager {
                 }
             }
         }
+        let enabled_before = old.is_some_and(|p| p.enabled);
+        self.purge_before(&credentials, &manifest.id, enabled_before, &manifest)?;
+        let old = registry.installed.get(&manifest.id);
         let (previous, previous_source) = old.map_or((None, None), |p| {
             if p.current == revision {
                 (p.previous.clone(), p.previous_source.clone())
@@ -1898,18 +2103,63 @@ impl Manager {
         if BUILT_IN.contains(&id) {
             return Err("Built-in conversation features cannot be managed as plugins".into());
         }
+        let _forgetting = matches!(action, "enable" | "disable" | "remove" | "rollback")
+            .then(|| self.retire(Retire::Plugin(id)));
+        // The release an enable or rollback would run, read before any lock
+        // only to resolve its publisher; the commit below checks it again.
+        let candidate = match action {
+            "enable" | "rollback" if !is_bundled(id) => {
+                let _lock = self.lock()?;
+                let registry = self.read()?;
+                registry.installed.get(id).and_then(|p| match action {
+                    "rollback" => p
+                        .previous
+                        .clone()
+                        .map(|r| (r, p.previous_signature.clone())),
+                    _ => Some((p.current.clone(), p.current_signature.clone())),
+                })
+            }
+            _ => None,
+        };
+        let publisher = candidate.and_then(|(revision, signature)| {
+            verified_publisher(&revision, signature.as_ref())
+                .ok()
+                .flatten()
+        });
+        let own = self.own_publisher_unlocked(publisher.as_deref());
+        let credentials = self.credentials();
+        // Disabling and removing go ahead even if this fails: every later
+        // activation forgets first.
+        let revoke = || {
+            let credentials = credentials.as_ref().map_err(Clone::clone)?;
+            credentials
+                .forget(Some(id))
+                .map_err(|error| format!("Couldn't remove saved credentials: {error}"))
+        };
+        let authorized = |enabled: bool, manifest: &Manifest| {
+            let credentials = credentials.as_ref().map_err(Clone::clone)?;
+            self.purge_before(credentials, id, enabled, manifest)
+        };
+        let mut incomplete = None;
         {
+            // Every check passes under the lock before any saved credential goes.
             let _lock = self.lock()?;
             let mut registry = self.read()?;
             if is_bundled(id) {
                 match action {
                     "enable" => {
+                        let manifest = bundled_manifests_for(self.gateway)
+                            .into_iter()
+                            .find(|manifest| manifest.id == id)
+                            .ok_or("Plugin is not bundled")?;
+                        authorized(bundled_enabled(&registry, id), &manifest)?;
                         registry.bundled_overrides.insert(id.into(), true);
                     }
                     "disable" => {
                         if id == "buzz.channels" {
                             return Err("Channels is required and cannot be disabled".into());
                         }
+                        incomplete = revoke().err();
                         registry.bundled_overrides.insert(id.into(), false);
                     }
                     _ => return Err("Bundled pages can only be enabled or disabled".into()),
@@ -1921,10 +2171,19 @@ impl Manager {
                     .ok_or("Plugin is not installed")?;
                 match action {
                     "enable" => {
-                        self.artifact(id, &p.current, p.current_signature.as_ref())?;
+                        let artifact = self.artifact_trusting(
+                            id,
+                            &p.current,
+                            p.current_signature.as_ref(),
+                            &own,
+                        )?;
+                        authorized(p.enabled, &artifact.manifest)?;
                         p.enabled = true;
                     }
-                    "disable" => p.enabled = false,
+                    "disable" => {
+                        incomplete = revoke().err();
+                        p.enabled = false;
+                    }
                     "enable-update-checks" | "disable-update-checks" => {
                         if p.manifest.updates.is_none()
                             || !matches!(
@@ -1937,6 +2196,9 @@ impl Manager {
                         p.update_checks = Some(action == "enable-update-checks");
                     }
                     "remove" => {
+                        // A failed receipt must leave the installed plugin's credentials intact.
+                        automatic::remember_removal(self, id)?;
+                        incomplete = revoke().err();
                         registry.installed.remove(id);
                     }
                     "rollback" => {
@@ -1948,8 +2210,17 @@ impl Manager {
                         {
                             return Err(SIGNED_ROLLBACK_ERROR.into());
                         }
-                        let a = self.artifact(id, &previous, p.previous_signature.as_ref())?;
+                        let a = self.artifact_trusting(
+                            id,
+                            &previous,
+                            p.previous_signature.as_ref(),
+                            &own,
+                        )?;
                         a.manifest.check_buzz_version(self.buzz_version)?;
+                        authorized(p.enabled, &a.manifest)?;
+                        // Recorded first, so a Roll back Buzz kept is never undone by a later
+                        // update with no review.
+                        same_source::remember_roll_back(self, id, &p.current)?;
                         p.current = previous;
                         p.current_signature = p.previous_signature.take();
                         p.current_source = p.previous_source.take();
@@ -1962,11 +2233,6 @@ impl Manager {
                     _ => return Err("Unknown management action".into()),
                 }
             }
-            if action == "remove" {
-                // Recorded first, so a removal Buzz kept is never undone by a later
-                // automatic install.
-                automatic::remember_removal(self, id)?;
-            }
             self.save(&registry)?;
             if action == "remove" {
                 // Commit removal first. A cleanup failure cannot re-enable the plugin.
@@ -1976,6 +2242,14 @@ impl Manager {
                         .map_err(|e| format!("Plugin removed, but artifact cleanup failed: {e}"))?;
                 }
             }
+        }
+        if let Some(error) = incomplete {
+            let done = if action == "remove" {
+                "removed"
+            } else {
+                "disabled"
+            };
+            return Err(format!("Plugin {done}, but {}", error.to_lowercase()));
         }
         self.catalog()
     }
@@ -1999,7 +2273,8 @@ impl Manager {
         if is_reserved(id) {
             return Err("Bundled plugins cannot be reloaded from disk".into());
         }
-        let snapshot = {
+        let _forgetting = self.retire(Retire::Plugin(id));
+        let (current, source, mut granted, enabled) = {
             let _lock = self.lock()?;
             let registry = self.read()?;
             let plugin = registry
@@ -2016,31 +2291,35 @@ impl Manager {
             (
                 plugin.current.clone(),
                 source,
-                plugin.manifest.id.clone(),
                 plugin.manifest.host.clone().unwrap_or_default(),
+                plugin.enabled,
             )
         };
-        let release = prepare_reload_artifact(&snapshot.1)?;
+        let release = prepare_reload_artifact(&source)?;
         let artifact = release.artifact()?;
-        self.trust()
-            .check(release.publisher().as_deref(), trust::own_publisher)?;
+        let own = self.own_publisher_unlocked(release.publisher().as_deref());
+        self.trust().check(release.publisher().as_deref(), &own)?;
         let manifest = artifact.manifest.clone();
         manifest.check_buzz_version(self.buzz_version)?;
         let readme_revision = artifact.readme_revision();
         let icon_png_revision = icon_revision(artifact.icon_png.as_deref());
         let icon_jpg_revision = icon_revision(artifact.icon_jpg.as_deref());
-        if manifest.id != snapshot.2 {
+        if manifest.id != id {
             return Err("Reloaded plugin manifest ID changed; import it as a new plugin".into());
         }
-        if !live
-            && effective_grants(manifest.host.clone().unwrap_or_default())
-                != effective_grants(snapshot.3)
-        {
-            return Err("Host access changed; use Load from folder to review it".into());
+        if !live {
+            self.restore_slots(id, &current, &mut granted)?;
+            if effective_grants(manifest.host.clone().unwrap_or_default())
+                != effective_grants(granted)
+            {
+                return Err("Host access changed; use Load from folder to review it".into());
+            }
         }
         let revision = hash(&release.bytes);
         before_commit();
+        let credentials = self.credentials()?;
         {
+            // Every check passes under the lock before any saved credential goes.
             let _lock = self.lock()?;
             let mut registry = self.read()?;
             let plugin = registry
@@ -2050,7 +2329,10 @@ impl Manager {
             if plugin.enabled && !live {
                 return Err("Disable the plugin before reloading it from disk".into());
             }
-            if plugin.current != snapshot.0 || plugin.current_source.as_ref() != Some(&snapshot.1) {
+            if plugin.current != current
+                || plugin.current_source.as_ref() != Some(&source)
+                || plugin.enabled != enabled
+            {
                 return Err("Plugin changed while reload was reading from disk; try again".into());
             }
             if let Some(previous) = &plugin.current_signature {
@@ -2060,6 +2342,8 @@ impl Manager {
                     return Err("Publisher changed or signed plugin became unsigned; remove and reinstall to change publisher".into());
                 }
             }
+            self.trust().check(release.publisher().as_deref(), &own)?;
+            self.purge_before(&credentials, id, enabled, &manifest)?;
             let (previous, previous_source) = if plugin.current == revision {
                 (plugin.previous.clone(), plugin.previous_source.clone())
             } else {
@@ -2075,7 +2359,7 @@ impl Manager {
             plugin.manifest = manifest;
             plugin.current = revision;
             plugin.current_signature = release.signature;
-            plugin.current_source = Some(snapshot.1);
+            plugin.current_source = Some(source);
             plugin.previous = previous;
             plugin.previous_signature = previous_signature;
             plugin.previous_source = previous_source;
@@ -2151,7 +2435,10 @@ impl Manager {
         Ok(artifact)
     }
     pub fn recover(&self) -> Result<Catalog> {
+        let _forgetting = self.retire(Retire::All);
         {
+            // Recovered plugins start over without any saved credential.
+            let credentials = self.credentials()?;
             let _lock = self.lock()?;
             let path = self.root.join("registry.json");
             if path.exists() {
@@ -2164,6 +2451,9 @@ impl Manager {
                 backup.as_file().sync_all().map_err(err)?;
                 backup.keep().map_err(err)?;
             }
+            credentials
+                .forget(None)
+                .map_err(|error| format!("Couldn't remove saved credentials: {error}"))?;
             self.save(&Registry::default())?;
             atomic_write(&self.root.join(CHOICES_ONLY), b"")?;
         }
@@ -2420,22 +2710,60 @@ fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
     let mut temp = tempfile::NamedTempFile::new_in(parent).map_err(err)?;
     temp.write_all(bytes).map_err(err)?;
     temp.as_file().sync_all().map_err(err)?;
-    temp.persist(path).map_err(err)?;
+    publish(temp, path)?;
     #[cfg(unix)]
     File::open(parent).map_err(err)?.sync_all().map_err(err)?;
     Ok(())
 }
 
+#[cfg(not(windows))]
+fn publish(temp: tempfile::NamedTempFile, path: &Path) -> Result<()> {
+    temp.persist(path).map(drop).map_err(err)
+}
+
+/// A credential target keeps `registry.json` open to pin the file it checked, and
+/// Windows refuses tempfile's plain replace while any handle is open. The standard
+/// library's rename falls back to a POSIX-semantics replace, which leaves such a
+/// handle on the old file, and still refuses a read-only destination.
+#[cfg(windows)]
+fn publish(temp: tempfile::NamedTempFile, path: &Path) -> Result<()> {
+    // `keep` makes it an ordinary file, as `persist` would, and ends tempfile's own
+    // cleanup, so a failed rename removes the temporary name here. A failed `keep`
+    // hands the file back to tempfile, which removes it.
+    let (file, temp_path) = temp.keep().map_err(err)?;
+    drop(file);
+    fs::rename(&temp_path, path).map_err(|error| {
+        let _ = fs::remove_file(&temp_path);
+        err(error)
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
-        artifact_from_text, bundled_manifests, enabled_by_default, validate_candidate_path,
-        BuzzVersion, Manager, Manifest, Release, MAX_HOST_COMMAND_OUTPUT_BYTES,
+        artifact_from_text, bundled_manifests, enabled_by_default, secret_vault,
+        validate_candidate_path, BuzzVersion, Manager, Manifest, Release,
+        MAX_HOST_COMMAND_OUTPUT_BYTES,
     };
     use std::collections::BTreeMap;
     use std::fs;
     use std::path::Path;
+    use std::sync::Arc;
 
+    /// A credential vault for `manager`'s home, at a native location in it,
+    /// with fake keys and the baseline read now.
+    fn test_vault(manager: &Manager) -> secret_vault::Vault {
+        let custodian =
+            secret_vault::Custodian::new(&manager.home, "buzz-test", secret_vault::Build::Debug)
+                .unwrap();
+        let custody = custodian.custody().unwrap();
+        secret_vault::Vault::open(
+            secret_vault::home_id(&manager.home).unwrap(),
+            custodian,
+            Arc::new(secret_vault::tests::FakeKeys::default()),
+            custody,
+        )
+    }
     fn sign_source(directory: &Path) {
         super::sign_release(directory, &"01".repeat(32)).unwrap();
     }
@@ -2585,9 +2913,12 @@ mod tests {
     }
 
     #[test]
-    fn retired_install_ids_are_reserved_so_they_cannot_be_installed_again() {
-        for (old_id, _) in super::RETIRED_INSTALLS {
-            assert!(super::is_reserved(old_id));
+    fn retired_plugin_ids_cannot_be_installed_from_folders_or_artifacts() {
+        for old_id in super::RETIRED_INSTALLS
+            .iter()
+            .map(|&(id, _)| id)
+            .chain(["buzz.pairing"])
+        {
             let release = Release {
                 bytes: serde_json::to_vec(&serde_json::json!({
                     "manifest": { "id": old_id, "name": "Retired", "apiVersion": 1 },
@@ -2620,7 +2951,7 @@ mod tests {
                 .unwrap()
                 .plugins
                 .iter()
-                .all(|plugin| plugin.manifest.id != *old_id));
+                .all(|plugin| plugin.manifest.id != old_id));
             assert!(
                 !manager.storage_root().join("registry.json").exists()
                     || !fs::read_to_string(manager.storage_root().join("registry.json"))
@@ -3653,6 +3984,291 @@ mod tests {
     }
 
     #[test]
+    fn saved_credentials_never_outlive_the_policy_or_plugin_they_were_saved_for() {
+        use secret_vault::Error;
+        let temp = tempfile::tempdir().unwrap();
+        let manager = Manager::open(Some(temp.path().into()), "test", false).unwrap();
+        let source = temp.path().join("build");
+        fs::create_dir(&source).unwrap();
+        fs::write(source.join("plugin.js"), "export function apply() {}").unwrap();
+        let release = |origin: &str, label: &str| {
+            let manifest = serde_json::json!({
+                "id": "example.page", "name": "Example", "apiVersion": 1,
+                "host": {"commands": [], "networkOrigins": [origin], "secrets": [{
+                    "id": "api", "label": label, "origins": [origin],
+                    "header": "authorization", "scheme": "Bearer"}]}
+            });
+            fs::write(source.join("manifest.json"), manifest.to_string()).unwrap();
+            sign_source(&source);
+            manager.install(&source).unwrap();
+            let manifest: Manifest = serde_json::from_value(manifest).unwrap();
+            manifest.host.unwrap().secrets.remove(0)
+        };
+        let vault = test_vault(&manager);
+        let profile = manager.credentials().unwrap();
+        let owner = "a".repeat(64);
+        let save = |slot| {
+            vault
+                .save(&owner, &profile, "example.page", slot, b"sk-test-DUMMY")
+                .unwrap()
+        };
+        let read = |slot| vault.read(&owner, &profile, "example.page", slot).map(drop);
+        let one = release("https://one.example", "API key");
+        manager.change("enable", "example.page").unwrap();
+        save(&one);
+        // A removal that cannot be recorded must leave the working plugin intact.
+        let receipt = manager.root.join("managed-automatic.json");
+        fs::create_dir(&receipt).unwrap();
+        assert!(manager.change("remove", "example.page").is_err());
+        assert!(read(&one).is_ok());
+        fs::remove_dir(receipt).unwrap();
+        manager.change("enable", "example.page").unwrap();
+        assert!(read(&one).is_ok());
+        // A label alone keeps it; a new authority removes it before it applies.
+        release("https://one.example", "Key");
+        assert!(read(&one).is_ok());
+        let two = release("https://two.example", "API key");
+        assert!(matches!(read(&one), Err(Error::Missing)));
+        save(&two);
+        // Back to the first authority: the second's row goes and the first's isn't revived.
+        manager.change("rollback", "example.page").unwrap();
+        assert!(matches!(read(&one), Err(Error::Missing)));
+        assert!(matches!(read(&two), Err(Error::Missing)));
+        save(&one);
+        manager.change("disable", "example.page").unwrap();
+        manager.change("enable", "example.page").unwrap();
+        assert!(matches!(read(&one), Err(Error::Missing)));
+        save(&one);
+        manager.change("remove", "example.page").unwrap();
+        release("https://one.example", "API key");
+        manager.change("enable", "example.page").unwrap();
+        assert!(matches!(read(&one), Err(Error::Missing)));
+        save(&one);
+        manager.recover().unwrap();
+        assert!(matches!(read(&one), Err(Error::Missing)));
+        // Where saved credentials can't be forgotten, activation and
+        // recovery refuse and nothing is forgotten.
+        release("https://one.example", "API key");
+        save(&one);
+        // A folder where the incarnation file belongs can't be read or replaced.
+        let incarnations = manager.root.join("credential-incarnations.json");
+        let aside = manager.root.join("aside.json");
+        let block = || {
+            fs::rename(&incarnations, &aside).unwrap();
+            fs::create_dir(&incarnations).unwrap();
+        };
+        let unblock = || {
+            fs::remove_dir(&incarnations).unwrap();
+            fs::rename(&aside, &incarnations).unwrap();
+        };
+        block();
+        for refused in [
+            manager.change("enable", "example.page").map(drop),
+            manager.recover().map(drop),
+        ] {
+            let refused = refused.err().unwrap();
+            assert!(
+                refused.starts_with("Couldn't remove saved credentials"),
+                "{refused}"
+            );
+        }
+        let enabled = |manager: &Manager| {
+            let catalog = manager.catalog().unwrap();
+            catalog
+                .plugins
+                .iter()
+                .any(|p| p.manifest.id == "example.page" && p.enabled)
+        };
+        assert!(!enabled(&manager));
+        unblock();
+        assert!(read(&one).is_ok());
+        manager.change("enable", "example.page").unwrap();
+        assert!(matches!(read(&one), Err(Error::Missing)));
+        // Turning a plugin off still goes ahead, saying what it couldn't do.
+        block();
+        let disabled = manager.change("disable", "example.page").err().unwrap();
+        assert!(
+            disabled.starts_with("Plugin disabled, but couldn't remove"),
+            "{disabled}"
+        );
+        assert!(!enabled(&manager));
+        unblock();
+        // A change refused under the locks removes nothing.
+        release("https://one.example", "Key");
+        save(&one);
+        let current = || {
+            let catalog = manager.catalog().unwrap();
+            let plugin = catalog.plugins.into_iter();
+            let plugin = plugin.into_iter().find(|p| p.manifest.id == "example.page");
+            let plugin = plugin.unwrap();
+            (plugin.revision, plugin.previous.unwrap())
+        };
+        let (revision, previous) = current();
+        for (revision, action) in [(&revision, "enable"), (&previous, "rollback")] {
+            let artifact = manager.artifact_path("example.page", revision);
+            let bytes = fs::read(&artifact).unwrap();
+            fs::write(&artifact, b"tampered").unwrap();
+            assert!(manager.change(action, "example.page").is_err());
+            fs::write(&artifact, bytes).unwrap();
+            assert!(read(&one).is_ok(), "{action}");
+        }
+        let manifest = serde_json::json!({
+            "id": "example.page", "name": "Example", "apiVersion": 1,
+            "host": {"commands": [], "networkOrigins": ["https://two.example"], "secrets": [{
+                "id": "api", "label": "API key", "origins": ["https://two.example"],
+                "header": "authorization", "scheme": "Bearer"}]}
+        });
+        fs::write(source.join("manifest.json"), manifest.to_string()).unwrap();
+        sign_source(&source);
+        let declined = super::prepare_artifact(&source).unwrap();
+        let installed = manager.install_artifact_if(&declined, None, |_| Ok(None), || Ok(()));
+        assert!(!installed.unwrap());
+        super::sign_release(&source, &"02".repeat(32)).unwrap();
+        let other_publisher = manager.install(&source).err().unwrap();
+        assert!(
+            other_publisher.starts_with("Publisher changed"),
+            "{other_publisher}"
+        );
+        assert!(read(&one).is_ok());
+        assert_eq!(current(), (revision, previous));
+    }
+
+    #[test]
+    fn a_trust_check_under_the_commit_locks_never_reads_the_saved_identity() {
+        let temp = tempfile::tempdir().unwrap();
+        let manager = Manager::open(Some(temp.path().into()), "test", false).unwrap();
+        let publisher = "79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798";
+        let policy = |listed: &[&str]| {
+            let publishers: Vec<_> = listed
+                .iter()
+                .map(|p| serde_json::json!({ "publisher": p }))
+                .collect();
+            let policy = serde_json::json!({
+                "version": 1, "trustedPublishers": publishers, "allowSelfDeveloped": true
+            });
+            fs::write(
+                manager.home.join(super::trust::FILE_NAME),
+                policy.to_string(),
+            )
+            .unwrap();
+        };
+        // Listed: checking it needs no identity, so none is read before the locks.
+        policy(&[publisher]);
+        let own = manager.own_publisher_unlocked(Some(publisher));
+        manager.trust().check(Some(publisher), &own).unwrap();
+        // Unlisted by the time the locks are held: refused, still without a read.
+        policy(&[]);
+        let refused = manager.trust().check(Some(publisher), &own).unwrap_err();
+        assert!(refused.contains("Plugin trust changed"), "{refused}");
+    }
+    #[test]
+    fn credential_forms_lose_their_target_whenever_management_may_take_it() {
+        let temp = tempfile::tempdir().unwrap();
+        let retired = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let mut manager = Manager::open(Some(temp.path().into()), "test", false).unwrap();
+        let seen = retired.clone();
+        manager.on_retire(move |what| {
+            seen.lock().unwrap().push(match what {
+                super::Retire::Plugin(id) => id.to_owned(),
+                super::Retire::All => "*".into(),
+            })
+        });
+        let seen = retired.clone();
+        manager.on_forget(move || seen.lock().unwrap().push("forgot".into()));
+        // Clones carry it, as the app's background work uses clones.
+        let manager = manager.clone();
+        let source = temp.path().join("build");
+        fs::create_dir(&source).unwrap();
+        fs::write(source.join("plugin.js"), "export function apply() {}").unwrap();
+        let manifest = serde_json::json!({
+            "id": "example.page", "name": "Example", "apiVersion": 1,
+            "host": {"commands": [], "networkOrigins": ["https://one.example"], "secrets": [{
+                "id": "api", "label": "API key", "origins": ["https://one.example"],
+                "header": "authorization", "scheme": "Bearer"}]}
+        });
+        fs::write(source.join("manifest.json"), manifest.to_string()).unwrap();
+        sign_source(&source);
+        manager.install(&source).unwrap();
+        manager.change("enable", "example.page").unwrap();
+        let revision = manager
+            .catalog()
+            .unwrap()
+            .plugins
+            .into_iter()
+            .find(|p| p.manifest.id == "example.page")
+            .unwrap()
+            .revision;
+        let viewer = "a".repeat(64);
+        let target = |manager: &Manager| {
+            manager.credential_target("example.page", &revision, "api", &viewer)
+        };
+        let form = target(&manager).unwrap();
+        assert_eq!(
+            (form.name.as_str(), form.slot.id.as_str()),
+            ("Example", "api")
+        );
+        manager.credential_current(&form, &viewer).unwrap();
+        assert!(manager
+            .credential_target("example.page", &revision, "other", &viewer)
+            .is_err());
+        // Another process turns it off and on again, back to the same bytes,
+        // with no credential saved anywhere: the open form is still stale.
+        let other = Manager::open(Some(temp.path().into()), "test", false).unwrap();
+        let before = fs::read(temp.path().join("profiles/test/registry.json")).unwrap();
+        other.change("disable", "example.page").unwrap();
+        assert!(target(&manager).is_err());
+        other.change("enable", "example.page").unwrap();
+        assert_eq!(
+            fs::read(temp.path().join("profiles/test/registry.json")).unwrap(),
+            before
+        );
+        assert!(manager.credential_current(&form, &viewer).is_err());
+        // While a current target is held, no copy's management commits.
+        let form = target(&manager).unwrap();
+        let held = manager.credential_held(&form, &viewer).unwrap();
+        let disabling = std::thread::spawn({
+            let other = other.clone();
+            move || other.change("disable", "example.page").map(drop)
+        });
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        assert!(!disabling.is_finished());
+        drop(held);
+        disabling.join().unwrap().unwrap();
+        assert!(manager.credential_held(&form, &viewer).is_err());
+        other.change("enable", "example.page").unwrap();
+        let form = target(&manager).unwrap();
+        // A new save of what the form shows may authorize it afresh.
+        let attempt = manager.credential_attempt(&form, &viewer).unwrap();
+        manager.credential_current(&attempt, &viewer).unwrap();
+        other.change("disable", "example.page").unwrap();
+        assert!(manager.credential_attempt(&form, &viewer).is_err());
+        assert!(manager.credential_current(&attempt, &viewer).is_err());
+        other.change("enable", "example.page").unwrap();
+        let form = target(&manager).unwrap();
+        // Every route that changes plugins tells the form first, and says
+        // when it is done forgetting.
+        retired.lock().unwrap().clear();
+        manager.change("disable", "example.page").unwrap();
+        manager.reload_live("example.page").unwrap();
+        manager.install(&source).unwrap();
+        manager.recover().unwrap();
+        assert_eq!(
+            *retired.lock().unwrap(),
+            [
+                "example.page",
+                "forgot",
+                "example.page",
+                "forgot",
+                "example.page",
+                "forgot",
+                "*",
+                "forgot"
+            ]
+        );
+        assert!(manager.credential_current(&form, &viewer).is_err());
+    }
+
+    #[test]
     fn only_agents_and_configured_goose_reach_the_agent_gateway_origin() {
         let descriptor = |upstreams: serde_json::Value| {
             let raw = serde_json::json!({
@@ -4103,6 +4719,7 @@ mod tests {
 
     #[test]
     fn a_rollback_to_a_version_that_needs_a_newer_buzz_is_refused() {
+        use secret_vault::Error;
         let temp = tempfile::tempdir().unwrap();
         let open = |version: &str| {
             Manager::open(Some(temp.path().into()), "test", false)
@@ -4112,32 +4729,49 @@ mod tests {
         let source = temp.path().join("build");
         fs::create_dir(&source).unwrap();
         fs::write(source.join("plugin.js"), "export function apply() {}").unwrap();
-        let install = |manager: &Manager, min: &str| {
-            fs::write(
-                source.join("manifest.json"),
-                format!(
-                    r#"{{"id":"example.page","name":"Example","apiVersion":1,"minBuzzVersion":"{min}"}}"#
-                ),
-            )
-            .unwrap();
+        // Each version authorizes its credential for a different origin, so
+        // rolling back would purge the current one.
+        let install = |manager: &Manager, min: &str, origin: &str| {
+            let manifest = serde_json::json!({
+                "id": "example.page", "name": "Example", "apiVersion": 1,
+                "minBuzzVersion": min,
+                "host": {"commands": [], "networkOrigins": [origin], "secrets": [{
+                    "id": "api", "label": "API key", "origins": [origin],
+                    "header": "authorization", "scheme": "Bearer"}]}
+            });
+            fs::write(source.join("manifest.json"), manifest.to_string()).unwrap();
             sign_source(&source);
-            manager
+            let revision = manager
                 .install(&source)
                 .unwrap()
                 .plugins
                 .into_iter()
                 .find(|plugin| plugin.manifest.id == "example.page")
                 .unwrap()
-                .revision
+                .revision;
+            let manifest: Manifest = serde_json::from_value(manifest).unwrap();
+            (revision, manifest.host.unwrap().secrets.remove(0))
         };
         // Installed and updated on Buzz 1.5, then rolled back on Buzz 1.4.
         let newer = open("1.5.0");
-        install(&newer, "1.5.0");
-        let current = install(&newer, "1.0.0");
+        install(&newer, "1.5.0", "https://one.example");
+        let (current, slot) = install(&newer, "1.0.0", "https://two.example");
         assert_eq!(
             plugin_info(&newer).manifest.min_buzz_version.as_deref(),
             Some("1.0.0")
         );
+        newer.change("enable", "example.page").unwrap();
+        let vault = test_vault(&newer);
+        let profile = newer.credentials().unwrap();
+        let owner = "a".repeat(64);
+        vault
+            .save(&owner, &profile, "example.page", &slot, b"sk-test-DUMMY")
+            .unwrap();
+        let read = || {
+            vault
+                .read(&owner, &profile, "example.page", &slot)
+                .map(drop)
+        };
         let older = open("1.4.0");
         let error = older.change("rollback", "example.page").err().unwrap();
         assert!(error.contains("needs Buzz 1.5.0 or later"), "{error}");
@@ -4149,20 +4783,26 @@ mod tests {
             .find(|plugin| plugin.manifest.id == "example.page")
             .unwrap();
         assert_eq!(plugin.revision, current);
-        assert!(plugin.previous.is_some());
-        // The Buzz it needs can still roll back.
-        let rolled_back = newer
-            .change("rollback", "example.page")
+        let previous = plugin.previous.unwrap();
+        // The refused rollback removes no saved credential.
+        assert!(read().is_ok());
+        // The Buzz it needs can still roll back, which purges as usual.
+        newer.change("rollback", "example.page").unwrap();
+        let plugin = newer
+            .catalog()
             .unwrap()
             .plugins
             .into_iter()
             .find(|plugin| plugin.manifest.id == "example.page")
             .unwrap();
+        assert_eq!(plugin.revision, previous);
         // The catalog reports the restored revision's minimum.
+        assert_eq!(plugin.manifest.min_buzz_version.as_deref(), Some("1.5.0"));
         assert_eq!(
-            rolled_back.manifest.min_buzz_version.as_deref(),
-            Some("1.5.0")
+            plugin.manifest.host.unwrap().secrets[0].origins,
+            ["https://one.example"]
         );
+        assert!(matches!(read(), Err(Error::Missing)));
     }
 
     #[test]
@@ -4623,6 +5263,42 @@ mod tests {
                     .collect();
                 assert_eq!(cards, [(ORG_ID.to_string(), false)]);
             });
+        }
+    }
+
+    #[test]
+    fn a_bundled_plugin_returning_to_an_earlier_slot_policy_brings_no_credential_back() {
+        // A build's bundled plugin, with a slot for `origin` if any.
+        let cards = |origin: Option<&str>| {
+            let mut listed = org_cards();
+            if let Some(origin) = origin {
+                listed[0]["manifest"]["host"] = serde_json::json!({
+                    "commands": [], "networkOrigins": [origin], "secrets": [{
+                        "id": "api", "label": "API key", "origins": [origin],
+                        "header": "authorization", "scheme": "Bearer"}]
+                });
+            }
+            listed
+        };
+        let first = cards(Some("https://one.example"));
+        let slot: super::secret_slots::SecretSlot =
+            serde_json::from_value(first[0]["manifest"]["host"]["secrets"][0].clone()).unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let manager = Manager::open(Some(temp.path().into()), "p", false).unwrap();
+        let vault = test_vault(&manager);
+        let profile = manager.credentials().unwrap();
+        let owner = "a".repeat(64);
+        let read = || vault.read(&owner, &profile, ORG_ID, &slot).map(drop);
+        // The next build changes the slot's policy, or drops the slot.
+        for next in [cards(Some("https://two.example")), cards(None)] {
+            super::with_org_plugins(first.clone(), || manager.catalog().unwrap());
+            vault
+                .save(&owner, &profile, ORG_ID, &slot, b"sk-test-DUMMY")
+                .unwrap();
+            assert!(read().is_ok());
+            super::with_org_plugins(next, || manager.catalog().unwrap());
+            super::with_org_plugins(first.clone(), || manager.catalog().unwrap());
+            assert!(matches!(read(), Err(secret_vault::Error::Missing)));
         }
     }
 

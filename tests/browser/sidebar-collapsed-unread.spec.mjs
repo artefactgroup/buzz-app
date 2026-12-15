@@ -16,7 +16,7 @@ test.use({
 test("collapsed headings follow unread, confirmed mute and read changes", async ({
   page,
   app,
-}, info) => {
+}) => {
   // The broker signs against wall time. Put the later fixture arrival just
   // beyond the click cutoff while keeping publication time valid.
   const now = Math.floor(Date.now() / 1000);
@@ -25,7 +25,6 @@ test("collapsed headings follow unread, confirmed mute and read changes", async 
   await open(page, app);
   const section = page.locator('[data-sidebar-section="group:work"]');
   const summary = section.locator("summary");
-  const title = summary.getByText("Work", { exact: true });
   const beta = section.locator('button[data-channel-id="beta"]');
   const badge = beta.locator("[data-channel-unread]");
   const menu = page.getByRole("menu", { name: "Actions for Beta" });
@@ -34,87 +33,31 @@ test("collapsed headings follow unread, confirmed mute and read changes", async 
     await menu.getByRole("menuitem", { name, exact: true }).click();
     await expect(menu).toBeHidden();
   };
-  const ink = (role) =>
-    title.evaluate((element, role) => {
-      const probe = document.createElement("span");
-      probe.style.color = `var(--${role})`;
-      element.append(probe);
-      const color = getComputedStyle(probe).color;
-      probe.remove();
-      return color;
-    }, role);
-  // Titles render at full contrast, so colour alone no longer separates quiet
-  // from unread in every mode; quiet is the standard colour without the
-  // semibold weight unread adds.
-  const expectQuiet = async () => {
-    await expect(title).toHaveCSS("color", await ink("text-standard"));
-    await expect(title).not.toHaveCSS("font-weight", "600");
+  // A renamable heading's click waits out the double-click window before it
+  // toggles, so wait for the rows before the next click.
+  const disclose = async (open) => {
+    await summary.click();
+    if (open) await expect(beta).toBeVisible();
+    else await expect(beta).toBeHidden();
   };
   await expect(badge).toHaveCount(1);
-  await expectQuiet();
-  await summary.click();
-  await expect(beta).toBeHidden();
-  for (const mode of ["light", "dark"]) {
-    await page.evaluate((mode) => {
-      localStorage.setItem("buzz-appearance.v1", mode);
-      window.dispatchEvent(
-        new StorageEvent("storage", { key: null, storageArea: localStorage }),
-      );
-    }, mode);
-    await expect(page.locator("html")).toHaveAttribute("data-color-mode", mode);
-    await expect(title).toHaveCSS("color", await ink("text-navigation-unread"));
-    await expect(title).toHaveCSS("font-weight", "600");
-    await section.screenshot({
-      path: info.outputPath(`collapsed-${mode}.png`),
-    });
-    const resize = page.getByRole("separator", { name: "Resize sidebar" });
-    for (const [key, scale] of [
-      ["Home", 2],
-      ["End", 1],
-    ]) {
-      await resize.press(key);
-      await page.evaluate((scale) => {
-        localStorage.setItem("buzz-font-scale.v1", String(scale));
-        window.dispatchEvent(
-          new StorageEvent("storage", { key: null, storageArea: localStorage }),
-        );
-      }, scale);
-      await expect(page.locator("html")).toHaveCSS(
-        "font-size",
-        `${16 * scale}px`,
-      );
-      await expect(title).toHaveCSS(
-        "color",
-        await ink("text-navigation-unread"),
-      );
-      await section.screenshot({
-        path: info.outputPath(`collapsed-${mode}-${key}.png`),
-      });
-    }
-  }
-  // Keyboard disclosure restores the quiet heading while rows carry unread.
-  await summary.press("Enter");
-  await expect(beta).toBeVisible();
-  await expectQuiet();
+  await disclose(false);
+  await expect(badge).toHaveCount(1);
+  await disclose(true);
   await action("Mute");
   await expect(
     beta.getByRole("img", { name: "Muted", exact: true }),
   ).toBeVisible();
-  await summary.click();
-  await expectQuiet();
-  await summary.click();
+  await expect(badge).toHaveCount(0);
   await action("Unmute");
   await expect(
     beta.getByRole("img", { name: "Muted", exact: true }),
   ).toHaveCount(0);
-  await summary.click();
-  await expect(title).toHaveCSS("color", await ink("text-navigation-unread"));
-  await summary.click();
+  await expect(badge).toHaveCount(1);
   await action("Mark as read");
   await expect(badge).toHaveCount(0);
-  await summary.click();
-  await expectQuiet();
-  // New evidence must update the heading without reopening its hidden rows.
+  await disclose(false);
+  // New evidence must reach the row without reopening the collapsed section.
   await expect.poll(() => app.relay.hasRoute("primary", "beta")).toBe(true);
   app.append(
     "primary",
@@ -128,9 +71,8 @@ test("collapsed headings follow unread, confirmed mute and read changes", async 
     now + 1,
   );
   await expect(badge).toHaveCount(1);
-  await expect(title).toHaveCSS("color", await ink("text-navigation-unread"));
   await expect(beta).toBeHidden();
-  // A built-in heading owns unread paint when a conversation moves home.
+  // The conversation keeps its unread when it moves to a built-in section.
   await summary.press("Enter");
   await beta.click({ button: "right" });
   const move = menu.getByRole("menuitem", { name: "Move to…", exact: true });
@@ -143,19 +85,8 @@ test("collapsed headings follow unread, confirmed mute and read changes", async 
   const team = page.locator('[data-sidebar-section="channels"]');
   const unfiled = team.locator('button[data-channel-id="beta"]');
   await expect(unfiled).toBeVisible();
-  // The old row can still take up space during the move and shift Team.
   await expect(beta).toHaveCount(0);
-  const teamSummary = team.locator("summary");
-  await teamSummary.click();
-  // A renamable heading's click waits out a double-click before it collapses,
-  // and Enter cancels that wait, so let the collapse land first.
-  await expect(unfiled).toBeHidden();
-  await expect(teamSummary.getByText("Team", { exact: true })).toHaveCSS(
-    "color",
-    await ink("text-navigation-unread"),
-  );
-  await teamSummary.press("Enter");
-  await expect(unfiled).toBeVisible();
+  await expect(unfiled.locator("[data-channel-unread]")).toHaveCount(1);
 });
 
 test.describe("thread activity", () => {
@@ -211,9 +142,7 @@ test.describe("thread activity", () => {
     await expect(alpha.locator("[data-channel-unread-title]")).toHaveCount(0);
     await expect(alpha.locator("[data-channel-needs-you]")).toHaveCount(1);
     const summary = section.locator("summary");
-    const title = summary.getByText("Favorites", { exact: true });
     await summary.click();
-    await expect(title).toHaveCSS("font-weight", "600");
     await expect(alpha).toBeHidden();
     await summary.click();
     await alpha.click({ button: "right" });
@@ -221,8 +150,7 @@ test.describe("thread activity", () => {
     await expect(
       alpha.getByRole("img", { name: "Muted", exact: true }),
     ).toBeVisible();
-    await summary.click();
-    await expect(title).toHaveCSS("font-weight", "500");
+    await expect(alpha.locator("[data-channel-needs-you]")).toHaveCount(0);
   });
 
   test("a broadcast reply in a peer's thread bolds the row without a dot", async ({
@@ -255,10 +183,9 @@ test.describe("thread activity", () => {
       ),
     );
     // Bold, like a new top-level post.
-    await expect(alpha.getByText("Alpha", { exact: true })).toHaveCSS(
-      "font-weight",
-      "600",
-    );
+    await expect(
+      alpha.locator("xpath=ancestor::*[@data-channel-sidebar-row]"),
+    ).toHaveAttribute("data-ordinary", "true");
     await expect(alpha.locator("[data-channel-activity]")).toHaveCount(0);
     await expect(
       alpha.locator('[data-channel-unread][data-priority="true"]'),

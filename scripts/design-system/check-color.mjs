@@ -223,11 +223,20 @@ auditLayers();
  */
 function auditLayers() {
   const css = readFileSync(TOKENS_FILE, "utf8");
+  const artworkColors = new Set(
+    Array.from(
+      css
+        .slice(0, css.indexOf("LAYER 1 — FAMILIES"))
+        .matchAll(/^\s*(--paint-[a-z-]+):\s*#[0-9a-f]{6};$/gm),
+      ([, name]) => `var(${name})`,
+    ),
+  );
   // Artwork endpoints follow the same palette ownership as other aliases.
   // Complete plugin gradients may compose their own two palette-backed endpoints.
   for (const match of css.matchAll(/(--art-[a-z0-9-]+):\s*([^;]+);/g)) {
     const [declaration, name, value] = match;
     const alias =
+      artworkColors.has(value.trim()) ||
       /^var\(--(?:(?:amber|blue|cyan|green|orange|purple|red)-(?:[1-9]|1[0-2])|(?:bee|citrus|mono|flame|magenta|iris|cobalt|jade)-(?:[1-9]|1[0-2]))\)$/.test(
         value.trim(),
       );
@@ -235,12 +244,12 @@ function auditLayers() {
     const composition =
       category &&
       value.replace(/\s+/g, " ").trim() ===
-        `linear-gradient( to bottom in oklch, var(--art-plugin-${category}-start), var(--art-plugin-${category}-end) )`;
+        `radial-gradient( ellipse 100% 105% at 35% -10% in oklch, var(--art-plugin-${category}-start) 8%, var(--art-plugin-${category}-end) 100% )`;
     if (!alias && !composition)
       failures.push({
         at: "styles/tokens.css",
         found: declaration,
-        why: "Artwork must reference an existing family step or compose its own palette-backed endpoints.",
+        why: "Artwork must reference a named palette color or compose its own palette-backed endpoints.",
       });
   }
 

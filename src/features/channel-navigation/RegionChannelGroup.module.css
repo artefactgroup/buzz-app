@@ -43,7 +43,7 @@
   padding-inline-end: var(--space-half);
 }
 
-/* A Team row heads its group: the row, its disclosure and task action share a
+/* A Team row heads its group: the row, its disclosure and create action share a
    line, with the group's content beneath. */
 .teamRow {
   display: grid;
@@ -60,7 +60,7 @@
 }
 
 @media (hover: hover) and (pointer: fine) {
-  /* The row keeps the full width: its disclosure and task action sit on it. */
+  /* The row keeps the full width: its disclosure and create action sit on it. */
   .teamRow {
     position: relative;
     grid-template-columns: minmax(0, 1fr);
@@ -83,7 +83,7 @@
         background-color var(--duration-state) var(--easing-state),
         color var(--duration-state) var(--easing-state),
         opacity
-        var(--team-row-task-fade-duration, var(--team-row-accessory-hold, 0s))
+        var(--team-row-action-fade-duration, var(--team-row-accessory-hold, 0s))
         var(--easing-state);
     }
   }
@@ -160,7 +160,7 @@
     :focus-visible
   ) {
     & > .teamRowSlot > [data-solo-channel-create-action] {
-      --team-row-task-fade-duration: 0s;
+      --team-row-action-fade-duration: 0s;
       opacity: 1;
     }
 

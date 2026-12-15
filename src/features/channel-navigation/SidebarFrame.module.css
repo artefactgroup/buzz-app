@@ -8,8 +8,6 @@
   overflow: hidden;
   display: flex;
   flex-direction: column;
-  /* Figma specifies true Semibold for unread rows, rather than the legacy 500 alias. */
-  --type-weight-semibold: 600;
   --sidebar-padding: var(--space-2);
   --sidebar-padding-inline: var(--space-1h);
   --sidebar-padding-end: var(--sidebar-padding-inline);

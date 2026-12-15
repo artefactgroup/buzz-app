@@ -185,6 +185,80 @@ fn fixture() -> (tempfile::TempDir, Manager, PathBuf) {
 }
 
 #[test]
+fn credential_permissions_survive_a_restart_without_changing_the_shared_registry_format() {
+    let (temp, manager, source) = fixture();
+    manager.install(&source).unwrap();
+    let registry = manager.storage_root().join("registry.json");
+    fs::write(
+        source.join("manifest.json"),
+        r#"{"id":"example.page","name":"Example","apiVersion":1,
+        "host":{"networkOrigins":["https://api.example.com"],"secrets":[{"id":"api-key",
+        "label":"Example key","origins":["https://api.example.com"],
+        "header":"authorization","scheme":"Bearer"}]}}"#,
+    )
+    .unwrap();
+    sign(&source);
+    manager.install(&source).unwrap();
+    let manager = Manager::open(Some(temp.path().into()), "test", false).unwrap();
+    let catalog = manager.catalog().unwrap();
+    let plugin = catalog
+        .plugins
+        .iter()
+        .find(|p| p.manifest.id == "example.page")
+        .unwrap();
+    assert_eq!(
+        plugin.manifest.host.as_ref().unwrap().secrets[0].id,
+        "api-key"
+    );
+    manager.reload("example.page").unwrap();
+    // The registry omits slots. A reload dropping one must still require review.
+    let path = source.join("manifest.json");
+    let mut changed: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    changed["host"]["secrets"] = serde_json::json!([]);
+    fs::write(&path, changed.to_string()).unwrap();
+    sign(&source);
+    assert!(manager.reload("example.page").is_err());
+    manager.change("enable", "example.page").unwrap();
+    assert_eq!(
+        manager
+            .host_grants("example.page", &plugin.revision)
+            .unwrap()
+            .secrets
+            .len(),
+        1
+    );
+    let saved: serde_json::Value = serde_json::from_slice(&fs::read(registry).unwrap()).unwrap();
+    let host = &saved["installed"]["example.page"]["manifest"]["host"];
+    assert!(host.get("secrets").is_none());
+    assert_eq!(host["networkOrigins"][0], "https://api.example.com");
+}
+
+#[test]
+fn a_semicolon_path_parameter_declaration_is_refused_at_install_and_the_catalog_stays_readable() {
+    let (temp, manager, source) = fixture();
+    manager.install(&source).unwrap();
+    let before = serde_json::to_value(manager.catalog().unwrap()).unwrap();
+    let declaring = temp.path().join("declaring");
+    fs::create_dir(&declaring).unwrap();
+    fs::write(
+        declaring.join("manifest.json"),
+        r#"{"id":"example.secrets","name":"Secrets","apiVersion":1,"host":{"commands":[],
+            "networkOrigins":["https://api.example.com"],"secrets":[{"id":"api-key",
+            "label":"Example key","origins":["https://api.example.com"],
+            "header":"Authorization","scheme":"Bearer","pathPrefixes":["/v1;a/"]}]}}"#,
+    )
+    .unwrap();
+    fs::write(declaring.join("plugin.js"), "export function apply() {}").unwrap();
+    // Unsigned, under no trust policy: only the declaration itself can refuse it.
+    assert!(install_error(&manager, &declaring).contains("Invalid secret slot declaration"));
+    let reopened = Manager::open(Some(temp.path().into()), "test", false).unwrap();
+    assert_eq!(
+        serde_json::to_value(reopened.catalog().unwrap()).unwrap(),
+        before
+    );
+}
+
+#[test]
 fn unsigned_external_packages_are_rejected_without_affecting_bundled_plugins() {
     if std::env::var("BUZZ_REQUIRE_PLUGIN_SIGNATURES").as_deref() != Ok("1") {
         let output = std::process::Command::new(std::env::current_exe().unwrap())

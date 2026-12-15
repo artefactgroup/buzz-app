@@ -4,7 +4,7 @@
   "apiVersion": 1,
   "description": "Navigate channels and hold conversations in Buzz.",
   "discovery": {
-    "category": "communication",
+    "category": "people-communities",
     "tags": ["Core", "Essentials", "messaging"]
   }
 }

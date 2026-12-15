@@ -355,11 +355,18 @@ test("a refresh anchors to a surviving Team row while removed rows fade", async 
     viewport.scrollTop = 160;
   });
   await settle(page);
+  // The anchor corrects a layout change in the next frame, before it paints.
   const offset = () =>
     survivor.evaluate(
       (row) =>
-        row.getBoundingClientRect().top -
-        row.closest("nav").getBoundingClientRect().top,
+        new Promise((resolve) =>
+          requestAnimationFrame(() =>
+            resolve(
+              row.getBoundingClientRect().top -
+                row.closest("nav").getBoundingClientRect().top,
+            ),
+          ),
+        ),
     );
   const before = await offset();
 

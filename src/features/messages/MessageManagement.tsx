@@ -200,10 +200,14 @@ export function useMessageKeyActions(session: RelaySession) {
 
 /** Your own messages and coordination between agents are never unread, so
  * they have no read state. A workflow you own posts as you but isn't you, so
- * its output keeps read state like anyone else's. */
+ * its output keeps read state like anyone else's, and so does your relay of
+ * your agent's message when unread counts it as that agent's mention. */
 const readable = (row: ChannelMessage, session: RelaySession) =>
   row.audience !== "agents" &&
-  (row.authorId !== session.viewer || !!row.workflowOwnerId);
+  (row.authorId !== session.viewer ||
+    !!row.workflowOwnerId ||
+    (!!row.relayedFrom?.verified &&
+      session.unread.attention(row.channelId, row.id).status === "eligible"));
 
 /** The listed channel of a delivered message the viewer can manage there. */
 function joinedChannel(row: ChannelMessage, session: RelaySession) {

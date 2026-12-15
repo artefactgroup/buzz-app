@@ -14,8 +14,9 @@ import {
   relayRejection,
   UPLOAD_MAX_BYTES,
   UPLOAD_TIMEOUT_MS,
+  type UploadUsage,
 } from "./attachment-limits.ts";
-export { UPLOAD_MAX_BYTES, UPLOAD_TIMEOUT_MS };
+export { UPLOAD_MAX_BYTES, UPLOAD_TIMEOUT_MS, type UploadUsage };
 export type UploadedAttachment = Readonly<{
   name: string;
   url: string;
@@ -48,6 +49,7 @@ export type AttachmentUpload = (
   file: File,
   signal: AbortSignal,
   progress?: UploadProgress,
+  usage?: UploadUsage,
 ) => Promise<UploadedAttachment>;
 export const UPLOAD_FAILURES = {
   unavailable: "Uploads are unavailable on this connection.",
@@ -237,11 +239,14 @@ export function brokerUpload(
   send: typeof fetch = fetch,
 ): AttachmentUpload {
   return hostUpload(
-    (file, signal) =>
+    (file, signal, _progress, usage) =>
       send(`${endpoint}/upload`, {
         method: "POST",
         credentials: "same-origin",
-        headers: { "Content-Type": file.type || "application/octet-stream" },
+        headers: {
+          "Content-Type": file.type || "application/octet-stream",
+          ...(usage ? { "X-Buzz-Upload-Usage": usage } : {}),
+        },
         body: file,
         signal,
       }),
@@ -257,11 +262,12 @@ export function hostUpload(
     file: File,
     signal: AbortSignal,
     progress?: UploadProgress,
+    usage?: UploadUsage,
   ) => Promise<Response>,
   origin: string,
   prepare?: (file: File, signal: AbortSignal) => Promise<File>,
 ): AttachmentUpload {
-  return async (file, signal, progress) => {
+  return async (file, signal, progress, usage) => {
     signal.throwIfAborted();
     if (!file.size || file.size > UPLOAD_MAX_BYTES)
       throw new UploadError("size");
@@ -271,7 +277,7 @@ export function hostUpload(
       signal,
       AbortSignal.timeout(UPLOAD_TIMEOUT_MS),
     ]);
-    const response = await send(file, bounded, progress);
+    const response = await send(file, bounded, progress, usage);
     bounded.throwIfAborted();
     const body = await readUploadResponse(response);
     bounded.throwIfAborted();

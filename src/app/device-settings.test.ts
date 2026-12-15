@@ -319,7 +319,18 @@ it("lets every plugin read and subscribe, and only one that declares host.device
   });
   runtime.reconcile([
     plugin("example.reader", { deviceSettingWrites: false }),
-    plugin("example.writer", { deviceSettingWrites: true }),
+    plugin("example.writer", {
+      deviceSettingWrites: true,
+      secrets: [
+        {
+          id: "api",
+          label: "API key",
+          origins: ["https://api.example.com"],
+          header: "authorization",
+          scheme: "Bearer",
+        },
+      ],
+    }),
   ]);
   await vi.waitFor(() => expect(scopes.size).toBe(2));
   const reader = scopes.get("example.reader")?.reflect.get("deviceSettings");
@@ -334,6 +345,10 @@ it("lets every plugin read and subscribe, and only one that declares host.device
   expect(changed).not.toHaveBeenCalled();
 
   expect(writer.set("appearance.mode", "dark").value).toBe("dark");
+  // The owner that may write settings also carries its credential slots.
+  const writerOwner = scopes.get("example.writer")?.pluginOwner;
+  expect(writerOwner?.secretSlots).toEqual(["api"]);
+  expect(Object.isFrozen(writerOwner?.secretSlots)).toBe(true);
   expect(reader.get("appearance.mode").value).toBe("dark");
   expect(reader.list()[0]).toMatchObject({ value: "dark" });
   expect(changed).toHaveBeenCalledTimes(1);

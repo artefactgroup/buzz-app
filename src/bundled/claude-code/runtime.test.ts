@@ -16,7 +16,9 @@ import {
 } from "../../features/agents/activity-transcript";
 import { type AgentKey, pubkeyOf } from "../../features/agents/membership";
 import { withLatest } from "../../features/agents/TranscriptPanel";
-import { ownerReads } from "../../features/agents/reads";
+import { ownerReads, readyAgentReads } from "../../features/agents/reads";
+import { eventDto } from "../../features/relay/events";
+import { keypair, signed } from "../../features/relay/testing";
 import { fileStore, localStore } from "../../features/agents/state";
 import {
   PROMPTS_BUDGET,
@@ -164,6 +166,8 @@ function setup(
     nativeTail?: string;
     /** Each Claude process's own settings env. */
     env?: Record<string, string>;
+    /** The agent's reads once its community is ready. */
+    readyReads?: ConstructorParameters<typeof ClaudeRuntime>[13];
     /** The agent's route for a session control. */
     gatewayRoute?: ConstructorParameters<typeof ClaudeRuntime>[14];
     resolveDirectory?: Host["resolveDirectory"];
@@ -366,7 +370,7 @@ function setup(
     undefined,
     undefined,
     undefined,
-    undefined,
+    options.readyReads,
     options.gatewayRoute,
   );
   const published: { kind: number; content: string; tags: string[][] }[] = [];
@@ -6796,4 +6800,56 @@ it("starts the next turn in a new process when the agent's MCP list changes", as
     ["00000000000000A1"],
     undefined,
   ]);
+});
+
+it("runs a workflow turn on a session signed in as the agent itself", async () => {
+  const signer = keypair();
+  let open!: () => void;
+  const ready = new Promise<void>((resolve) => (open = resolve));
+  const own = {
+    snapshot: () => ({
+      status: "ready",
+      session: { ...f.session, workflowAuthority: signer.pubkey },
+      viewer: self,
+      origin: "https://agent.example",
+      scope: `https://agent.example:${self}`,
+    }),
+    subscribe: () => () => {},
+  } as unknown as RelayData;
+  const f = setup([], {
+    readyReads: async (
+      agent: Readonly<{ owner: string; pubkey: string }>,
+      signal: AbortSignal,
+      channelId?: string,
+    ) => {
+      await ready;
+      return readyAgentReads(
+        own,
+        { ...agent, relay: "wss://agent.example" },
+        signal,
+        channelId,
+      );
+    },
+  });
+  const event = eventDto(
+    signed(signer, {
+      kind: 9,
+      content: "@Claude workflow",
+      tags: [
+        ["h", channel],
+        ["p", self],
+        ["buzz:workflow", "true"],
+        ["buzz:workflow-owner", alice],
+        ["buzz:workflow-mention", self],
+      ],
+    }),
+  ) as RelayEvent;
+  const turn = f.deliver({ type: "mention", event });
+  await flush(10);
+  // No turn starts until the agent's own session is ready.
+  expect(f.claudes().some((process) => process.prompts.length)).toBe(false);
+  open();
+  await turn;
+  await flush(10);
+  expect(f.claudes().some((process) => process.prompts.length)).toBe(true);
 });

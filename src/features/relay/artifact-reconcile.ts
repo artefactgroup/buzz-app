@@ -259,9 +259,10 @@ export async function reconcileArtifactDelta(
   signal: AbortSignal,
   options: { reportFailure?: boolean } = {},
 ) {
+  // Binding the source can drop progress saved for another query.
+  const refresh = await collection.beginRefresh(sourceFor(type));
   const expected = await collection.checkpoint();
   signal.throwIfAborted();
-  const refresh = await collection.beginRefresh(sourceFor(type));
   let checkpoint = savedCheckpoint(expected);
   let recovery = checkpoint === undefined;
   try {

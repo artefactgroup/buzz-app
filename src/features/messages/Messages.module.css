@@ -225,6 +225,29 @@
 :where(html:not([data-message-density="compact"])) .replyBranchPanel {
   --size-message-avatar: var(--size-control-sm);
 }
+/* Shared horizontal gap between an avatar and its message body/byline;
+   reused by gutter marks and relayed rows so every column aligns. */
+:is(
+  .feed,
+  .threadHistory,
+  .mediaReviewThread,
+  .message,
+  .relayedRow,
+  .relayedRun
+) {
+  --message-avatar-offset: var(--space-2);
+}
+:where(html[data-message-density="compact"])
+  :is(
+    .feed,
+    .threadHistory,
+    .mediaReviewThread,
+    .message,
+    .relayedRow,
+    .relayedRun
+  ) {
+  --message-avatar-offset: calc(var(--space-2) + var(--space-half));
+}
 .message {
   --message-side-space: calc(var(--size-message-avatar) + var(--space-2));
   width: min(100%, var(--timeline-measure));
@@ -282,12 +305,19 @@
   min-width: 0;
 }
 /* Long bubbles stop 32px before the opposite avatar's visible inner edge.
-   Avatars sit space-1 from their body, including the wider timeline gutter. */
+   Avatars sit --message-avatar-offset from their body, including the wider
+   timeline gutter. */
 .message:has(> .messageGutter) > .messageBody {
   /* The rem-based clearance grows with enlarged text; keep a readable floor. */
   max-width: max(
     60%,
-    calc(100% - 2 * var(--message-side-space) + var(--space-1) - var(--space-8))
+    calc(
+      100% -
+      2 *
+      var(--message-side-space) +
+      var(--message-avatar-offset) -
+      var(--space-8)
+    )
   );
 }
 .message[data-full-width] {
@@ -1665,9 +1695,24 @@ html[data-keyboard-navigation] .fileAttachment:focus-visible {
   flex: 1;
   min-width: 0;
 }
-.fileDownloadAction {
+.filePreviewActions {
   display: flex;
-  align-self: stretch;
+  flex: none;
+  align-items: center;
+  gap: var(--space-1);
+  padding-inline-end: var(--space-2);
+}
+/* Shown on hover, keyboard focus or a copy in progress where a pointer can
+   hover; always on touch screens, which can't. */
+@media (hover: hover) and (pointer: fine) {
+  .filePreviewAttachment:not(
+      :hover,
+      :has(:focus-visible),
+      :has([data-copy-holding])
+    )
+    .filePreviewActions {
+    opacity: 0;
+  }
 }
 .audioAttachment {
   flex-wrap: wrap;
@@ -2476,6 +2521,20 @@ html[data-keyboard-navigation] .membership .membershipName:focus-visible {
   --reply-indent: var(--size-control);
   --reply-spine-offset: calc(var(--size-message-avatar) / 2);
 }
+/* Non-anchor fallback: Media Review comments carry bottom padding inside each
+   row, so place the fallback before the anchor rule below. */
+:where(.mediaReviewViewer .mediaReviewThread) .replyBranch {
+  --reply-spine-start: calc(100% - var(--space-2));
+}
+@supports (anchor-name: --reply-branch-avatar) and
+  (anchor-scope: --reply-branch-avatar) {
+  .replyBranch {
+    --reply-spine-start: calc(
+      anchor(--reply-branch-avatar bottom, 100%) +
+      var(--space-1)
+    );
+  }
+}
 .replyBranchSummary {
   margin-inline-start: calc(var(--size-message-avatar) + var(--space-2));
 }
@@ -2531,8 +2590,14 @@ html[data-keyboard-navigation] .replyBranchCollapse:focus-visible {
   content: "";
   position: absolute;
   inset-inline-start: calc(var(--reply-spine-offset) - var(--reply-indent));
-  /* Browsers without anchor positioning assume the avatar ends the row. */
-  inset-block: 0 calc(var(--space-half) + var(--size-message-avatar) / 2);
+  /* Browsers without anchor positioning assume the avatar starts the row. */
+  inset-block: 0 auto;
+  block-size: calc(
+    var(--space-3) +
+    var(--space-half) +
+    var(--size-message-avatar) /
+    2
+  );
   inline-size: calc(
     var(--reply-indent) -
     var(--reply-spine-offset) -
@@ -2551,72 +2616,121 @@ html[data-keyboard-navigation] .replyBranchCollapse:focus-visible {
 .replyItem {
   anchor-scope: --reply-avatar, --reply-edge;
 }
-:where(.replyItem) .messageAvatar:not([data-message-activity] *),
-:where(.replyItem [data-continues-message]) .messageAvatar,
-:where(.replyItem .audienceLine) > .audienceAvatar:first-child {
-  anchor-name: --reply-avatar;
+:where(.replyBranchMessage)
+  .messageAvatar:not(
+    [data-message-activity] *,
+    .messageBubble *,
+    .audiencePanel *
+  ),
+:where(
+    .replyBranchMessage
+      .audienceLine:not([data-message-activity] *, .messageBubble *)
+  )
+  > .audienceAvatar:first-child {
+  anchor-name: --reply-branch-avatar;
+}
+:where(.replyItem)
+  .messageAvatar:not(
+    [data-message-activity] *,
+    .messageBubble *,
+    .audiencePanel *
+  ),
+:where(
+    .replyItem .audienceLine:not([data-message-activity] *, .messageBubble *)
+  )
+  > .audienceAvatar:first-child {
+  anchor-name: --reply-avatar, --reply-branch-avatar;
 }
 /* What a reply shows beside its avatar, which a hook from the other side
-   stops short of: a message's bubble, or an agents line. The outermost box
-   counts, so agents lines inside a bubble leave the edge to the bubble. An
-   agents line that is open, or shows its time, spans its whole entry.
-   A link preview or attachment under the bubble can be narrower than the
-   payload, which media stretches to the row's width. The last of each takes
-   the same name, and the last name in tree order wins, so the hook meets the
-   box that ends the row, at the avatar's height.
-   Several files, and a grid of images, fill their box from the start and can
-   leave its end empty. A reply on the start side meets its hook at that end,
-   so there the last file or tile takes the name too. A reply on the end side
-   meets its hook at the start, where the box and its content begin together.
+   stops short of: a message's byline (since the avatar sits top-aligned beside
+   it), a bubble, link preview, or attachment when no byline is shown, or an
+   agents line. The outermost box counts, so agents lines inside a bubble leave
+   the edge to the bubble. An agents line that is open, or shows its time, spans
+   its whole entry.
    A relayed line has no avatar for the hook to turn at, so its open body is
-   left out and the row shows only the line, open or closed.
-   Activity that draws the reply's avatar is the box beside it. */
-:where(.replyItem [data-continues-message] .messageAvatar) ~ .messageBubble,
-:where(.replyItem)
-  .messageContent
-  > :is(.messagePayload, .messageBubble):not(
-    [data-message-activity] *,
-    .messageBubble *,
-    .audienceRow *,
-    .relayedRow *
-  ),
-:where(.replyItem)
-  .messageContent
-  > .messagePayload:not(
-    [data-message-activity] *,
-    .messageBubble *,
-    .audienceRow *,
-    .relayedRow *
-  )
-  > :is([data-link-previews], [data-large-rail], [data-message-attachments])
-  > :last-child,
-:where(.replyItem)
-  .messageContent
-  > .messagePayload:not(
-    [data-message-activity] *,
-    .messageBubble *,
-    .audienceRow *,
-    .relayedRow *,
-    [data-viewer-message] *
-  )
-  > .messageAttachments
-  > :last-child
-  .imageGrid
-  > :last-child,
-:where(.replyItem)
-  .audienceEntry:not(:has(> .audienceTime, > .audiencePanel))
-  > .audienceLine:not([data-message-activity] *, .messageBubble *),
-:where(.replyItem)
-  .audienceEntry:has(> .audienceTime, > .audiencePanel):not(
-    [data-message-activity] *,
-    .messageBubble *
-  ) {
+   left out and the row shows only the line, open or closed. */
+:where(
+  .replyItem
+    .messageContent:not(
+      [data-message-activity] *,
+      .messageBubble *,
+      .audienceRow *,
+      .relayedRow *
+    )
+    > .messageHeader
+    > .byline
+) {
+  width: fit-content;
+  max-width: 100%;
+}
+:where(
+  .replyItem
+    .messageContent:not(
+      [data-message-activity] *,
+      .messageBubble *,
+      .audienceRow *,
+      .relayedRow *
+    )
+    > .messageHeader
+    > .byline,
+  .replyItem
+    .messageContent:not(:has(> .messageHeader > .byline))
+    > :is(.messagePayload, .messageBubble):not(
+      [data-message-activity] *,
+      .messageBubble *,
+      .audienceRow *,
+      .relayedRow *
+    ),
+  .replyItem
+    .messageContent:not(:has(> .messageHeader > .byline))
+    > .messagePayload:not(
+      [data-message-activity] *,
+      .messageBubble *,
+      .audienceRow *,
+      .relayedRow *
+    )
+    > .messageBubble,
+  .replyItem
+    .messageContent:not(:has(> .messageHeader > .byline))
+    > .messagePayload:not(
+      [data-message-activity] *,
+      .messageBubble *,
+      .audienceRow *,
+      .relayedRow *,
+      :has(> .messageBubble)
+    )
+    > :is([data-link-previews], [data-large-rail], [data-message-attachments])
+    > :first-child,
+  .replyItem
+    .messageContent:not(:has(> .messageHeader > .byline))
+    > .messagePayload:not(
+      [data-message-activity] *,
+      .messageBubble *,
+      .audienceRow *,
+      .relayedRow *,
+      [data-viewer-message] *,
+      :has(> .messageBubble)
+    )
+    > .messageAttachments
+    > :first-child
+    .imageGrid
+    > :first-child,
+  .replyItem
+    .audienceEntry:not(:has(> .audienceTime, > .audiencePanel))
+    > .audienceLine:not([data-message-activity] *, .messageBubble *),
+  .replyItem
+    .audienceEntry:has(> .audienceTime, > .audiencePanel):not(
+      [data-message-activity] *,
+      .messageBubble *
+    )
+) {
   anchor-name: --reply-edge;
 }
 /* Both properties, here and below: without the scope, every hook would find
    the last reply's anchors in the whole thread. */
 @supports (anchor-name: --reply-avatar) and (anchor-scope: --reply-avatar) {
   .replyBranchPanel > ol > .replyItem::before {
+    block-size: auto;
     inset-block-end: anchor(
       --reply-avatar center,
       calc(var(--space-half) + var(--size-message-avatar) / 2)
@@ -2625,23 +2739,10 @@ html[data-keyboard-navigation] .replyBranchCollapse:focus-visible {
     inline-size: auto;
   }
 }
-/* Stacked bubbles share the last one's avatar, so only that row hooks in.
-   Match the row's own marker, not rows nested inside an agents disclosure.
-   A reply whose own activity continues its group holds that last row while
-   the activity shows. Activity that is leaving draws no avatar. */
-.replyBranchPanel
-  > ol
-  > .replyItem:has(
-    > .replyBranch > .replyBranchMessage > [data-message-id] > [data-stack-next]
-  ):not(
-    :has(
-      > .replyBranch
-        > .replyBranchMessage
-        > [data-message-id]
-        > [data-message-activity]:not([data-leaving])
-        > [data-continues-message]
-    )
-  )::before {
+/* Stacked continuations share the previous reply's avatar, so only the first
+   row in a group hooks in, and a sibling's spine stops once only continuations
+   follow. */
+.replyBranchPanel > ol > .replyItem[data-reply-continuation]::before {
   content: none;
 }
 .replyBranchPanel > ol > .replyItem:not(:last-child)::after {
@@ -2651,6 +2752,13 @@ html[data-keyboard-navigation] .replyBranchCollapse:focus-visible {
   inset-block: 0;
   border-inline-start: 1px solid var(--border-message-thread);
   pointer-events: none;
+}
+.replyBranchPanel
+  > ol
+  > .replyItem:not(:last-child):not(
+    :has(~ .replyItem:not([data-reply-continuation]))
+  )::after {
+  content: none;
 }
 .replyContext {
   display: flex;
@@ -2745,6 +2853,7 @@ html[data-keyboard-navigation] .replyBranchCollapse:focus-visible {
 }
 .replyBranchMessage {
   position: relative;
+  anchor-scope: --reply-branch-avatar;
 }
 .replyBranch[data-open="true"] > .replyBranchMessage::after {
   content: "";
@@ -3179,15 +3288,13 @@ html[data-keyboard-navigation] .rawDiff:focus-visible {
   outline-offset: -1px;
 }
 .mediaReviewViewer .mediaReviewThread .message {
+  --size-message-avatar: 1.5rem;
   padding: 0;
   grid-template-columns: 1.5rem minmax(0, 1fr);
   column-gap: var(--space-2);
 }
 /* Nested comment branches share ThreadPanel's spine and hooks while keeping
    comment row spacing inside each list item so sibling spines connect cleanly. */
-:where(.mediaReviewViewer .mediaReviewThread) .replyBranch {
-  --reply-spine-start: calc(100% - var(--space-2));
-}
 .mediaReviewViewer .mediaReviewThread .replyItem {
   display: flow-root;
 }
@@ -3509,13 +3616,7 @@ html[data-keyboard-navigation] .rawDiff:focus-visible {
   --message-link: var(--text-message-link);
   --message-inset: var(--space-2);
   --message-inline-padding: var(--space-4);
-  --message-radius: calc(
-    var(--text-message) *
-    var(--text-message--line-height) /
-    2 +
-    var(--space-2) +
-    var(--space-half)
-  );
+  --message-radius: var(--radius-container);
   --message-inner-radius: max(
     0px,
     calc(var(--message-radius) - var(--message-inset))
@@ -3526,7 +3627,7 @@ html[data-keyboard-navigation] .rawDiff:focus-visible {
   max-width: 100%;
   min-width: 0;
   margin-top: var(--space-1);
-  padding: var(--space-2) var(--message-inline-padding);
+  padding: var(--space-3) var(--message-inline-padding);
   border-radius: var(--message-radius);
   background: var(--surface-message);
   color: var(--text-standard);
@@ -3616,14 +3717,19 @@ html[data-keyboard-navigation] .rawDiff:focus-visible {
   width: 100%;
 }
 
-/* Keep sent and received avatars close to their message in every layout. */
+/* Keep sent and received avatars top-aligned beside their byline. */
 .messageAvatar {
   -webkit-user-select: none;
   user-select: none;
   position: absolute;
-  bottom: 0;
-  right: calc(100% + var(--space-1));
+  top: 0;
+  right: calc(100% + var(--message-avatar-offset));
   display: flex;
+}
+.message:not([data-stack-previous])
+  > .messageBody
+  > .messageContent:has(> .messageAvatar) {
+  min-block-size: var(--size-message-avatar);
 }
 /* A flat list's avatar centres on the byline and first message line. A
    picture taller than those two lines starts at the row's top instead, and the
@@ -3634,19 +3740,11 @@ html[data-keyboard-navigation] .rawDiff:focus-visible {
     calc(var(--text-message) * var(--text-message--line-height))
   );
   translate: 0 -50%;
-  bottom: auto;
-  right: calc(100% + var(--space-2) + var(--space-half));
-}
-:where(html[data-message-density="compact"])
-  .message:not([data-stack-previous])
-  > .messageBody
-  > .messageContent:has(> .messageAvatar) {
-  min-block-size: var(--size-message-avatar);
 }
 .continuationTime {
   @apply text-caption;
   position: absolute;
-  inset-inline-end: calc(100% + var(--space-2) + var(--space-half));
+  inset-inline-end: calc(100% + var(--message-avatar-offset));
   inset-block-start: calc(
     (
       var(--text-message) *
@@ -3664,7 +3762,7 @@ html[data-keyboard-navigation] .rawDiff:focus-visible {
 }
 .message[data-viewer-message] .messageAvatar {
   right: auto;
-  left: calc(100% + var(--space-1));
+  left: calc(100% + var(--message-avatar-offset));
 }
 .messageBubble > :is(.text, .plainText) {
   margin: 0;
@@ -3836,7 +3934,7 @@ html[data-keyboard-navigation] .rawDiff:focus-visible {
   padding-bottom: var(--space-2);
 }
 .message .byline {
-  padding-inline-start: var(--space-4);
+  padding-inline-start: 0;
   font-size: var(--text-caption);
   line-height: var(--text-caption--line-height);
   letter-spacing: var(--text-caption--letter-spacing);
@@ -3942,7 +4040,12 @@ html[data-keyboard-navigation] .rawDiff:focus-visible {
 }
 
 /* Outgoing metadata follows the bubble edge, even when media widens its body. */
-.message[data-viewer-message] > .messageBody > .messageContent .byline,
+.message[data-viewer-message] > .messageBody > .messageContent .byline {
+  margin-inline-start: auto;
+  justify-content: flex-end;
+  padding-inline: 0;
+  text-align: end;
+}
 .message[data-viewer-message] > .messageBody > .delivery {
   justify-content: flex-end;
   padding-inline: 0 var(--space-4);
@@ -4803,10 +4906,9 @@ html[data-keyboard-navigation] .activityExpansion {
 .relayedRow,
 .relayedRun {
   --relayed-text-start: calc(var(--size-message-avatar) + var(--space-3));
-  --relayed-avatar-offset: var(--space-1);
   --relayed-avatar-center: calc(
     var(--relayed-text-start) -
-    var(--relayed-avatar-offset) -
+    var(--message-avatar-offset, var(--space-2)) -
     var(--size-message-avatar) /
     2
   );
@@ -4820,7 +4922,6 @@ html[data-keyboard-navigation] .activityExpansion {
 }
 :where(html[data-message-density="compact"]) :is(.relayedRow, .relayedRun) {
   --relayed-text-start: calc(var(--size-message-avatar) + var(--space-5));
-  --relayed-avatar-offset: calc(var(--space-2) + var(--space-half));
 }
 .relayedRunItems .relayedRow {
   padding-block: 0;
@@ -5311,9 +5412,20 @@ html[data-keyboard-navigation]
 }
 
 /* Virtua's layout containment gives every item its own stacking context.
-   A seam's overflowing mark must paint and hit-test above adjacent messages. */
+   A seam's overflowing mark must paint and hit-test above adjacent messages.
+   Keep the item wrapper transparent to pointers so a divider-led gutter item
+   below cannot intercept events over an earlier seam mark, and restore
+   hit-testing on the mark and its expanded tray unless Virtua suppresses list
+   pointers while scrolling. */
 .feed ol > li:has([data-gutter-run]) {
   z-index: 2;
+  pointer-events: none;
+}
+.feed
+  ol:not([style*="pointer-events: none"])
+  [data-gutter-run]
+  > :is([data-gutter-side], [data-gutter-tray]) {
+  pointer-events: auto;
 }
 
 /* A message's photos and videos in rows of the rail's large height, which

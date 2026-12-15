@@ -161,7 +161,7 @@ export function deriveIndependentWorkspaceGroups(
   return derived;
 }
 
-/** Ordinary chats remain available in task views that group by status or time. */
+/** Ordinary chats remain available in workspace views that group by status or time. */
 export function RegionChats({ all = false }: { all?: boolean }) {
   const parts = useContext(WorkspaceCompositionContext);
   return (all ? parts?.ordinary : parts?.chats) ?? null;
@@ -257,7 +257,7 @@ function WorkspaceCreateButton({
   );
 }
 
-/** One shared workspace surface. A source supplies its tasks and selection. */
+/** One shared workspace surface. A source supplies its content and selection. */
 export function RegionWorkspace(props: SoloWorkspaceProps) {
   const parts = useContext(WorkspaceCompositionContext);
   const destination = useContext(RegionDestinationContext);

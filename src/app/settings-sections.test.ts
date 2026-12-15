@@ -26,7 +26,6 @@ const card = (
 };
 const cards = [
   // Plugin activation/re-enable order must not determine community navigation.
-  card("buzz.pairing/mobile", { personal: true }),
   card("buzz.emoji/custom-emoji"),
   card("buzz.channels/templates", { group: "App" }),
   card("example/groups"),
@@ -113,6 +112,7 @@ it("classifies built-in sections apart from plugin card keys", () => {
   for (const id of [
     "profile",
     "identity",
+    "buzz.pairing/mobile",
     "local-settings",
     "plugins",
     "leave-community",

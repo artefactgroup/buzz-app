@@ -1,5 +1,5 @@
 diff --git a/lib/index.js b/lib/index.js
-index 107e6871c670d58f40ded2b03cac928983b64102..6ec301187ae1915551e700fd5b1d13d9dcb0abb7 100644
+index 107e6871c670d58f40ded2b03cac928983b64102..ae94de7494363f59904ae5c59d24a1bc8ed3ec01 100644
 --- a/lib/index.js
 +++ b/lib/index.js
 @@ -6,6 +6,10 @@ import { jsx as c } from "react/jsx-runtime";
@@ -137,12 +137,14 @@ index 107e6871c670d58f40ded2b03cac928983b64102..6ec301187ae1915551e700fd5b1d13d9
          G: () => {
              o.removeEventListener("scroll", I), o.removeEventListener("wheel", b), o.removeEventListener("touchstart", R), 
              o.removeEventListener("touchend", O), o.removeEventListener("touchcancel", O), _(f), 
-@@ -454,12 +503,25 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
+@@ -454,12 +503,32 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
          F: () => {
              const [t, o] = e.C();
              if (t) {
 -                h && l && l(), h = !1;
 -                const r = e.O(), s = r + t, i = e.k() + e.t() - e.o();
+-                s <= 0 || s >= i || r >= i ? v(p(s)) : n.scrollBy({
+-                    [$]: p(t),
 +                const before = m();
 +                l && l(h), h = !1;
 +                // Sizes can flush another jump before an earlier one's scroll
@@ -153,9 +155,15 @@ index 107e6871c670d58f40ded2b03cac928983b64102..6ec301187ae1915551e700fd5b1d13d9
 +                // offset still sits where the last one landed, continue from its
 +                // exact target so the remainders don't add up.
 +                const native = m(), carried = Math.abs(native - landed) < 1;
-+                const r = carried ? landed : base + jumped, s = r + t, i = e.k() + e.t() - e.o();
-                 s <= 0 || s >= i || r >= i ? v(p(s)) : n.scrollBy({
--                    [$]: p(t),
++                const domMax = r ? n.scrollWidth - n.clientWidth : n.scrollHeight - n.clientHeight;
++                const i = Number.isFinite(domMax) ? domMax : e.k() + e.t() - e.o();
++                const tracked = carried ? landed : base + jumped;
++                // A coalesced scroll (such as wheel-smoothing) can move the native
++                // offset before its scroll event reaches the store. Keep that move
++                // unless layout only clamped the tracked offset against the new max.
++                const clamped = tracked > i && native >= Math.max(0, i) - 1;
++                const start = Math.abs(native - tracked) < 1 || clamped ? tracked : native, s = start + t;
++                s <= 0 || s >= i || start >= i ? v(p(s)) : n.scrollBy({
 +                    [$]: p(carried ? s - native : t),
                      behavior: "instant"
                  }), o && (c && c(), e.o() > e.t() && e.h(1, m()));
@@ -166,7 +174,7 @@ index 107e6871c670d58f40ded2b03cac928983b64102..6ec301187ae1915551e700fd5b1d13d9
              }
              return o;
          },
-@@ -488,7 +550,27 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
+@@ -488,7 +557,27 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
          }
      };
  }, G = (e, t, o) => {
@@ -195,7 +203,7 @@ index 107e6871c670d58f40ded2b03cac928983b64102..6ec301187ae1915551e700fd5b1d13d9
      const i = /* @__PURE__ */ new Map, c = /* @__PURE__ */ new WeakMap, f = J(s => {
          const l = [], f = [];
          for (const {target: a, contentRect: {width: u, height: d}} of s) if (a === n) (u || d) && (r.D(), 
-@@ -502,7 +584,13 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
+@@ -502,7 +591,13 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
      });
      return {
          N(l, i = l.parentElement) {
@@ -210,7 +218,7 @@ index 107e6871c670d58f40ded2b03cac928983b64102..6ec301187ae1915551e700fd5b1d13d9
                  const e = o ? "overflowX" : "overflowY", t = i.style, n = t[e];
                  t[e] = "hidden", w(() => {
                      t[e] = n;
-@@ -510,7 +598,8 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
+@@ -510,7 +605,8 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
              }), s[1](!0);
          },
          U() {
@@ -220,7 +228,7 @@ index 107e6871c670d58f40ded2b03cac928983b64102..6ec301187ae1915551e700fd5b1d13d9
          },
          Z: (e, t) => (i.set(e, t), f.J(e), () => {
              i.delete(e), f.j(e);
-@@ -612,7 +701,8 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
+@@ -612,7 +708,8 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
          },
          N(c, a = c.parentElement) {
              f.J(r = a);
@@ -230,7 +238,7 @@ index 107e6871c670d58f40ded2b03cac928983b64102..6ec301187ae1915551e700fd5b1d13d9
                  const e = o ? "overflowX" : "overflowY", t = a.style, n = t[e];
                  t[e] = "hidden", w(() => {
                      t[e] = n;
-@@ -1268,4 +1358,3 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
+@@ -1268,4 +1365,3 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
  });
  
  export { ce as VGrid, ne as VList, ue as VMasonry, oe as Virtualizer, he as WindowMasonry, re as WindowVirtualizer };

@@ -5,6 +5,7 @@ import { createElement, useSyncExternalStore } from "react";
 import type { PluginModule } from "../../../plugins/api";
 import type { PanelProps } from "../../../features/panels/service";
 import type { Host } from "../../../features/host/service";
+import { openLinksInBrowser } from "../../../features/browser/link-preference";
 import type { BuilderlabSession } from "../session";
 import {
   createAppsClient,
@@ -100,7 +101,8 @@ export function applyApps(
     // A running app: it stays a tab until it survives a dialog closing.
     inline: false,
     keepOpen: true,
-    matches: (target) => ctx.browser.available && isAppUrl(target),
+    matches: (target) =>
+      ctx.browser.available && !openLinksInBrowser() && isAppUrl(target),
     component: AppView,
   });
   const base = controlPlane();
@@ -402,6 +404,8 @@ export function applyApps(
       if (!isAppUrl(url)) throw new Error("That is not a Builderlab app URL");
       if (!context.channel)
         throw new Error("There is no conversation to open it beside");
+      if (openLinksInBrowser())
+        return "Not opened: your owner opens links in their browser. Post the URL.";
       const opened = ctx.panels.requestOpen({
         target: url,
         channelId: context.channel,

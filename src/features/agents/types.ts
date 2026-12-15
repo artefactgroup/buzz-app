@@ -1,6 +1,7 @@
 import type { ArtifactSummaryReader } from "../relay/artifact-summaries";
 import type { VerifiedProfileAuthority } from "../relay/verified-profile";
 import type { PublishOptions } from "../../buzz-mcp/client";
+import type { AgentMessageDelivery } from "./message-delivery";
 import type { MemoryDelete, MemoryWrite } from "../../buzz-mcp/memory-write";
 import type {
   AgentModelSettings,
@@ -111,6 +112,7 @@ import type { AgentPlugins } from "../../plugins/requests";
 import type { DeviceSettings } from "../../shared/device-settings";
 import type { TurnContext } from "./gateway/contract";
 import type { BlockedReason, EligibleRoute } from "./gateway/route";
+import type { ImportedAttention } from "./snapshot-attention";
 
 /** Where an agent runs: `here`, with its key on this device; `hosted`, by its
  * type's provider; or `elsewhere`, on another of the owner's devices. Only an
@@ -567,7 +569,15 @@ export type AgentHandle = Readonly<{
    * so a handoff from that conversation into a thread reaches another;
    * undefined while the channel is not known here yet. */
   threadsApart?(channel: string): boolean | undefined;
+  /** Whether `root` in `channel` is a saved routed-subthread anchor for this agent. */
+  isRoutedSubthread?(channel: string, root: string): boolean;
+  /** @deprecated Use `isRoutedSubthread`; kept for plugins written against older hosts. */
   isTaskThread?(channel: string, root: string): boolean;
+  /** On a run's handle only: as `BuzzClient.quietOwnerMentions`. */
+  quietOwnerMentions?(
+    channel: string,
+    root?: string,
+  ): Readonly<{ hint?: string }> | undefined;
   /** Rechecks an operation lifetime after channel startup, before signing. */
   publish(
     event: AgentEventTemplate,
@@ -842,7 +852,7 @@ export type Delivery<Config = unknown> = Readonly<{
   /** What a plugin's placement hook answered for this mention, which
    * `place` already follows. For hosts and tests that send no `place`. */
   placement?: MentionPlacement;
-  /** Resolve an opt-in task subthread after authority and chat-scope checks. */
+  /** Resolve an opt-in routed subthread after authority and chat-scope checks. */
   routeConversation?(
     placement: Readonly<{
       source: AgentSessionSource;
@@ -962,7 +972,7 @@ export type SessionPlace = Readonly<{
   channelId: string;
   root?: string;
   community?: true;
-  /** Host-resolved invocation task, independent of the agent's default scope. */
+  /** Host-resolved routed subthread for this invocation, independent of the agent's default scope. */
   isolated?: true;
 }>;
 export type SessionState = "idle" | "active" | "compacting" | "unavailable";
@@ -1269,6 +1279,8 @@ export type AgentType<Config = unknown> = {
    * missing. `sessions` lists each conversation that has a session, which
    * then gets no folder. Without it, its agents' conversations get none. */
   conversationFolders?: true;
+  /** Supports the device-local outbox option for a missing assigned folder. */
+  turnFolderFallback?: true;
   /** Builds each conversation session's base prompt with
    * `AgentHandle.promptSections` for that conversation, so
    * `Agents.setConversationSections` applies to its agents. Without it, the
@@ -1574,8 +1586,6 @@ export type WatchReadFailure = Readonly<{
 }>;
 export type AgentsSnapshot = Readonly<{
   status: "unavailable" | "loading" | "ready" | "error";
-  /** Whether a watch's classifier can run on this device now. */
-  classifier: ClassifierAvailability;
   /** The selected community's agents, while it is connected. */
   agents: readonly Agent[];
   /** Every agent kept running here, whichever community is selected: the
@@ -1627,6 +1637,8 @@ export type PortInput = Readonly<
       picture?: string;
       instructions?: string;
       config?: unknown;
+      /** A snapshot file's attention, by slug, Interests first. */
+      attention?: ImportedAttention;
     }
 >;
 /** What Import can bring over, and the agents already in Yours. */
@@ -1787,6 +1799,8 @@ export type Agents = {
    * the tools there are when it starts, and one that cannot take a changed
    * list is replaced when it is next used. */
   addTool(tool: AddedTool): void;
+  /** Host receipts and a guarded wake for messages this plugin's tools queued. */
+  readonly messageDelivery?: AgentMessageDelivery | undefined;
   /** A provider keeps the resolver and shares only its operation descriptor. */
   createToolOperation(id: string): AgentToolProvider;
   /** The tools active plugins add now. A name is only ever one plugin's. */
@@ -2249,8 +2263,9 @@ export type Agents = {
    * owner's agents and defaults, so none is left bound to a missing plugin.
    * Rejects, leaving the plugin, if any agent cannot be released. */
   releaseProtection(provider: string): Promise<void>;
-  /** Whether a watch's classifier can run on this device now. */
-  classifier(): ClassifierAvailability;
+  /** Whether a watch's classifier can run now in `community`, an agent's
+   * relay. */
+  classifier(community: string): ClassifierAvailability;
   /** Creates a team, or replaces the one with `id`. Members, by pubkey, must
    * be agents on this device or, for a synced team, its home community's
    * hosted agents whose setup finished. Each community has the members that

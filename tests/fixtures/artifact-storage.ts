@@ -3,6 +3,7 @@ import type {
   ArtifactCollectionDefinition,
   HostArtifactCollection,
 } from "../../src/features/artifact-storage/types";
+import { reconcileArtifactDelta } from "../../src/features/relay/artifact-reconcile";
 const stores: ReturnType<typeof createArtifactStore>[] = [];
 const definition: ArtifactCollectionDefinition = {
   name: "tasks",
@@ -23,6 +24,7 @@ const definition: ArtifactCollectionDefinition = {
   },
 };
 const api = {
+  reconcile: reconcileArtifactDelta,
   open(
     viewer = "viewer",
     relay = "relay",

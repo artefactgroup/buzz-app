@@ -18,10 +18,16 @@ const { permissions } = JSON.parse(read("src-tauri/capabilities/default.json"));
 // Commands deliberately granted only to a narrower window capability.
 const widget = JSON.parse(read("src-tauri/capabilities/compute-widget.json"));
 const huddle = JSON.parse(read("src-tauri/capabilities/huddle.json"));
+const secretEntry = JSON.parse(
+  read("src-tauri/capabilities/secret-entry.json"),
+);
 const windowScoped = new Map([
   ["mesh_compute_widget_status", widget],
   ["huddle_window_watch", huddle],
   ["huddle_window_action", huddle],
+  ["plugin_host_secret_entry_context", secretEntry],
+  ["plugin_host_secret_submit", secretEntry],
+  ["plugin_host_secret_cancel", secretEntry],
 ]);
 
 function* sources(directory) {
@@ -36,7 +42,7 @@ function* sources(directory) {
 
 // Literal calls cover the Mesh plugin and native adapters. Dynamic wrappers
 // remain covered by their behavior tests; this is not a runtime ACL evaluator.
-test("literal frontend IPC commands are declared and allowed by the main capability", () => {
+test("literal frontend IPC commands are declared and allowed by their capability", () => {
   const found = new Set();
   for (const path of sources("src")) {
     const source = read(path);
@@ -69,7 +75,7 @@ test("literal frontend IPC commands are declared and allowed by the main capabil
   }
 });
 
-test("every declared app command has a main-window permission, including host stop", () => {
+test("every declared app command has exactly its main or narrow-window permission, including host stop", () => {
   for (const command of commands) {
     const scoped = windowScoped.get(command);
     if (scoped) {

@@ -5301,6 +5301,8 @@ export function createChannelStore(
     canAccess: authorized,
     canParticipate: (id: string) => discovery?.canParticipate(id) ?? false,
     canWrite: (id: string) => discovery?.canWrite(id) ?? false,
+    /** Applied signed roster; callers still check the channel's access state. */
+    appliedRoster: (id: string) => discovery?.rosterVersion(id),
     /** A reader has this conversation's timeline mounted. */
     watched: (id: string) => !!windowListeners.get(id)?.size,
     unlisted,

@@ -254,12 +254,11 @@
   height: var(--size-control);
   border-radius: var(--radius-pill);
 }
-.controls[data-inline] {
+.inlineOverlay {
   position: absolute;
   z-index: 3;
   inset: auto var(--media-controls-inset) var(--media-controls-inset);
   isolation: isolate;
-  gap: var(--space-1);
   padding: var(--space-1) var(--space-1h);
   border: 0;
   border-radius: max(
@@ -268,8 +267,11 @@
   );
   background: transparent;
 }
+.controls[data-inline] {
+  gap: var(--space-1);
+}
 .gestureFeedback::before,
-.controls[data-inline]::before {
+.inlineOverlay::before {
   content: "";
   position: absolute;
   inset: 0;
@@ -278,7 +280,7 @@
   border-radius: inherit;
   @apply media-glass;
 }
-.controls[data-inline]::before {
+.inlineOverlay::before {
   clip-path: var(--media-corner-clip, none);
 }
 /* Fade the filter itself, never an ancestor: an opacity ancestor becomes a
@@ -452,7 +454,7 @@
 }
 
 @container media-preview (max-width: 22rem) {
-  .controls[data-inline] {
+  .inlineOverlay {
     padding-block: 0;
   }
   .controls[data-inline] .duration {

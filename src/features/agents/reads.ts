@@ -120,6 +120,9 @@ function listedChannel<T extends { id: string }>(
 export function ownerReads(
   relay: RelayData | undefined,
   pubkey: string,
+  /** Who must be signed in for the owner's reads; unknown, any session not
+   * the agent's own. */
+  owner?: string,
 ): AgentReads | undefined {
   const snapshot = relay?.snapshot();
   if (snapshot?.status !== "ready") return undefined;
@@ -163,16 +166,22 @@ export function ownerReads(
         }
       );
     },
+    // Only the owner's session tells what the owner can read; the agent's own
+    // lists channels the owner may not be in.
     ownerReadable: (id: string) =>
-      !!listedChannel(session.channels.list().channels, id) ||
-      !!session.channels.get?.(id),
+      Boolean(snapshot.viewer) &&
+      (owner === undefined
+        ? snapshot.viewer !== pubkey
+        : snapshot.viewer === owner) &&
+      (!!listedChannel(session.channels.list().channels, id) ||
+        !!session.channels.get?.(id)),
     subscribeChannels: (listener: () => void) =>
       session.channels.subscribeList(listener),
     workflowAuthority: () => session.workflowAuthority,
     relayAuthor: () => session.relayAuthor,
     searchFrom: () => session.searchFrom,
     soloChat: (owner: string, channelId: string, signal: AbortSignal) =>
-      soloChat(() => relay, owner, channelId, signal),
+      soloChat(() => relay, owner, channelId, signal, pubkey),
     canvas: (channelId: string, owner: string) =>
       ownerCanvas(
         session.canvas,
@@ -200,7 +209,8 @@ export function workflowMarked(event: RelayEvent, owner: string) {
 const OWN_RETRY_MS = 1_000;
 const OWN_RETRY_MAX_MS = 15_000;
 
-/** `ownerReads` of the agent's own community and owner, once the community is
+/** `ownerReads` of the agent's own community, through a session signed in as
+ * its owner or as the agent itself, once the community is
  * ready, has listed its channels and knows the kind of `channelId`, which a
  * turn needs to tell where to answer: now when it has, or after the reconnect
  * under way, through a new session in the same community and owner if that
@@ -210,7 +220,7 @@ const OWN_RETRY_MAX_MS = 15_000;
  * disconnected or fails in a way the service does not recover from by itself,
  * or when `signal` aborts first. It waits for the service's own notifications
  * and never reconnects. Its errors name what waits, `what`. */
-export function readyOwnerReads(
+export function readyAgentReads(
   relay: RelayData | undefined,
   agent: Readonly<{ relay: string; owner: string; pubkey: string }>,
   signal: AbortSignal,
@@ -226,7 +236,7 @@ export function readyOwnerReads(
   } catch {
     return Promise.reject(unavailable());
   }
-  const scope = relayPartition(origin, agent.owner);
+
   // The reads, `pending` while the community reconnects or lists its
   // channels, or undefined when it will not become ready here.
   const pending = Symbol();
@@ -236,8 +246,9 @@ export function readyOwnerReads(
     if (snapshot.status === "ready" && !snapshot.cached) {
       if (
         snapshot.origin !== origin ||
-        snapshot.viewer !== agent.owner ||
-        snapshot.scope !== scope
+        !snapshot.viewer ||
+        ![agent.owner, agent.pubkey].includes(snapshot.viewer) ||
+        snapshot.scope !== relayPartition(origin, snapshot.viewer)
       )
         return undefined;
       const { channels } = snapshot.session;
@@ -253,7 +264,7 @@ export function readyOwnerReads(
         )?.channelType
       )
         return own(channelId) ?? pending;
-      return ownerReads(relay, agent.pubkey);
+      return ownerReads(relay, agent.pubkey, agent.owner);
     }
     if (
       snapshot.status === "connecting" ||

@@ -885,6 +885,15 @@ test("narrow plugin details moves focus, skips covered rows, and restores the tr
     await pane.screenshot({
       path: info.outputPath(`plugin-details-${mode}.png`),
     });
+    const preview = pane.getByRole("button", { name: /Enlarge screenshot/ });
+    const first = await preview.getAttribute("aria-label");
+    await button(page, "Next screenshot").click();
+    await expect(preview).not.toHaveAttribute("aria-label", first);
+    await preview.click();
+    const viewer = page.getByRole("dialog", { name: "Image viewer" });
+    await expect(viewer).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(preview).toBeFocused();
     await page.keyboard.press("Escape");
     await expect(pane).toHaveCount(0);
     await expect(trigger).toBeFocused();

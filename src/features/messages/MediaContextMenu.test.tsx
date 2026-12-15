@@ -19,7 +19,10 @@ import { copyImageToClipboard } from "./image-copy";
 import { MediaContextMenu } from "./MediaContextMenu";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
-vi.mock("../../shared/clipboard", () => ({ writeClipboardText: vi.fn() }));
+vi.mock("../../shared/clipboard", () => ({
+  noteClipboardWrite: vi.fn(),
+  writeClipboardText: vi.fn(),
+}));
 vi.mock("./image-copy", () => ({
   copyImageToClipboard: vi.fn(),
   supportsImageCopy: () => true,
@@ -207,6 +210,7 @@ it("copies the browser original, never the thumbnail under the press", async () 
   await userEvent.click(screen.getByRole("menuitem", { name: "Copy image" }));
   expect(copyImageToClipboard).toHaveBeenCalledWith(
     screen.getByAltText("Original"),
+    proxy,
   );
 });
 

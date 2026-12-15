@@ -9,12 +9,51 @@ import { Button } from "../shared/design-system/ui/Button";
 import {
   GlobeIcon,
   FolderOpenIcon,
+  LockIcon,
   GearIcon,
   PlugIcon,
   TerminalWindowIcon,
   MonitorIcon,
 } from "../shared/design-system/icons/index";
 import styles from "./PluginImport.module.css";
+import { type SecretSlot, slotPolicy } from "../features/host/secrets";
+
+/** Whether a previously reviewed slot already allowed every request this one
+ * allows. An empty method or path list allows them all. */
+function slotCovered(slot: SecretSlot, previous: readonly SecretSlot[]) {
+  const next = slotPolicy(slot);
+  const before = previous.find((item) => item.id === slot.id);
+  if (!before) return false;
+  const old = slotPolicy(before);
+  const anyPath =
+    old.pathPrefixes.length === 0 || old.pathPrefixes.includes("/");
+  return (
+    next.header === old.header &&
+    next.scheme === old.scheme &&
+    next.origins.every((origin) => old.origins.includes(origin)) &&
+    next.requestHeaders.every((name) => old.requestHeaders.includes(name)) &&
+    (old.methods.length === 0 ||
+      (next.methods.length > 0 &&
+        next.methods.every((method) => old.methods.includes(method)))) &&
+    (anyPath ||
+      (next.pathPrefixes.length > 0 &&
+        next.pathPrefixes.every((prefix) =>
+          old.pathPrefixes.some((granted) => prefix.startsWith(granted)),
+        )))
+  );
+}
+
+function CodeList({ items }: { items: readonly string[] }) {
+  return (
+    <ul className="m-0 list-disc pl-6">
+      {items.map((item) => (
+        <li key={item}>
+          <code className={styles.sourcePath}>{item}</code>
+        </li>
+      ))}
+    </ul>
+  );
+}
 
 const noSubscribe = () => () => {};
 const noTypes = () => EMPTY_TYPES;
@@ -166,6 +205,55 @@ function hostDeclarations(
       icon: GlobeIcon,
       details: <code className={styles.sourcePath}>{origin}</code>,
     })),
+    ...(manifest.host?.secrets ?? []).map((slot) => {
+      const policy = slotPolicy(slot);
+      return {
+        key: `secret:${slot.id}`,
+        signature: `Saved credential ${slot.id}: ${JSON.stringify(policy)}`,
+        title: `Saved credential ${slot.id}:`,
+        name: `Saved credential ${slot.id}`,
+        label: `Use a saved credential for ${slot.label}`,
+        icon: LockIcon,
+        details: (
+          <>
+            <p className="m-0">
+              ID: <code className={styles.sourcePath}>{slot.id}</code>
+            </p>
+            <p className="mb-1 mt-2">Sent only to:</p>
+            <CodeList items={policy.origins} />
+            <p className="mb-1 mt-2">
+              Methods{policy.methods.length ? ":" : ": any"}
+            </p>
+            {policy.methods.length > 0 && <CodeList items={policy.methods} />}
+            <p className="mb-1 mt-2">
+              Paths{policy.pathPrefixes.length ? " starting with:" : ": any"}
+            </p>
+            {policy.pathPrefixes.length > 0 && (
+              <CodeList items={policy.pathPrefixes} />
+            )}
+            <p className="mb-0 mt-2">
+              Header: <code className={styles.sourcePath}>{slot.header}</code>
+            </p>
+            <p className="m-0">
+              Value:{" "}
+              {slot.scheme ? (
+                <code
+                  className={styles.sourcePath}
+                >{`${slot.scheme} <credential>`}</code>
+              ) : (
+                "the credential alone"
+              )}
+            </p>
+            {policy.requestHeaders.length > 0 && (
+              <>
+                <p className="mb-1 mt-2">Headers the plugin may also set:</p>
+                <CodeList items={policy.requestHeaders} />
+              </>
+            )}
+          </>
+        ),
+      };
+    }),
     ...(manifest.host?.publicImages
       ? [
           {
@@ -435,8 +523,15 @@ export function pluginAccessIncreases(
   const granted = new Set(
     hostDeclarations(previous, []).map((item) => item.signature),
   );
+  const slots = previous.host?.secrets ?? [];
+  // A narrowed slot is a change to review, not more access.
+  const narrowed = new Set(
+    (manifest.host?.secrets ?? [])
+      .filter((slot) => slotCovered(slot, slots))
+      .map((slot) => `secret:${slot.id}`),
+  );
   return hostDeclarations(manifest, []).some(
-    (item) => !granted.has(item.signature),
+    (item) => !granted.has(item.signature) && !narrowed.has(item.key),
   );
 }
 
@@ -582,7 +677,9 @@ export function PluginAccessReview({
               {grant.label}
               {changeLabel}
             </span>
-            <span className="block text-muted">{grant.hint}</span>
+            {"hint" in grant && (
+              <span className="block text-muted">{grant.hint}</span>
+            )}
           </span>
         </span>
       ),

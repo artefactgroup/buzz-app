@@ -41,6 +41,10 @@ import {
   setClockPreference,
 } from "../shared/clock-preference";
 import { smoothWheelPreference } from "../features/messages/smooth-wheel-preference";
+import {
+  openLinksInBrowser,
+  setOpenLinksInBrowser,
+} from "../features/browser/link-preference";
 
 const preferenceAppearances: ReturnType<typeof createAppearance>[] = [];
 function preferencesPage() {
@@ -58,6 +62,7 @@ afterEach(() => {
   setFollowUpBehaviorPreference("immediate");
   setMessageAutocorrectPreference(false);
   setUnreadFirstPreference(true);
+  setOpenLinksInBrowser(false);
   smoothWheelPreference.set(true);
   setMessageSortPreference("relevance");
   setClockPreference({
@@ -614,6 +619,35 @@ it("leads search with unread until this device turns it off", async () => {
     );
   });
   expect(toggle()).toBeChecked();
+});
+
+it("saves opening links in the browser and retries a failed save", async () => {
+  const user = userEvent.setup();
+  const name = "Open links in your browser";
+  render(preferencesPage(), { wrapper: ToastProvider });
+  await user.click(screen.getByRole("switch", { name }));
+  expect(localStorage.getItem("buzz.links.open-in-browser.v1")).toBe("on");
+  cleanup();
+  render(preferencesPage(), { wrapper: ToastProvider });
+  expect(screen.getByRole("switch", { name })).toBeChecked();
+  const write = vi
+    .spyOn(Storage.prototype, "setItem")
+    .mockImplementation(() => {
+      throw new Error("unavailable");
+    });
+  await user.click(screen.getByRole("switch", { name }));
+  expect(openLinksInBrowser()).toBe(false);
+  expect(await screen.findByRole("dialog")).toHaveTextContent(
+    "Link preference wasn’t saved",
+  );
+  write.mockRestore();
+  await user.click(
+    screen.getByRole("button", { name: "Retry saving link preference" }),
+  );
+  expect(localStorage.getItem("buzz.links.open-in-browser.v1")).toBe("off");
+  await waitFor(() =>
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument(),
+  );
 });
 
 it("saves the message sort default and restores it", async () => {

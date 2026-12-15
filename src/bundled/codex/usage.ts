@@ -200,8 +200,11 @@ export function rolloutUsage(
   };
 }
 
-/** Every thread `thread/list` finds with `params`, a page at a time. */
-async function list(rpc: AppServer, params: Json) {
+/** Every thread `thread/list` finds with `params`, a page at a time,
+ * newest update first. With `since`, paging stops at the first page that
+ * ends before it, so a read lists only the period, not the agent's whole
+ * history. */
+async function list(rpc: AppServer, params: Json, since?: number) {
   const found: Thread[] = [];
   let cursor: string | null = null;
   do {
@@ -214,10 +217,15 @@ async function list(rpc: AppServer, params: Json) {
         modelProviders: [],
         limit: 50,
         useStateDbOnly: true,
+        // Codex sorts by update since 0.90, before it took `useStateDbOnly`.
+        // One older lists by creation, so paging stops early there.
+        sortKey: "updated_at",
         ...(cursor ? { cursor } : {}),
       });
     found.push(...page.data);
-    cursor = page.data.length ? page.nextCursor : null;
+    const last = page.data.at(-1);
+    const past = since !== undefined && !!last && last.updatedAt * 1000 < since;
+    cursor = last && !past ? page.nextCursor : null;
   } while (cursor);
   return found;
 }
@@ -249,7 +257,7 @@ export async function readUsage(
 ): Promise<SessionUsage[]> {
   const { spawn } = host;
   const queue = await withServer(spawn, signal, async (rpc) => {
-    const named = await list(rpc, { searchTerm: `· ${agent.name}` });
+    const named = await list(rpc, { searchTerm: `· ${agent.name}` }, since);
     return Promise.all(
       named
         .filter((thread) => thread.updatedAt * 1000 >= since)

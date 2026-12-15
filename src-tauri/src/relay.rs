@@ -1336,7 +1336,11 @@ pub(crate) async fn relay_upload<R: tauri::Runtime>(
             Some(fi.inner()),
             url,
             spool,
-            (header("x-buzz-content-type"), header("x-buzz-preparation")),
+            (
+                header("x-buzz-content-type"),
+                header("x-buzz-preparation"),
+                header("x-buzz-upload-usage"),
+            ),
             progress,
             &mut cancelled,
         )
@@ -1353,7 +1357,7 @@ async fn process_spool(
     fi: Option<&FederatedIdentity>,
     url: Url,
     spool: upload_spool::Spool,
-    (kind, preparation): (Option<&str>, Option<&str>),
+    (kind, preparation, usage): (Option<&str>, Option<&str>, Option<&str>),
     progress: Option<UploadProgress>,
     cancelled: &mut oneshot::Receiver<()>,
 ) -> Result<RelayResponse> {
@@ -1395,7 +1399,7 @@ async fn process_spool(
             .map_err(|_| "Upload hashing could not complete")??
     };
     tokio::select! {
-        result = upload_file(host, fi, url, kind, path, hash, progress) => result,
+        result = upload_file(host, fi, url, (kind, usage), path, hash, progress) => result,
         _ = &mut *cancelled => Err("Upload cancelled".into()),
     }
 }
@@ -1469,7 +1473,7 @@ async fn upload_file(
     host: &IdentityHost,
     fi: Option<&FederatedIdentity>,
     url: Url,
-    kind: Option<&str>,
+    (kind, usage): (Option<&str>, Option<&str>),
     path: std::path::PathBuf,
     (size, hash): (usize, String),
     progress: Option<UploadProgress>,
@@ -1484,7 +1488,7 @@ async fn upload_file(
                 assertion: assertion.as_ref(),
             },
             url,
-            kind,
+            (kind, usage),
             path,
             (size, hash),
             progress,
@@ -1498,11 +1502,23 @@ async fn upload_file(
     result
 }
 
+/// Tags for the upload's auth event. A known usage tells the relay which
+/// variant to build before its first request (block/buzz
+/// docs/nips/NIP-B7-labels.md); the allowlist mirrors `UPLOAD_USAGES` in
+/// src/features/relay/attachment-limits.ts.
+fn upload_tags(hash: &str, usage: Option<&str>) -> Vec<Vec<String>> {
+    let mut tags = vec![vec!["x".into(), hash.into()]];
+    if let Some(usage) = usage.filter(|usage| matches!(*usage, "emoji" | "attachment" | "avatar")) {
+        tags.push(vec!["usage".into(), usage.into()]);
+    }
+    tags
+}
+
 async fn upload_file_authorized(
     host: &IdentityHost,
     authorization: AuthorizationContext<'_>,
     url: Url,
-    kind: Option<&str>,
+    (kind, usage): (Option<&str>, Option<&str>),
     path: std::path::PathBuf,
     (size, hash): (usize, String),
     progress: Option<UploadProgress>,
@@ -1512,14 +1528,8 @@ async fn upload_file_authorized(
         .filter(|kind| valid_type(kind))
         .unwrap_or("application/octet-stream");
     let file = std::fs::File::open(path).map_err(upload_spool::storage_error)?;
-    let auth = blossom_auth(
-        host,
-        &url,
-        "upload",
-        "Upload attachment",
-        vec![vec!["x".into(), hash.clone()]],
-    )
-    .await?;
+    let tags = upload_tags(&hash, usage);
+    let auth = blossom_auth(host, &url, "upload", "Upload attachment", tags).await?;
     let mut request = client()?.put(url);
     if let Some(header) = authorization.assertion.and_then(Authorization::header) {
         request = request.header(HEADER, header);

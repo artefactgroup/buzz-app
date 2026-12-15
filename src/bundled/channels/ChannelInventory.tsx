@@ -28,6 +28,7 @@ import {
 import {
   memo,
   useCallback,
+  useContext,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -61,6 +62,9 @@ import {
   useStarredSoloDraft,
 } from "../../features/solo/draft-projects";
 import { SpringLoadedNavigationItem } from "../../features/channel-navigation/SpringLoadedNavigationItem";
+import { SidebarCardDisplayContext } from "./SidebarCardDisplay";
+import { Avatar } from "../../shared/design-system/ui/Avatar";
+import { Tooltip } from "../../shared/design-system/ui/Tooltip";
 import {
   DEFAULT_ACTIVE_WINDOW_SECONDS,
   SIDEBAR_PAGES_SECTION,
@@ -84,9 +88,12 @@ import {
   pluginRowSectionKey,
   sidebarRow,
   sidebarRowMenuItems,
+  sidebarRowMenuLayout,
   sidebarRowSortModifiers,
   sidebarRowSortModes,
   sortSidebarRows,
+  type SidebarRowMenuGroup,
+  type SidebarRowMenuLayoutNode,
   type SidebarRows,
   type RegisteredSidebarRows,
 } from "../../features/channel-navigation/sidebar-rows-service";
@@ -458,6 +465,43 @@ const StubRow = memo(function StubRow({
     />
   );
 });
+
+/** The unsent New chat draft: a row, or a tile in a card shown as icons. */
+function NewChatDraftItem(
+  props: Omit<
+    ComponentProps<typeof SpringLoadedNavigationItem>,
+    "label" | "icon" | "variant"
+  >,
+) {
+  const tiled = useContext(SidebarCardDisplayContext) === "icons";
+  const item = (
+    <SpringLoadedNavigationItem
+      {...props}
+      label="New chat"
+      variant={tiled ? "avatar" : "row"}
+      icon={
+        tiled ? (
+          <Avatar
+            alt=""
+            fallback="New chat"
+            fallbackContent={<PlusIcon size={20} />}
+            fallbackSurface="accent"
+            size="fill"
+          />
+        ) : (
+          <PlusIcon size={16} />
+        )
+      }
+    />
+  );
+  return tiled ? (
+    <Tooltip content="New chat · Unsent draft" hint="dock">
+      {item}
+    </Tooltip>
+  ) : (
+    item
+  );
+}
 
 function WindowedSectionRows<T extends SectionChannel>({
   session,
@@ -1244,14 +1288,12 @@ export function ChannelInventory({
         draft?.project === currentDraft.project &&
         draft?.starred === currentDraft.starred;
       return [
-        <SpringLoadedNavigationItem
+        <NewChatDraftItem
           key={draft?.linked ?? draft?.project ?? "new-chat"}
           onSpring={() => void navigator.open(destination)}
-          label="New chat"
           aria-description="Unsent draft"
           selected={selected}
           aria-current={selected ? "page" : undefined}
-          icon={<PlusIcon size={16} />}
           onClick={() => {
             if (selected) soloDraftInput()?.focus();
             else void navigator.open(destination);
@@ -2002,24 +2044,40 @@ export function ChannelInventory({
     const muteable =
       queries.sidebarPreferences.muteWritable && !!preferences.data;
     const readable = queries.unread.sync().capability === "frontier-sync";
+    const entries: (
+      | {
+          group?: readonly SidebarRowMenuGroup[] | undefined;
+          icon: ReactNode;
+          item: ReactNode;
+        }
+      | {
+          group?: readonly SidebarRowMenuGroup[] | undefined;
+          pluginKey: string;
+          icon: ReactNode;
+          item: ReactNode;
+        }
+    )[] = [];
     if (muteable && mute) {
       const intent = mute.intents.get(channel.id);
       const muted = intent?.pending
         ? intent.muted
         : (preferences.data?.muted.includes(channel.id) ?? false);
-      actions.push(
-        <MenuItem
-          key="mute"
-          closeOnClick={false}
-          disabled={surface?.pending ?? readWrite?.pending ?? false}
-          onClick={() => changeMute(channel.id, channel.name, !muted, surface)}
-        >
-          <MenuIcon>
-            {muted ? <BellIcon size={14} /> : <BellSlashIcon size={14} />}
-          </MenuIcon>
-          {muted ? "Unmute" : "Mute"}
-        </MenuItem>,
-      );
+      entries.push({
+        group: [{ id: "notifications", label: "Notifications" }],
+        icon: <BellIcon size={14} />,
+        item: (
+          <MenuItem
+            key="mute"
+            disabled={surface?.pending ?? readWrite?.pending ?? false}
+            onClick={() => mute.change(channel.id, channel.name, !muted)}
+          >
+            <MenuIcon>
+              {muted ? <BellIcon size={14} /> : <BellSlashIcon size={14} />}
+            </MenuIcon>
+            {muted ? "Unmute" : "Mute"}
+          </MenuItem>
+        ),
+      });
     }
     for (const item of sidebarRowMenuItems(
       rowContributions,
@@ -2030,30 +2088,72 @@ export function ChannelInventory({
           queries.unread.snapshot({ kind: "channel", channelId: channel.id }),
         channel.id === shownSelected,
       ),
-    ))
-      actions.push(
-        <ContributionBoundary
-          key={item.key}
-          fallback={null}
-          resetIdentity={rowContributions}
-        >
-          <MenuItem
-            disabled={surface?.pending ?? readWrite?.pending ?? false}
-            onClick={() => {
-              try {
-                void Promise.resolve(item.onSelect()).catch((error) =>
-                  console.error(`Row menu item failed: ${item.key}`, error),
-                );
-              } catch (error) {
-                console.error(`Row menu item failed: ${item.key}`, error);
-              }
-            }}
+    )) {
+      entries.push({
+        group: item.group,
+        pluginKey: item.key,
+        icon: item.icon,
+        item: (
+          <ContributionBoundary
+            key={item.key}
+            fallback={null}
+            resetIdentity={rowContributions}
           >
-            <MenuIcon>{item.icon}</MenuIcon>
-            {item.label}
-          </MenuItem>
-        </ContributionBoundary>,
-      );
+            <MenuItem
+              disabled={surface?.pending ?? readWrite?.pending ?? false}
+              onClick={() => {
+                try {
+                  void Promise.resolve(item.onSelect()).catch((error) =>
+                    console.error(`Row menu item failed: ${item.key}`, error),
+                  );
+                } catch (error) {
+                  console.error(`Row menu item failed: ${item.key}`, error);
+                }
+              }}
+            >
+              <MenuIcon>{item.icon}</MenuIcon>
+              {item.label}
+            </MenuItem>
+          </ContributionBoundary>
+        ),
+      });
+    }
+    const renderLayoutNodes = (
+      nodes: readonly SidebarRowMenuLayoutNode<(typeof entries)[number]>[],
+    ): ReactNode[] =>
+      nodes.map((node) => {
+        if (node.kind === "item") return node.item.item;
+        const trigger = node.members.reduceRight<ReactNode>(
+          (fallback, entry) => {
+            const button = (
+              <MenuSubmenuTrigger>
+                <MenuIcon>{entry.icon}</MenuIcon>
+                {node.label}
+              </MenuSubmenuTrigger>
+            );
+            if (!("pluginKey" in entry)) return button;
+            return (
+              <ContributionBoundary
+                key={entry.pluginKey}
+                resetIdentity={rowContributions}
+                fallback={fallback}
+              >
+                {button}
+              </ContributionBoundary>
+            );
+          },
+          null,
+        );
+        return (
+          <MenuSubmenu key={`group:${node.pathKey}`}>
+            {trigger}
+            <MenuSubmenuPopup aria-label={`${node.label} for ${channel.name}`}>
+              {renderLayoutNodes(node.children)}
+            </MenuSubmenuPopup>
+          </MenuSubmenu>
+        );
+      });
+    actions.push(...renderLayoutNodes(sidebarRowMenuLayout(entries)));
     if (readable)
       actions.push(
         <ChannelReadMenuItem
@@ -2416,22 +2516,6 @@ export function ChannelInventory({
       setRowFocus(channelId);
       closeRowMenu();
     });
-  const changeMute = (
-    channelId: string,
-    name: string,
-    muted: boolean,
-    surface?: ChannelMenuSurface,
-  ) => {
-    if (!mute) return;
-    mute.change(channelId, name, muted);
-    if (surface) {
-      surface.close();
-      surface.focus();
-    } else {
-      setRowFocus(channelId);
-      closeRowMenu();
-    }
-  };
   // Publish presentation callbacks, not a second mutation owner. Header renders
   // these elements under its own MenuRoot; a portal here would lose that context.
   const menuActions = handoff?.menuActions;

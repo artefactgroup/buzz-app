@@ -12,17 +12,21 @@ function bootstrap({
   reduced = false,
   storageFails = false,
   native = true,
+  navigation = "navigate",
+  recoveryLaunch = false,
 } = {}) {
   const calls = [];
   const timers = [];
   const dataset = {};
   runInNewContext(source, {
     window: {
+      __BUZZ_RECOVERY_LAUNCH__: recoveryLaunch,
       __TAURI_INTERNALS__: native
         ? { invoke: async (command) => calls.push(command) }
         : undefined,
     },
     navigator: { platform: "MacIntel" },
+    performance: { getEntriesByType: () => [{ type: navigation }] },
     document: { documentElement: { dataset } },
     localStorage: {
       getItem: () => {
@@ -63,3 +67,15 @@ for (const options of [
 test("browser launch does not invoke native window commands", () => {
   assert.deepEqual(bootstrap({ native: false }).calls, []);
 });
+for (const options of [
+  { navigation: "reload" },
+  { navigation: "back_forward" },
+  { recoveryLaunch: true },
+]) {
+  test(`replacement document preserves window state: ${JSON.stringify(options)}`, () => {
+    const state = bootstrap(options);
+    assert.deepEqual(state.calls, []);
+    assert.deepEqual(state.timers, []);
+    assert.equal(state.dataset.welcomeIntro, undefined);
+  });
+}

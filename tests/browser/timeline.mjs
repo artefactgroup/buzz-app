@@ -186,10 +186,12 @@ export async function edge(page, direction, scroller = history(page)) {
   // timeline still fails.
   // A page landing beyond the edge adds height, not lost progress.
   const height = () => scroller.evaluate((element) => element.scrollHeight);
+  let gestures = 0;
   for (let gesture = 0; remaining >= 4 && gesture < 40; gesture++) {
     const before = remaining;
     const grown = await height();
     await wheel(page, direction * remaining, scroller);
+    gestures++;
     remaining = await distance();
     if (remaining >= 4)
       expect(
@@ -200,7 +202,7 @@ export async function edge(page, direction, scroller = history(page)) {
   await expect
     .poll(distance, { message: "wheel reaches timeline edge" })
     .toBeLessThan(4);
-  await settle(page, scroller);
+  if (!gestures) await settle(page, scroller);
   expect(await distance(), "timeline stays at the requested edge").toBeLessThan(
     4,
   );

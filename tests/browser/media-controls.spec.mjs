@@ -202,14 +202,17 @@ for (const [working, query, row] of [
       await expect
         .poll(
           async () => {
-            const [avatar, bubble, agentAvatar, pill] = await Promise.all(
-              [
-                comment.locator("[data-avatar-shape]").first(),
-                comment.locator('[class*="messageBubble"]').first(),
-                indicator.locator("[data-avatar-shape]").first(),
-                indicator.locator('[class*="messageBubble"]').first(),
-              ].map((part) => part.boundingBox()),
-            );
+            const [avatar, byline, bubble, agentAvatar, agentByline, pill] =
+              await Promise.all(
+                [
+                  comment.locator("[data-avatar-shape]").first(),
+                  comment.locator('[class*="byline"]').first(),
+                  comment.locator('[class*="messageBubble"]').first(),
+                  indicator.locator("[data-avatar-shape]").first(),
+                  indicator.locator('[class*="byline"]').first(),
+                  indicator.locator('[class*="messageBubble"]').first(),
+                ].map((part) => part.boundingBox()),
+              );
             return {
               size: [agentAvatar.width, agentAvatar.height],
               column: agentAvatar.x - avatar.x,
@@ -221,16 +224,16 @@ for (const [working, query, row] of [
                 agentAvatar.x + agentAvatar.width <= pill.x ||
                 agentAvatar.y + agentAvatar.height <= pill.y ||
                 agentAvatar.y >= pill.y + pill.height,
-              // Bubbles end on the avatar's bottom edge; a flat list centres
-              // the avatar on the first line's top edge.
+              // Bubbles top-align the avatar beside the byline; a flat list
+              // centres the avatar on the first line's top edge.
               block:
                 density === "compact"
                   ? agentAvatar.y + agentAvatar.height / 2 - pill.y
-                  : agentAvatar.y + agentAvatar.height - pill.y - pill.height,
+                  : agentAvatar.y - agentByline.y,
               commentBlock:
                 density === "compact"
                   ? avatar.y + avatar.height / 2 - bubble.y
-                  : avatar.y + avatar.height - bubble.y - bubble.height,
+                  : avatar.y - byline.y,
             };
           },
           { message: density },
@@ -239,8 +242,8 @@ for (const [working, query, row] of [
           size: [24, 24],
           column: 0,
           pillEdge: 0,
-          gap: density === "compact" ? 10 : 4,
-          commentGap: density === "compact" ? 10 : 4,
+          gap: density === "compact" ? 10 : 8,
+          commentGap: density === "compact" ? 10 : 8,
           clear: true,
           block: 0,
           commentBlock: 0,
@@ -271,9 +274,8 @@ test("media comments stack a working agent's recorded step under its own comment
     await page.evaluate((density) => {
       document.documentElement.dataset.messageDensity = density;
     }, density);
-    // Bubbles end the group with its avatar; a flat list starts with it.
-    const [bare, held] = density === "compact" ? [step, own] : [own, step];
-    await expect(bare.locator('[class*="messageAvatar"]'), density).toHaveCount(
+    // Both densities start the group with its avatar on the first row.
+    await expect(step.locator('[class*="messageAvatar"]'), density).toHaveCount(
       0,
     );
     await expect
@@ -282,7 +284,7 @@ test("media comments stack a working agent's recorded step under its own comment
           const [column, avatar, bubble, stepPill] = await Promise.all(
             [
               rows.first().locator("[data-avatar-shape]").first(),
-              held.locator('[class*="messageAvatar"] [data-avatar-shape]'),
+              own.locator('[class*="messageAvatar"] [data-avatar-shape]'),
               own.locator('[class*="messageBubble"]').first(),
               pill.locator('[class*="messageBubble"]').first(),
             ].map((part) => part.boundingBox()),

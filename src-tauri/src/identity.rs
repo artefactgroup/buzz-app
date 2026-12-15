@@ -380,7 +380,7 @@ struct Identity {
 impl Identity {
     fn restore(&mut self) -> Result<Option<String>> {
         if matches!(self.state, State::Closed) {
-            return Err("Buzz is signing out".into());
+            return Err(SIGNING_OUT.into());
         }
         if matches!(self.state, State::Unread) {
             self.state = match self.store.read()? {
@@ -1065,9 +1065,59 @@ fn validate_follow_payload(payload: &serde_json::Value) -> Result<()> {
     Ok(())
 }
 
+/// Who is signed in, as last committed by an identity operation. Kept apart
+/// from the signing state so it can be read without waiting for one.
+#[derive(Clone, Default)]
+enum View {
+    #[default]
+    Unread,
+    Missing,
+    Ready(String),
+    Closed,
+}
+impl View {
+    fn of(state: &State) -> Self {
+        match state {
+            State::Unread => Self::Unread,
+            State::Missing => Self::Missing,
+            State::Ready(key) => key.viewer().map_or(Self::Unread, Self::Ready),
+            State::Closed => Self::Closed,
+        }
+    }
+}
+
+/// Sign-out can fence new work without waiting for a signature in progress.
+struct Admission {
+    view: View,
+    preparing: bool,
+}
+
+/// The signing state, then its view. Every change to the state publishes the
+/// view while still holding the state's lock, so the view never goes back to
+/// an older state; readers of the view never take the state's lock.
 #[derive(Clone)]
-pub struct IdentityHost(Arc<Mutex<Identity>>);
+pub struct IdentityHost(Arc<Mutex<Identity>>, Arc<Mutex<Admission>>);
 impl IdentityHost {
+    fn new(identity: Identity) -> Self {
+        let admission = Admission {
+            view: View::of(&identity.state),
+            preparing: false,
+        };
+        Self(
+            Arc::new(Mutex::new(identity)),
+            Arc::new(Mutex::new(admission)),
+        )
+    }
+    fn publish(&self, identity: &Identity) {
+        self.1.lock().unwrap_or_else(|e| e.into_inner()).view = View::of(&identity.state);
+    }
+    fn admit(&self) -> Result<std::sync::MutexGuard<'_, Admission>> {
+        let admission = self.1.lock().map_err(|_| "Identity is unavailable")?;
+        if admission.preparing {
+            return Err(SIGNING_OUT.into());
+        }
+        Ok(admission)
+    }
     #[cfg(test)]
     pub(crate) fn fixture() -> Self {
         Self::fixture_in(State::Ready(Key::new(Zeroizing::new([1; 32]))))
@@ -1083,11 +1133,11 @@ impl IdentityHost {
     }
     #[cfg(test)]
     fn fixture_in(state: State) -> Self {
-        Self(Arc::new(Mutex::new(Identity {
+        Self::new(Identity {
             state,
             store: Box::new(OsStore),
             legacy: None,
-        })))
+        })
     }
 
     /// Holds this identity's lock on another thread until the returned
@@ -1132,6 +1182,7 @@ impl IdentityHost {
             .0
             .try_lock()
             .map_err(|_| "Managed save identity is busy")?;
+        let _admission = self.admit()?;
         match &identity.state {
             State::Ready(key) if key.viewer()? == expected => commit(),
             _ => Err("Managed save identity is unavailable or changed".into()),
@@ -1598,16 +1649,53 @@ impl IdentityHost {
     /// Close signing for the rest of this process. Taken under the same lock
     /// every operation holds while it runs, so jobs already queued refuse too.
     pub(crate) fn close(&self) {
-        self.0.lock().unwrap_or_else(|e| e.into_inner()).close();
+        let mut identity = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        identity.close();
+        self.publish(&identity);
+    }
+    /// A ready identity is create-only. A running signature can't replace it.
+    /// With no key, an admitted import could still be at the OS prompt, so
+    /// only accept Missing with the signer idle. Never wait on that prompt.
+    pub(crate) fn prepare_sign_out(&self) -> Result<(Option<String>, SignOutFence)> {
+        let signer = self.0.try_lock();
+        let mut admission = self.admit()?;
+        if self.0.is_poisoned() || (signer.is_err() && !matches!(admission.view, View::Ready(_))) {
+            return Err("Identity is unavailable".into());
+        }
+        admission.preparing = true;
+        drop(admission);
+        let fence = SignOutFence(self.1.clone());
+        Ok((self.current_viewer()?, fence))
+    }
+    /// Who is signed in now, without reading secure storage or waiting for
+    /// an identity operation: `None` only when storage already confirmed no
+    /// key. Unread, closed or poisoned is unknown, an error.
+    pub(crate) fn current_viewer(&self) -> Result<Option<String>> {
+        let admission = self.1.lock().map_err(|_| "Identity is unavailable")?;
+        match &admission.view {
+            View::Ready(viewer) => Ok(Some(viewer.clone())),
+            View::Missing => Ok(None),
+            View::Unread | View::Closed => Err("Identity is unavailable".into()),
+        }
     }
 }
+const SIGNING_OUT: &str = "Buzz is signing out";
+
+/// Blocks new identity operations from owner capture through commit or withdrawal.
+pub(crate) struct SignOutFence(Arc<Mutex<Admission>>);
+impl Drop for SignOutFence {
+    fn drop(&mut self) {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).preparing = false;
+    }
+}
+
 impl Default for IdentityHost {
     fn default() -> Self {
-        Self(Arc::new(Mutex::new(Identity {
+        Self::new(Identity {
             state: State::Unread,
             store: Box::new(OsStore),
             legacy: None,
-        })))
+        })
     }
 }
 async fn with_identity<T: Send + 'static>(
@@ -1619,7 +1707,13 @@ async fn with_identity<T: Send + 'static>(
             .0
             .lock()
             .map_err(|_| "Identity is unavailable; restart the app")?;
-        action(&mut identity)
+        // Hold only the signer during the job. The published view stays
+        // available to readers and sign-out throughout a signature.
+        drop(host.admit()?);
+        // Published on every exit: an action can change the state, then fail.
+        let result = action(&mut identity);
+        host.publish(&identity);
+        result
     })
     .await
     .map_err(|_| "Identity operation could not complete")?

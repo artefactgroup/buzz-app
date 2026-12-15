@@ -7,6 +7,13 @@ import { writeClipboardText } from "../../shared/clipboard";
 import { nativeIdentityEnabled } from "../identity/service";
 import type { SoloRegionBinding } from "../channel-navigation/solo-navigation-contract";
 import { repositoryFolders } from "../communities/repositories";
+import { createElement, type ReactElement } from "react";
+import {
+  declaredCredential,
+  savedCredentials,
+  type SecretStatus,
+} from "./secrets";
+import { PluginSecretEntryButton } from "./CredentialEntryButton";
 import { communityDestination } from "../communities/destination";
 import type { CommunityReader } from "../communities/service";
 import { isBundledOwner } from "../../plugins/provenance";
@@ -61,6 +68,9 @@ export type HostRequest = Readonly<{
   body?: string;
   /** Native deadline in milliseconds, 1–180000. Defaults to 30000. */
   timeoutMs?: number;
+  /** A credential slot this plugin declares. Buzz adds the saved value to the
+   * request natively and removes its echoes from the response. */
+  secretSlot?: string;
 }>;
 /** A multipart POST of one local `.tar.gz` file in the home directory, with
  * text fields beside it, to an origin the plugin declares. */
@@ -90,6 +100,35 @@ export type HostByteUpload = Readonly<{
   /** At most 16 text fields, safe names, each value at most 8192 UTF-8 bytes. */
   fields?: Readonly<Record<string, string>>;
 }>;
+/** A credential the manifest declares: whether one is saved, and ways for
+ * the user to enter or remove it. A plugin never reads or sets the value. */
+export type HostSecrets = Readonly<{
+  /** A failure to find out rejects; it never reports "missing". */
+  status(slot: string): Promise<SecretStatus>;
+  /** Shows the slot in this plugin's Settings, where the user can set it. */
+  openSettings(slot: string): Promise<void>;
+  /** A host button that opens Buzz's own form for this slot when the user
+   * activates it, then reports how that form ended. */
+  entryButton(
+    slot: string,
+    options: HostSecretEntryButtonOptions,
+  ): ReactElement;
+  /** Removes the saved credential for this slot only. */
+  clear(slot: string): Promise<void>;
+}>;
+/** "saved" means stored, not that the provider accepts it. An error is
+ * never a cancellation, and may follow a save. */
+export type HostSecretEntryResult =
+  | Readonly<{ outcome: "saved" | "cancelled" }>
+  | Readonly<{ outcome: "error"; error: Error }>;
+export type HostSecretEntryButtonOptions = Readonly<{
+  label: string;
+  disabled?: boolean;
+  /** Called once per form the button opens, while the plugin and this
+   * button still stand for its slot. */
+  onResult(result: HostSecretEntryResult): void;
+}>;
+export type { SecretStatus };
 export type HostResponse = Readonly<{
   status: number;
   headers: Readonly<Record<string, string>>;
@@ -398,6 +437,8 @@ export interface Host {
     path: string,
     options?: Readonly<{ create?: boolean }>,
   ) => Promise<string>;
+  /** Bundled desktop harnesses can distinguish absence from a failed check. */
+  probeDirectory?: (path: string) => Promise<string | null>;
   /** The immediate folders, sorted by name, of the repositories folder that
    * `binding`'s community and account configured, for a plugin whose manifest
    * declares `host.files`. Never creates it or follows a linked child. Rejects
@@ -407,6 +448,8 @@ export interface Host {
     signal: AbortSignal,
   ) => Promise<readonly HostRepositoryFolder[]>;
   request(input: HostRequest): Promise<HostResponse>;
+  /** Saved credentials for the slots in `host.secrets`. Desktop only. */
+  secrets?: HostSecrets;
   /** POST-only, desktop and compatible native host required. A repeated call
    * authority rejects with unknown outcome, never resubmits or caches success.
    * Blocks IPC-fallback resends only, not fresh calls or upstream retries.
@@ -1112,6 +1155,19 @@ export class HostService extends Service implements Host, HostFileWrites {
     }).catch(rethrow);
   }
 
+  /** A canonical directory or null for confirmed absence. All other failures reject. */
+  async probeDirectory(path: string): Promise<string | null> {
+    const owner = this.ctx.pluginOwner;
+    if (!owner || !isBundledOwner(owner) || !isTauri())
+      throw new Error("Files require an installed desktop plugin");
+    return invoke<string | null>("plugin_host_resolve_directory", {
+      id: owner.id,
+      revision: owner.revision,
+      path,
+      probe: true,
+    }).catch(rethrow);
+  }
+
   async repositoryFolders(
     binding: SoloRegionBinding,
     signal: AbortSignal,
@@ -1131,15 +1187,85 @@ export class HostService extends Service implements Host, HostFileWrites {
     );
   }
 
+  // A getter, not a field: `this.ctx` is then the calling plugin's scope.
+  get secrets(): HostSecrets {
+    const ctx = this.ctx;
+    const uid = ctx.fiber.uid;
+    const current = () => {
+      if (uid === null || ctx.fiber.uid !== uid)
+        throw new Error("This plugin isn’t running");
+    };
+    const declared = (slot: string) => {
+      current();
+      return declaredCredential(ctx, slot);
+    };
+    return Object.freeze({
+      async status(slot: string) {
+        const { id, revision } = declared(slot);
+        const status = await savedCredentials
+          .status({ id, revision, slot })
+          .catch(rethrow);
+        current();
+        return status;
+      },
+      async openSettings(slot: string) {
+        const { id } = declared(slot);
+        const navigation = ctx.reflect.get("navigation");
+        if (!navigation) throw new Error("Settings are unavailable");
+        const opened = await navigation.open({
+          version: 1,
+          kind: "settings",
+          section: "plugins",
+          pluginId: id,
+          secretSlot: slot,
+        });
+        current();
+        if (opened.status === "failed")
+          throw new Error("Settings couldn’t be opened");
+        if (opened.status !== "opened")
+          throw new Error("Settings weren’t opened");
+      },
+      entryButton(slot: string, options: HostSecretEntryButtonOptions) {
+        const { id, revision } = declared(slot);
+        const { label, disabled, onResult } = options ?? {};
+        if (typeof label !== "string" || !label)
+          throw new TypeError("entryButton needs a label");
+        if (typeof onResult !== "function")
+          throw new TypeError("entryButton needs onResult");
+        // An element of one stable type, so a fresh `secrets` each render
+        // keeps the same button. It opens only for this caller and slot.
+        return createElement(PluginSecretEntryButton, {
+          caller: ctx,
+          uid: ctx.fiber.uid,
+          target: Object.freeze({ id, revision, slot }),
+          label,
+          disabled: disabled === true,
+          onResult,
+        });
+      },
+      async clear(slot: string) {
+        const { id, revision } = declared(slot);
+        await savedCredentials.clear({ id, revision, slot }).catch(rethrow);
+        current();
+      },
+    });
+  }
+
   async request(input: HostRequest): Promise<HostResponse> {
-    const owner = this.ctx.pluginOwner;
+    const ctx = this.ctx;
+    const owner = ctx.pluginOwner;
     if (!owner || !isTauri())
       throw new Error("Host requests require an installed desktop plugin");
-    return invoke<HostResponse>("plugin_host_request", {
+    const uid = ctx.fiber.uid;
+    const request = snapshotRequest(ctx, input);
+    const response = await invoke<HostResponse>("plugin_host_request", {
       id: owner.id,
       revision: owner.revision,
-      request: input,
+      request,
     }).catch(rethrow);
+    if (request.secretSlot !== undefined && ctx.fiber.uid !== uid)
+      throw new Error("This plugin isn’t running; outcome unknown");
+    return response;
   }
 
   async requestOnce(
@@ -1149,7 +1275,8 @@ export class HostService extends Service implements Host, HostFileWrites {
     const owner = this.ctx.pluginOwner;
     if (!owner || !isTauri())
       throw new Error("Protected requests require an installed desktop plugin");
-    if (input.method !== "POST" || !UUID.test(callId))
+    const request = snapshotRequest(this.ctx, input);
+    if (request.method !== "POST" || !UUID.test(callId))
       throw new Error(
         "Protected requests require POST and a canonical UUID callId",
       );
@@ -1157,7 +1284,7 @@ export class HostService extends Service implements Host, HostFileWrites {
       invoke<HostResponse>("plugin_host_request", {
         id: owner.id,
         revision: owner.revision,
-        request: input,
+        request,
         once,
       }),
     );
@@ -1538,6 +1665,37 @@ function decodeByteFrame(frame: unknown, maxBytes: number): HostByteResponse {
     status,
     headers: headers as Record<string, string>,
     body: new Uint8Array(frame, 4 + length),
+  };
+}
+
+/** Copy the request's fields as primitives, the slot's absence included,
+ * before waiting for POST authority, so no getter or `toJSON` can change
+ * what is sent after it was checked. */
+function snapshotRequest(ctx: Context, input: HostRequest): HostRequest {
+  const { url, method, headers, body, timeoutMs, secretSlot } = input;
+  if (secretSlot !== undefined) declaredCredential(ctx, secretSlot);
+  const optional = (value: unknown, type: string) =>
+    value === undefined || typeof value === type;
+  if (
+    typeof url !== "string" ||
+    !optional(method, "string") ||
+    !optional(body, "string") ||
+    !optional(timeoutMs, "number") ||
+    !optional(headers, "object") ||
+    headers === null ||
+    Array.isArray(headers)
+  )
+    throw new Error("Invalid host request");
+  const fields = headers && Object.entries(headers);
+  if (fields?.some(([, value]) => typeof value !== "string"))
+    throw new Error("Request header values must be strings");
+  return {
+    url,
+    ...(method !== undefined && { method }),
+    ...(fields && { headers: Object.fromEntries(fields) }),
+    ...(body !== undefined && { body }),
+    ...(timeoutMs !== undefined && { timeoutMs }),
+    ...(secretSlot !== undefined && { secretSlot }),
   };
 }
 

@@ -1,4 +1,11 @@
-import { eventDto, type RelayEvent } from "./events";
+import {
+  createEventVerifier,
+  eventDto,
+  SIGNATURE_CHECK_TIMEOUT_MS,
+  type PreparedEvent,
+  type RelayEvent,
+  type SignatureVerifier,
+} from "./events";
 import { yieldToHost } from "./yield";
 import { freezeArray } from "../../shared/freeze-array.ts";
 
@@ -235,16 +242,25 @@ async function changes(
   raw: unknown,
   type: string,
   signal: AbortSignal,
+  signatures?: SignatureVerifier,
   currentIds?: ReadonlySet<string>,
 ): Promise<readonly ArtifactIncrementalChange[]> {
   if (!Array.isArray(raw) || raw.length > ARTIFACT_INCREMENTAL_LIMITS.pageRows)
     throw invalid();
-  const result: ArtifactIncrementalChange[] = [];
+  // Scope the proof memo to this page.
+  const verifier =
+    signatures &&
+    createEventVerifier(signatures, ARTIFACT_INCREMENTAL_LIMITS.pageRows);
+  const prepared: PreparedEvent[] = [];
+  const rows: (
+    | ArtifactIncrementalChange
+    | { artifactId: string; proofIndex: number }
+  )[] = [];
   for (const change of raw) {
     signal.throwIfAborted();
     if (!object(change)) throw invalid();
     if (change.type === "removeChannel" && uuid(change.channelId)) {
-      result.push(
+      rows.push(
         Object.freeze({ type: change.type, channelId: change.channelId }),
       );
     } else if (
@@ -252,16 +268,21 @@ async function changes(
       typeof change.artifactId === "string" &&
       (currentIds ? currentIds.has(change.artifactId) : uuid(change.artifactId))
     ) {
-      result.push(
+      rows.push(
         Object.freeze({ type: change.type, artifactId: change.artifactId }),
       );
     } else if (change.type === "upsert" && uuid(change.artifactId)) {
-      let event: RelayEvent;
+      let proof:
+        | { prepared: PreparedEvent; verified?: never }
+        | { prepared?: never; verified: RelayEvent };
       try {
-        event = eventDto(change.event);
+        proof = verifier
+          ? { prepared: verifier.prepare(change.event) }
+          : { verified: eventDto(change.event) };
       } catch {
         throw invalid();
       }
+      const event = proof.prepared ?? proof.verified;
       const one = (name: string) => {
         const tags = event.tags.filter(([key]) => key === name);
         return tags.length === 1 && tags[0]?.length === 2
@@ -277,18 +298,86 @@ async function changes(
         !["create", "update", "move", "restore"].includes(one("op") ?? "")
       )
         throw invalid();
-      result.push(
-        Object.freeze({
-          type: change.type,
+      if (proof.prepared) {
+        rows.push({
           artifactId: change.artifactId,
-          event,
-        }),
-      );
+          proofIndex: prepared.length,
+        });
+        prepared.push(proof.prepared);
+      } else {
+        rows.push(
+          Object.freeze({
+            type: change.type,
+            artifactId: change.artifactId,
+            event: proof.verified,
+          }),
+        );
+      }
     } else throw invalid();
-    if (result.length % 12 === 0) await yieldToHost();
+    if (rows.length % 12 === 0) await yieldToHost();
   }
   signal.throwIfAborted();
-  return freezeArray(result);
+  let verified: (RelayEvent | undefined)[] = [];
+  if (verifier && prepared.length) {
+    try {
+      verified = await verifier.settle(prepared, signal);
+    } catch {
+      signal.throwIfAborted();
+      throw new ArtifactIncrementalError(
+        "incremental_unavailable",
+        "Artifact signature verification unavailable",
+      );
+    }
+    signal.throwIfAborted();
+  }
+  return freezeArray(
+    rows.map((row) => {
+      if (!("proofIndex" in row)) return row;
+      const event = verified[row.proofIndex];
+      if (!event) throw invalid();
+      return Object.freeze({
+        type: "upsert",
+        artifactId: row.artifactId,
+        event,
+      });
+    }),
+  );
+}
+
+// Native commands can finish after the caller has stopped waiting.
+function boundedSignatures(signatures: SignatureVerifier): SignatureVerifier {
+  return async (claims, signal) => {
+    signal?.throwIfAborted();
+    let abort: (() => void) | undefined;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const stopped = new Promise<never>((_, reject) => {
+      abort = () => reject(signal?.reason);
+      signal?.addEventListener("abort", abort, { once: true });
+      timer = setTimeout(
+        () => reject(new Error("Signature check timed out")),
+        SIGNATURE_CHECK_TIMEOUT_MS,
+      );
+    });
+    try {
+      const valid = await Promise.race([
+        stopped,
+        Promise.resolve().then(() => {
+          signal?.throwIfAborted();
+          return signatures(claims, signal);
+        }),
+      ]);
+      if (
+        !Array.isArray(valid) ||
+        valid.length !== claims.length ||
+        claims.some((_, index) => typeof valid[index] !== "boolean")
+      )
+        throw new Error("Malformed signature verification response");
+      return valid;
+    } finally {
+      clearTimeout(timer);
+      if (abort) signal?.removeEventListener("abort", abort);
+    }
+  };
 }
 
 /** Sync covers permanent channels only. The authenticated transport owns POST requests. */
@@ -297,7 +386,9 @@ export function createArtifactIncrementalReader(
     filter: ArtifactIncrementalRequest,
     signal: AbortSignal,
   ) => Promise<Response>,
+  signatures?: SignatureVerifier,
 ): ArtifactIncrementalReader {
+  const host = signatures && boundedSignatures(signatures);
   const send = async (
     filter: ArtifactIncrementalRequest,
     signal: AbortSignal,
@@ -346,10 +437,12 @@ export function createArtifactIncrementalReader(
           : raw.checkpoint !== null)
       )
         throw invalid();
+      const rows = await changes(raw.changes, type, signal, host);
+      signal.throwIfAborted();
       return Object.freeze({
         startedAt: raw.startedAt as string,
         overlapSeconds: 120,
-        changes: await changes(raw.changes, type, signal),
+        changes: rows,
         nextCursor: raw.nextCursor as string | null,
         checkpoint: raw.checkpoint as string | null,
       });
@@ -377,8 +470,10 @@ export function createArtifactIncrementalReader(
         raw.changes,
         type,
         signal,
+        host,
         new Set(artifactIds),
       );
+      signal.throwIfAborted();
       const wanted = new Set(artifactIds);
       for (const row of rows) {
         if (row.type === "removeChannel" || !wanted.delete(row.artifactId))

@@ -187,6 +187,11 @@ export class PluginRuntime {
           webhookGateway: entry.plugin.manifest.host?.webhookGateway === true,
           deviceSettingWrites:
             entry.plugin.manifest.host?.deviceSettingWrites === true,
+          secretSlots: Object.freeze(
+            (entry.plugin.manifest.host?.secrets ?? [])
+              .slice(0, 16)
+              .map((slot) => slot.id),
+          ),
         }),
       );
       // The loader runs only the host's own module for a bundled source.

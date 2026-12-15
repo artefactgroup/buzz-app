@@ -542,16 +542,15 @@ it("leads plugin switches with Manage plugins and notification switches with the
 });
 
 it("lists only Personal space and app sections without a selected community", () => {
-  const cards = [
-    { key: "buzz.emoji/custom-emoji", title: "Custom emoji" },
-    { key: "buzz.pairing/mobile", title: "Pair mobile", personal: true },
-  ].map((card) => ({
-    ...card,
-    id: card.key.split("/")[1] ?? "",
-    pluginId: card.key.split("/")[0] ?? "",
-    revision: "one",
-    component: () => null,
-  }));
+  const cards = [{ key: "buzz.emoji/custom-emoji", title: "Custom emoji" }].map(
+    (card) => ({
+      ...card,
+      id: card.key.split("/")[1] ?? "",
+      pluginId: card.key.split("/")[0] ?? "",
+      revision: "one",
+      component: () => null,
+    }),
+  );
   const settingsCards = {
     subscribe: () => () => {},
     snapshot: () => cards,
@@ -650,7 +649,7 @@ function namedRows({ developmentPaused = false } = {}) {
               id: "example.reminders",
               name: "Reminders",
               description: "Reminder messages",
-              discovery: { category: "productivity" },
+              discovery: { category: "tasks-projects" },
             },
             enabled: true,
           },
@@ -659,7 +658,7 @@ function namedRows({ developmentPaused = false } = {}) {
               id: "buzz.channels",
               name: "Channels",
               description: "Channel conversations",
-              discovery: { category: "communication" },
+              discovery: { category: "people-communities" },
             },
             enabled: true,
           },
@@ -712,8 +711,8 @@ function namedRows({ developmentPaused = false } = {}) {
 }
 
 it.each([
-  ["reminders", "Reminders — Productivity", "Reminders", "Productivity"],
-  ["channels", "Channels — Communication", "Channels", "Communication"],
+  ["reminders", "Reminders — Work management", "Reminders", "Work management"],
+  ["channels", "Channels — Community", "Channels", "Community"],
   ["color mode", "Color mode — Appearance", "Color mode", "Appearance"],
   ["sound", "Sound — Notifications", "Sound", "Notifications"],
   [

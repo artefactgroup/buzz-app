@@ -1,4 +1,11 @@
-import type { LinkPreviewRenderer } from "../conversation/contracts";
+import type { CardSizes } from "../conversation/contracts";
+import { ByteLru } from "../relay/budget";
+
+/** A link preview or attachment renderer, as far as its card's sizes go. */
+type SizedRenderer<T> = Readonly<{
+  rail?: true | undefined;
+  sizes?: ((subject: T) => CardSizes | undefined) | undefined;
+}>;
 
 /** What a link's card can draw, as the host reads its renderer's `sizes`:
  * `large` is the large slot's width over its height, held. */
@@ -23,9 +30,9 @@ function heldAspect(aspect: number | undefined) {
     : undefined;
 }
 
-function read(renderer: LinkPreviewRenderer, url: string): CardChoice {
+function read<T>(renderer: SizedRenderer<T>, subject: T): CardChoice {
   try {
-    const sizes = renderer.sizes?.(url) ?? {};
+    const sizes = renderer.sizes?.(subject) ?? {};
     const large = heldAspect(sizes.large?.aspect);
     if (large === undefined) return smallOnly;
     return {
@@ -38,21 +45,28 @@ function read(renderer: LinkPreviewRenderer, url: string): CardChoice {
   }
 }
 
-// One call per claimed link: a card's size never changes once it has drawn.
-const seen = new WeakMap<LinkPreviewRenderer, Map<string, CardChoice>>();
+// One call per claimed link or attachment, so a card's size holds while it
+// draws. Keys come from senders, so each renderer keeps a bounded number.
+const seen = new WeakMap<object, ByteLru<CardChoice>>();
+const SEEN_ENTRIES = 1000;
+const SEEN_BYTES = 256 * 1024;
 
-/** What the card a rail renderer draws for `url` can be. A renderer without
- * `rail` has no slot and gets undefined; one without a usable `large` is
- * small only. */
-export function cardChoice(
-  renderer: LinkPreviewRenderer,
-  url: string,
+/** What the card a rail renderer draws for `subject`, a link's URL or an
+ * attachment, can be; `key` names the subject, such as the attachment's URL.
+ * A renderer without `rail` has no slot and gets undefined; one without a
+ * usable `large` is small only. */
+export function cardChoice<T>(
+  renderer: SizedRenderer<T>,
+  subject: T,
+  key: string,
 ): CardChoice | undefined {
   if (!renderer.rail) return undefined;
-  const byUrl = seen.get(renderer) ?? new Map<string, CardChoice>();
-  seen.set(renderer, byUrl);
-  const choice = byUrl.get(url) ?? read(renderer, url);
-  byUrl.set(url, choice);
+  if (!renderer.sizes) return smallOnly;
+  const byKey =
+    seen.get(renderer) ?? new ByteLru<CardChoice>(SEEN_ENTRIES, SEEN_BYTES);
+  seen.set(renderer, byKey);
+  const choice = byKey.get(key) ?? read(renderer, subject);
+  byKey.set(key, choice, key.length * 2);
   return choice;
 }
 

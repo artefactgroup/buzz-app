@@ -38,7 +38,7 @@ export type SoloRegionSource = Readonly<{
   subscribe(listener: () => void): () => void;
   read(binding: SoloRegionBinding): SoloRegionSnapshot;
   component: ComponentType<SoloRegionProps>;
-  /** Compose tasks with ordinary chats in the host's existing workspace inventory. */
+  /** Compose plugin content with ordinary chats in the host's existing workspace inventory. */
   composeWorkspaces?: true;
   /** Select a newly created host workspace using this source’s own selection policy. */
   openWorkspace?(
@@ -235,7 +235,7 @@ export type SoloChannelGroupProps = Readonly<{
   /** Team-row placement only. A card shown as icons draws the channel as a
    * tile without the group: no disclosure, create action, row controls or
    * content. While this is set, the tile shows a dot and gives this text, e.g.
-   * "2 tasks need you", in its hint and accessible description. */
+   * "2 items to review", in its hint and accessible description. */
   tileAttention?: string | undefined;
   children?: ReactNode;
 }>;
@@ -376,7 +376,7 @@ export type SoloWorkspaceSnapshot = Readonly<{
   canCreate: boolean;
   error?: string;
 }>;
-/** Personal Solo workspaces. Region task filing stays with the region owner. */
+/** Personal Solo workspaces. Filing region content stays with the region owner. */
 export type SoloWorkspaces = Readonly<{
   snapshot(binding: SoloRegionBinding): SoloWorkspaceSnapshot;
   subscribe(binding: SoloRegionBinding, listener: () => void): () => void;

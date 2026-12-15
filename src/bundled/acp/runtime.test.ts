@@ -13,6 +13,8 @@ import { fakeHarness } from "./acp-testing";
 import { approve, type Config, DEFAULT_CONFIG } from "./config";
 import manifest from "./manifest.json";
 import { AcpRuntime } from "./runtime";
+import { pubkeyOf } from "../../features/agents/membership";
+import { type AgentReads, ownerReads } from "../../features/agents/reads";
 import { localOwed, localSessions } from "./sessions";
 import { localStore, type AgentStore } from "../../features/agents/store";
 import type { RelayEvent } from "../../features/relay/events";
@@ -107,7 +109,13 @@ function setup(
     agentStore = localStore(storage),
     workflowAuthority = "workflow-authority",
     gone = [],
+    viewer = alice,
+    ownListing,
   }: {
+    /** Who the community session is signed in as. */
+    viewer?: string;
+    /** The memory of the agent connected as itself, through its own reads. */
+    ownListing?: AgentReads["memoryListing"];
     /** Folders that no longer exist. */
     gone?: readonly string[];
     /** Agent storage, which desktop keeps apart from `storage`. */
@@ -190,9 +198,9 @@ function setup(
     snapshot: () => ({
       status: "ready",
       session,
-      viewer: alice,
+      viewer,
       origin: "https://acp.example",
-      scope: `https://acp.example:${alice}`,
+      scope: `https://acp.example:${viewer}`,
     }),
     subscribe: (listener: () => void) => {
       listeners.add(listener);
@@ -227,6 +235,10 @@ function setup(
     cache,
     storage,
     agentStore,
+    (key) => {
+      const reads = ownListing && ownerReads(relay, pubkeyOf(key));
+      return reads && { ...reads, memoryListing: ownListing };
+    },
   );
   const published: { content: string; tags: string[][] }[] = [];
   const agent = {
@@ -345,6 +357,33 @@ describe("AcpRuntime", () => {
         signingAuthority: "workflow-authority",
       }),
     );
+  });
+
+  it("runs a turn on a session signed in as the agent itself", async () => {
+    const config = await confirmed();
+    const { fake, deliver, sync } = setup({}, { viewer: self });
+    sync(config);
+    await deliver(message("1", "@Opal hello"), config).run;
+    await vi.waitFor(() => expect(fake.harnesses[0]?.turns).toHaveLength(1));
+  });
+
+  it("reads an agent's memory through its own reads when it is signed in as itself", async () => {
+    const config = await confirmed();
+    const ownListing = vi.fn(async () => ({ entries: [], partial: false }));
+    const { fake, deliver, sync, session } = setup(
+      { hold: true },
+      { viewer: self, ownListing },
+    );
+    sync(config);
+    await deliver(message("1", "@Opal hello"), config).run;
+    await vi.waitFor(() => expect(fake.harnesses[0]?.turns).toHaveLength(1));
+    const [harness] = fake.harnesses;
+    await harness?.mcp(harness.turns[0]?.sessionId ?? "", "tools/call", {
+      name: "mem_get",
+      arguments: { slug: "notes" },
+    });
+    expect(ownListing).toHaveBeenCalled();
+    expect(session.agentMemories.read).not.toHaveBeenCalled();
   });
 
   it("keeps each community membership's handle for its own sessions' tools", async () => {

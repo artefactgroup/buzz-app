@@ -140,7 +140,6 @@ export async function prepareMedia(req, callerSignal, deliver) {
           "-nostdin",
           "-loglevel",
           "error",
-          ...(voice ? ["-f", "lavfi", "-i", "color=c=black:s=16x16:r=1"] : []),
           "-protocol_whitelist",
           "file,pipe",
           "-f",
@@ -163,11 +162,18 @@ export async function prepareMedia(req, callerSignal, deliver) {
                 "2",
               ]
             : [
-                "-map",
-                "0:v:0",
-                "-map",
-                voice ? "1:a:0" : "0:a:0?",
-                ...(voice ? ["-shortest"] : []),
+                // Audio gets a blank 16x16 1 fps track drawn from the audio
+                // itself, so it ends with the audio (see media_preparation.rs).
+                ...(voice
+                  ? [
+                      "-filter_complex",
+                      "[0:a:0]asplit=2[a][w];[w]showwaves=s=16x16:r=1:colors=black,format=yuv420p,setpts=PTS-STARTPTS[v]",
+                      "-map",
+                      "[v]",
+                      "-map",
+                      "[a]",
+                    ]
+                  : ["-map", "0:v:0", "-map", "0:a:0?", "-vf", VIDEO_FILTER]),
                 "-map_metadata",
                 "-1",
                 "-map_chapters",
@@ -188,8 +194,6 @@ export async function prepareMedia(req, callerSignal, deliver) {
                 "23",
                 "-pix_fmt",
                 "yuv420p",
-                "-vf",
-                VIDEO_FILTER,
                 "-c:a",
                 "aac",
                 "-b:a",

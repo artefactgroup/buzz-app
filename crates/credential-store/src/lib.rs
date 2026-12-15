@@ -66,6 +66,9 @@ pub enum Error {
 }
 type Result<T> = std::result::Result<T, Error>;
 
+/// Replaces an item's whole value; see [`update_secret`].
+pub type Write<'a> = &'a mut dyn FnMut(&[u8]) -> Result<()>;
+
 #[cfg(any(target_os = "windows", target_os = "linux", test))]
 fn error(value: keyring::Error) -> Error {
     match value {
@@ -84,6 +87,9 @@ fn error(value: keyring::Error) -> Error {
 trait Backend {
     fn read(&self) -> Result<Zeroizing<Vec<u8>>>;
     fn write(&self, value: &str) -> Result<()>;
+    /// Raw bytes, stored unchanged: Windows keeps a password as UTF-16.
+    fn read_secret(&self) -> Result<Zeroizing<Vec<u8>>>;
+    fn write_secret(&self, value: &[u8]) -> Result<()>;
     fn delete(&self) -> Result<()>;
 }
 
@@ -98,6 +104,12 @@ impl Backend for keyring::Entry {
     fn write(&self, value: &str) -> Result<()> {
         self.set_password(value).map_err(error)
     }
+    fn read_secret(&self) -> Result<Zeroizing<Vec<u8>>> {
+        self.get_secret().map(Zeroizing::new).map_err(error)
+    }
+    fn write_secret(&self, value: &[u8]) -> Result<()> {
+        self.set_secret(value).map_err(error)
+    }
     fn delete(&self) -> Result<()> {
         self.delete_credential().map_err(error)
     }
@@ -108,9 +120,10 @@ fn entry(service: &str, account: &str) -> Result<keyring::Entry> {
     keyring::Entry::new(service, account).map_err(error)
 }
 
-fn lock_root() -> Result<std::path::PathBuf> {
-    // Resolve the OS account, not HOME/XDG overrides, profile, worktree or temp
-    // paths: all processes writing the same per-user entry must share its lock.
+/// The OS account's home folder, not HOME/XDG overrides, profile, worktree or
+/// temp paths: every process acting for this account must find the same files
+/// beside its credentials. Holds no secret.
+pub fn os_account_home() -> Result<std::path::PathBuf> {
     #[cfg(unix)]
     let home = nix::unistd::User::from_uid(nix::unistd::Uid::effective())
         .map_err(|_| Error::Unavailable)?
@@ -118,8 +131,12 @@ fn lock_root() -> Result<std::path::PathBuf> {
     #[cfg(windows)]
     let home = dirs::home_dir(); // Windows Known Folder API, not environment.
     home.filter(|path| path.is_absolute())
-        .map(|path| path.join(".buzz-foundation/credential-locks"))
         .ok_or(Error::Unavailable)
+}
+
+fn lock_root() -> Result<std::path::PathBuf> {
+    // All processes writing the same per-user entry must share its lock.
+    Ok(os_account_home()?.join(".buzz-foundation/credential-locks"))
 }
 
 /// Read an exact service/account without consulting any other credential.
@@ -194,6 +211,197 @@ fn replace_entry(
 fn delete_entry(entry: &impl Backend, root: &Path, service: &str, account: &str) -> Result<()> {
     let _lock = acquire(root, service, account)?;
     entry.delete()
+}
+
+/// Read an exact item's raw bytes, which [`update_secret`] writes.
+#[cfg(all(not(test), any(target_os = "windows", target_os = "linux")))]
+pub fn read_secret(service: &str, account: &str) -> Result<Zeroizing<Vec<u8>>> {
+    entry(service, account)?.read_secret()
+}
+
+/// Change one item's raw bytes under the same lock as creates and deletes.
+/// `change` gets the saved bytes, `None` when there are none, and a
+/// [`Write`] that replaces them; not calling it leaves the item as it is.
+#[cfg(all(not(test), any(target_os = "windows", target_os = "linux")))]
+pub fn update_secret<E: From<Error>>(
+    service: &str,
+    account: &str,
+    change: impl FnOnce(Option<&[u8]>, Write<'_>) -> std::result::Result<(), E>,
+) -> std::result::Result<(), E> {
+    #[cfg(target_os = "windows")]
+    let entry = &LocalEntry(entry(service, account)?, service, account);
+    #[cfg(target_os = "linux")]
+    let entry = &entry(service, account)?;
+    update_entry(entry, &lock_root()?, service, account, change)
+}
+
+/// An item whose raw bytes are written to stay on this computer. keyring
+/// writes one that roams with a domain account's profile.
+#[cfg(all(not(test), target_os = "windows"))]
+struct LocalEntry<'a>(keyring::Entry, &'a str, &'a str);
+
+#[cfg(all(not(test), target_os = "windows"))]
+impl Backend for LocalEntry<'_> {
+    fn read(&self) -> Result<Zeroizing<Vec<u8>>> {
+        self.0.read()
+    }
+    fn write(&self, value: &str) -> Result<()> {
+        self.0.write(value)
+    }
+    fn read_secret(&self) -> Result<Zeroizing<Vec<u8>>> {
+        self.0.read_secret()
+    }
+    fn write_secret(&self, value: &[u8]) -> Result<()> {
+        use windows_sys::Win32::Security::Credentials::{
+            CredWriteW, CREDENTIALW, CRED_PERSIST_LOCAL_MACHINE, CRED_TYPE_GENERIC,
+        };
+        let Self(_, service, account) = self;
+        let wide = |text: &str| text.encode_utf16().chain([0]).collect::<Vec<u16>>();
+        // keyring names an item `<account>.<service>` and finds it by that.
+        let mut target = wide(&format!("{account}.{service}"));
+        let mut user = wide(account);
+        let mut blob = Zeroizing::new(value.to_vec());
+        let credential = CREDENTIALW {
+            Type: CRED_TYPE_GENERIC,
+            TargetName: target.as_mut_ptr(),
+            CredentialBlobSize: u32::try_from(blob.len()).map_err(|_| Error::Unavailable)?,
+            CredentialBlob: blob.as_mut_ptr(),
+            Persist: CRED_PERSIST_LOCAL_MACHINE,
+            UserName: user.as_mut_ptr(),
+            ..Default::default()
+        };
+        // SAFETY: the strings are NUL-terminated and, like the blob, outlive
+        // the call, which copies them; the other fields are zero.
+        if unsafe { CredWriteW(&credential, 0) } != 0 {
+            return Ok(());
+        }
+        const ERROR_NO_SUCH_LOGON_SESSION: u32 = 1312;
+        // SAFETY: GetLastError takes nothing and cannot fail.
+        Err(
+            match unsafe { windows_sys::Win32::Foundation::GetLastError() } {
+                ERROR_NO_SUCH_LOGON_SESSION => Error::Denied,
+                _ => Error::Unavailable,
+            },
+        )
+    }
+    fn delete(&self) -> Result<()> {
+        self.0.delete()
+    }
+}
+
+#[cfg(any(target_os = "windows", target_os = "linux", test))]
+fn update_entry<E: From<Error>>(
+    entry: &impl Backend,
+    root: &Path,
+    service: &str,
+    account: &str,
+    change: impl FnOnce(Option<&[u8]>, Write<'_>) -> std::result::Result<(), E>,
+) -> std::result::Result<(), E> {
+    let _lock = acquire(root, service, account)?;
+    let current = match entry.read_secret() {
+        Ok(value) => Some(value),
+        Err(Error::Absent) => None,
+        Err(error) => return Err(error.into()),
+    };
+    change(current.as_deref().map(Vec::as_slice), &mut |value| {
+        entry.write_secret(value)
+    })
+}
+
+/// The accounts saved under `service` that start with `prefix`, which can't
+/// be empty or hold a wildcard. Windows returns every match's value too; each
+/// is zeroed, unused, before it is freed.
+#[cfg(all(not(test), target_os = "windows"))]
+pub fn list(service: &str, prefix: &str) -> Result<Vec<String>> {
+    use windows_sys::Win32::Security::Credentials::{
+        CredEnumerateW, CredFree, CREDENTIALW, CRED_TYPE_GENERIC,
+    };
+    if prefix.is_empty() || prefix.contains(['*', '\0']) {
+        return Err(Error::Unavailable);
+    }
+    // keyring names an item `<account>.<service>`.
+    let suffix = format!(".{service}");
+    let filter: Vec<u16> = format!("{prefix}*").encode_utf16().chain([0]).collect();
+    let mut count = 0;
+    let mut found: *mut *mut CREDENTIALW = std::ptr::null_mut();
+    // SAFETY: the filter is NUL-terminated; the out-pointers are valid.
+    if unsafe { CredEnumerateW(filter.as_ptr(), 0, &mut count, &mut found) } == 0 {
+        const ERROR_NOT_FOUND: u32 = 1168;
+        // SAFETY: GetLastError takes nothing and cannot fail.
+        return match unsafe { windows_sys::Win32::Foundation::GetLastError() } {
+            ERROR_NOT_FOUND => Ok(Vec::new()),
+            _ => Err(Error::Unavailable),
+        };
+    }
+    // SAFETY: on success `found` holds `count` credential pointers until freed.
+    let credentials = unsafe { std::slice::from_raw_parts(found, count as usize) };
+    for &credential in credentials {
+        // SAFETY: each pointer names a credential CredEnumerateW returned,
+        // whose blob, when present, holds `CredentialBlobSize` bytes.
+        let credential = unsafe { &*credential };
+        if !credential.CredentialBlob.is_null() {
+            // SAFETY: as above; the buffer is ours until CredFree.
+            unsafe {
+                std::slice::from_raw_parts_mut(
+                    credential.CredentialBlob,
+                    credential.CredentialBlobSize as usize,
+                )
+            }
+            .zeroize();
+        }
+    }
+    let accounts = credentials
+        .iter()
+        .filter_map(|&credential| {
+            // SAFETY: each pointer names a credential CredEnumerateW returned.
+            let credential = unsafe { &*credential };
+            if credential.Type != CRED_TYPE_GENERIC || credential.TargetName.is_null() {
+                return None;
+            }
+            // SAFETY: TargetName is a NUL-terminated wide string.
+            let name = unsafe {
+                let len = (0..)
+                    .take_while(|&i| *credential.TargetName.add(i) != 0)
+                    .count();
+                String::from_utf16(std::slice::from_raw_parts(credential.TargetName, len)).ok()?
+            };
+            name.strip_suffix(&suffix)
+                .filter(|account| account.starts_with(prefix))
+                .map(str::to_owned)
+        })
+        .collect();
+    // SAFETY: frees the buffer CredEnumerateW allocated, once.
+    unsafe { CredFree(found.cast()) };
+    Ok(accounts)
+}
+
+/// The accounts saved under `service` that start with `prefix`. Reads only
+/// the items' attributes, never a value, so a locked collection stays locked.
+/// A locked item can hide its account; one that does is `Denied`, never
+/// skipped, so a caller can't take the list for complete.
+#[cfg(all(not(test), target_os = "linux"))]
+pub fn list(service: &str, prefix: &str) -> Result<Vec<String>> {
+    use dbus_secret_service::{EncryptionType, SecretService};
+    let unavailable = |_| Error::Unavailable;
+    let secrets = SecretService::connect(EncryptionType::Plain).map_err(unavailable)?;
+    let found = secrets
+        .search_items(std::collections::HashMap::from([("service", service)]))
+        .map_err(unavailable)?;
+    let mut accounts = Vec::new();
+    for item in found.unlocked.iter().chain(&found.locked) {
+        let mut attributes = item.get_attributes().map_err(unavailable)?;
+        if let Some(account) = attributes.remove("username") {
+            if account.starts_with(prefix) {
+                accounts.push(account);
+            }
+        } else if item.is_locked().map_err(unavailable)? {
+            return Err(Error::Denied);
+        }
+    }
+    // Another collection may hold the same name.
+    accounts.sort();
+    accounts.dedup();
+    Ok(accounts)
 }
 
 struct Lock(File);
@@ -417,7 +625,8 @@ pub fn replace(service: &str, account: &str, value: &[u8]) -> Result<()> {
 }
 
 /// Delete only the exact credential, under the same lock as [`copy`], and
-/// confirm it is gone: Keychain's delete reports no failure.
+/// confirm it is gone: Keychain's delete reports no failure. Never asks for
+/// the value, so it doesn't prompt even for an item another build saved.
 #[cfg(all(not(test), target_os = "macos"))]
 pub fn delete(service: &str, account: &str) -> Result<()> {
     use security_framework::os::macos::keychain::SecKeychain;
@@ -427,17 +636,119 @@ pub fn delete(service: &str, account: &str) -> Result<()> {
         return result.map(|_| ());
     }
     let keychain = SecKeychain::default().map_err(mac_error)?;
-    let (_, item) = keychain
-        .find_generic_password(service, account)
-        .map_err(mac_error)?;
-    item.delete();
-    match keychain.find_generic_password(service, account) {
-        Ok(_) => Err(Error::Unavailable),
-        Err(error) => match mac_error(error) {
-            Error::Absent => Ok(()),
-            error => Err(error),
-        },
+    find_item(&keychain, service, account)?
+        .ok_or(Error::Absent)?
+        .delete();
+    match find_item(&keychain, service, account)? {
+        Some(_) => Err(Error::Unavailable),
+        None => Ok(()),
     }
+}
+
+/// The exact item in `keychain`, found by reference only, without its value.
+#[cfg(all(not(test), target_os = "macos"))]
+fn find_item(
+    keychain: &security_framework::os::macos::keychain::SecKeychain,
+    service: &str,
+    account: &str,
+) -> Result<Option<security_framework::os::macos::keychain_item::SecKeychainItem>> {
+    use security_framework::item::{ItemClass, ItemSearchOptions, Reference, SearchResult};
+    let found = ItemSearchOptions::new()
+        .keychains(std::slice::from_ref(keychain))
+        .class(ItemClass::generic_password())
+        .service(service)
+        .account(account)
+        .load_refs(true)
+        .search();
+    let found = match found {
+        Ok(found) => found,
+        Err(error) if mac_error(error) == Error::Absent => return Ok(None),
+        Err(error) => return Err(mac_error(error)),
+    };
+    let mut items = found.into_iter().filter_map(|found| match found {
+        SearchResult::Ref(Reference::KeychainItem(item)) => Some(item),
+        _ => None,
+    });
+    match (items.next(), items.next()) {
+        (Some(item), None) => Ok(Some(item)),
+        _ => Err(Error::Unavailable),
+    }
+}
+
+/// Read an exact item's raw bytes, which [`update_secret`] writes.
+#[cfg(all(not(test), target_os = "macos"))]
+pub fn read_secret(service: &str, account: &str) -> Result<Zeroizing<Vec<u8>>> {
+    read(service, account)
+}
+
+/// Change one item's raw bytes under the same lock as creates and deletes,
+/// updating a saved item in place so a failed write keeps it. `change` gets
+/// the saved bytes, `None` when there are none, and a [`Write`] that
+/// replaces them; not calling it leaves the item as it is.
+#[cfg(all(not(test), target_os = "macos"))]
+pub fn update_secret<E: From<Error>>(
+    service: &str,
+    account: &str,
+    change: impl FnOnce(Option<&[u8]>, Write<'_>) -> std::result::Result<(), E>,
+) -> std::result::Result<(), E> {
+    use security_framework::os::macos::keychain::SecKeychain;
+    let _lock = acquire(&lock_root()?, service, account)?;
+    #[cfg(debug_assertions)]
+    if let Some(current) = dev_item("read", service, account, &[]) {
+        let current = optional(current)?;
+        return change(current.as_deref().map(Vec::as_slice), &mut |value| {
+            dev_item("replace", service, account, value)
+                .ok_or(Error::Unavailable)?
+                .map(drop)
+        });
+    }
+    let keychain = SecKeychain::default().map_err(mac_error)?;
+    let (password, mut item) = match keychain.find_generic_password(service, account) {
+        Ok((password, item)) => (Some(password), Some(item)),
+        Err(error) if mac_error(error) == Error::Absent => (None, None),
+        Err(error) => return Err(mac_error(error).into()),
+    };
+    change(
+        password.as_ref().map(|password| password.as_ref()),
+        &mut |value| match &mut item {
+            Some(item) => item.set_password(value).map_err(mac_error),
+            None => keychain
+                .add_generic_password(service, account, value)
+                .map(drop)
+                .map_err(mac_error),
+        },
+    )
+}
+
+/// The accounts saved under `service` in the default Keychain that start
+/// with `prefix`. Asks for attributes only, never a value, so it doesn't
+/// prompt even for an item another build saved.
+#[cfg(all(not(test), target_os = "macos"))]
+pub fn list(service: &str, prefix: &str) -> Result<Vec<String>> {
+    use security_framework::item::{ItemClass, ItemSearchOptions, Limit};
+    use security_framework::os::macos::keychain::SecKeychain;
+    // A development helper serves exact items only.
+    #[cfg(debug_assertions)]
+    if std::env::var_os("BUZZ_DEV_CREDENTIAL_HELPER").is_some() {
+        return Err(Error::Unavailable);
+    }
+    let found = ItemSearchOptions::new()
+        .keychains(&[SecKeychain::default().map_err(mac_error)?])
+        .class(ItemClass::generic_password())
+        .service(service)
+        .load_attributes(true)
+        .limit(Limit::All)
+        .search();
+    let found = match found {
+        Ok(found) => found,
+        Err(error) if mac_error(error) == Error::Absent => return Ok(Vec::new()),
+        Err(error) => return Err(mac_error(error)),
+    };
+    Ok(found
+        .iter()
+        .filter_map(|item| item.simplify_dict()?.remove("acct"))
+        .filter(|account| account.starts_with(prefix))
+        .collect())
 }
 
 #[cfg(all(not(test), target_os = "macos"))]

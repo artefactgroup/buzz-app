@@ -2,6 +2,7 @@ export type ReadErrorKind =
   | "cancelled"
   | "denied"
   | "unavailable"
+  | "invalid-request"
   | "invalid-response";
 export class ReadError extends Error {
   constructor(

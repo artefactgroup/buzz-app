@@ -101,18 +101,50 @@ export type FileCardProps = Readonly<{
   onOpenLink(url: string): boolean;
   onPreview?: (() => void) | undefined;
   typeLabel?: string | undefined;
+  /** One more button on a card with `onPreview`, before Download, drawn
+   * like it, such as Copy or Show files. The renderer decides when it shows
+   * and what it does. Hosts without `FileCardComponent.supportsAction`
+   * leave it out. */
+  action?: FileCardAction | undefined;
 }>;
+export type FileCardAction = Readonly<{
+  /** The button's accessible name and tooltip. It never changes. */
+  label: string;
+  icon: ReactElement;
+}> &
+  (
+    | Readonly<{ onClick(): void; copy?: undefined }>
+    | Readonly<{
+        /** The text to copy. The host writes it and confirms it, as every
+         * host copy button does: a check and a "Copied" announcement for
+         * 1.5 seconds, or an error toast when this rejects, resolves to
+         * anything but a string, or the write fails. The button stays
+         * disabled until the promise settles, so one that never settles
+         * leaves it that way. A copy that finishes after the card is gone,
+         * after any newer copy in Buzz, or after Buzz lost focus, is dropped. */
+        copy(): string | Promise<string>;
+        onClick?: undefined;
+      }>
+  );
+/** The host's file card, as attachment renderers receive it. */
+export type FileCardComponent = ComponentType<FileCardProps> &
+  Readonly<{
+    /** Draws `FileCardProps.action`. Older hosts lack it and ignore the
+     * prop, so a renderer checks it before relying on its action. */
+    supportsAction?: true;
+  }>;
 export type AttachmentRendererProps = Readonly<{
   attachment: Attachment;
   source: string;
   placement?: "message" | "composer";
   message?: ChannelMessage | undefined;
-  FileCard?: ComponentType<FileCardProps> | undefined;
+  FileCard?: FileCardComponent | undefined;
   onRemove?: (() => void) | undefined;
   /** The slot the host draws the card in, present only when its renderer
    * sets `rail` and the card sits in a message's preview rail, as
-   * `LinkPreviewProps.size` is. Buzz 1.0.16 and later. */
-  size?: "small" | undefined;
+   * `LinkPreviewProps.size` is: `large` only when its `sizes` declared it.
+   * Buzz 1.0.16 and later; `large` with `AttachmentRenderer.sizes`. */
+  size?: "small" | "large" | undefined;
 }> &
   TargetOpener;
 export type AttachmentRenderer = Readonly<{
@@ -127,6 +159,18 @@ export type AttachmentRenderer = Readonly<{
    * the rail. Buzz 1.0.16 and later; set `minBuzzVersion` rather than
    * checking. */
   rail?: true | undefined;
+  /** The sizes this renderer can draw an attachment's card at, with the rules
+   * of `LinkPreviewRenderer.sizes`: asked once per attachment, with only what
+   * the message says about it before anything loads, so it must be
+   * synchronous and side-effect free. Undefined means small only. Honoured
+   * only with `rail`. A large card goes in the message's rail of large cards,
+   * ahead of its large link cards. The composer's row has no large slot: a
+   * draft's card that can be small draws small, and one that can only be
+   * large is replaced by the host's fallback. Hosts that honour it set
+   * `conversation.attachmentSizes`; older ones ignore it. */
+  sizes?:
+    | ((attachment: AttachmentSummary) => CardSizes | undefined)
+    | undefined;
   component: ComponentType<AttachmentRendererProps>;
 }>;
 export type ReactionToolProps = Readonly<{
@@ -229,7 +273,15 @@ export type LinkPreviewProps = Readonly<{
    * sizes. Absent on hosts that predate it. */
   size?: "small" | "large" | undefined;
 }>;
-/** What a link's card can draw, from `LinkPreviewRenderer.sizes`. */
+/** What `AttachmentRenderer.sizes` is told about an attachment. */
+export type AttachmentSummary = Readonly<{
+  url: string;
+  name?: string | undefined;
+  mime?: string | undefined;
+  size?: number | undefined;
+}>;
+/** What a link's or attachment's card can draw, from `LinkPreviewRenderer.sizes`
+ * or `AttachmentRenderer.sizes`. */
 export type CardSizes = Readonly<{
   /** Can draw the host's small card. */
   small?: true | undefined;
@@ -530,7 +582,7 @@ export type ConversationExtensions = Readonly<{
   composerDefaults?: ContributionReader<ComposerDefault>;
 }>;
 /** Who a conversation's top-level composer starts addressed to, such as the
- * agent that leads a channel. While the composer holds nothing the viewer
+ * agent a channel is assigned to. While the composer holds nothing the viewer
  * typed, edited or attached, Buzz tags this recipient instead of the agents
  * the viewer's latest top-level message notified, and tags it again after a
  * send that left the next message addressed to no one. Until the viewer
@@ -791,7 +843,7 @@ export type ComposerCompletion = Readonly<{
 export type PageTabTarget = {
   channelId: string;
   threadId?: string;
-  /** Invocation branch within threadId, for a page-owned task conversation. */
+  /** Invocation branch within threadId, for a page-owned conversation. */
   subthreadId?: string;
   messageId?: string;
   unreadSince?: number;
@@ -910,7 +962,7 @@ export type ConversationWorkspaceProps = {
   replyHold?: boolean;
   /** Who the workspace's main composer, in the thread or channel that
    * `target` names, starts addressed to: a pubkey, such as the agent working
-   * on the page's task. It is treated like a `ComposerDefault`, ahead of any
+   * on the page's subject. It is treated like a `ComposerDefault`, ahead of any
    * plugin's: the composer tags it while it holds nothing the viewer typed,
    * edited or attached, follows a changed value, and tags it again after a
    * send that addressed no one. A saved draft keeps its own recipients.

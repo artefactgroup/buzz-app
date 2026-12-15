@@ -10,7 +10,7 @@ import { ReadError } from "./errors";
 import type { AgentLibrary } from "../agents/library";
 import { freezeArray } from "../../shared/freeze-array.ts";
 
-/** Foreground reads start at once. Background reads run one at a time beside
+/** Foreground reads start at once. Background reads run a few at a time beside
  * them, so catch-up work trickles instead of competing with what is shown. */
 export type Priority = "foreground" | "background";
 export type ReadOptions = {
@@ -18,8 +18,8 @@ export type ReadOptions = {
   priority?: Priority;
   /** A write preflight must start after its intent, never join an older in-flight read. */
   fresh?: boolean;
-  /** Replaces the reader's deadline for new work; a joining read keeps the
-   * deadline of the read it joins. */
+  /** Replaces the reader's deadline, counted from when the read is sent, for
+   * new work; a joining read keeps the deadline of the read it joins. */
   deadlineMs?: number;
   /** A read of every channel resolves the channels its events name first,
    * whatever their kinds, so a readable one the session does not know yet is
@@ -57,7 +57,9 @@ type Job = {
   priority: Priority;
   controller: AbortController;
   consumers: Set<Consumer>;
+  /** Ends the wait to be sent, then the read once it is sent. */
   timer: ReturnType<typeof setTimeout>;
+  deadlineMs: number;
   running: boolean;
   snapshot: boolean;
   library: boolean;
@@ -74,6 +76,18 @@ export const RELAY_READ_BYTES = 8 * 1024 * 1024;
  * about 800 KB/s for such a result, so a slow relay link would fail the read
  * on every retry rather than finish it. */
 export const LARGE_READ_DEADLINE_MS = 30_000;
+/** How many background reads run at once. One slow answer then holds a share
+ * of the catch-up work, not all of it. */
+export const BACKGROUND_READS = 4;
+/** How long a read may wait to be sent. Its deadline counts from the send, so
+ * a read queued behind slow ones is not failed, and retried by its caller,
+ * before it could reach the relay. */
+export const READ_QUEUE_MS = 30_000;
+/** Room for the outbox's three active sends and another foreground check. */
+const MENTION_ROSTER_RESERVE = 4;
+
+const isDuration = (ms: number) => Number.isFinite(ms) && ms > 0;
+const isCount = (count: number) => Number.isInteger(count) && count >= 1;
 
 /** Session-owned scheduling and cancellation. Equal concurrent reads share work;
  * cancelling one consumer never cancels another. Completion releases all request state. */
@@ -81,19 +95,21 @@ export function createRelayReader(
   transport: ReadTransport | null,
   {
     timeoutMs = 10_000,
+    queueMs = READ_QUEUE_MS,
+    backgroundReads = BACKGROUND_READS,
     maxPending = 128,
     profiling = createRelayProfiler(),
   }: {
     timeoutMs?: number;
+    queueMs?: number;
+    backgroundReads?: number;
     maxPending?: number;
     profiling?: RelayProfiler;
   } = {},
 ) {
   if (
-    !Number.isFinite(timeoutMs) ||
-    !(timeoutMs > 0) ||
-    !Number.isInteger(maxPending) ||
-    maxPending < 1
+    ![timeoutMs, queueMs].every(isDuration) ||
+    ![backgroundReads, maxPending].every(isCount)
   )
     throw new Error("Invalid relay read budget");
   let sequence = 0;
@@ -158,18 +174,26 @@ export function createRelayReader(
     job.consumers.clear();
     pump();
   }
+  const timedOut = (job: Job) =>
+    finish(
+      job,
+      undefined,
+      new ReadError("unavailable", "Relay read timed out"),
+    );
   function pump() {
     if (closed || suspended || recovering || !transport) return;
     while (!closed && !suspended && !recovering) {
-      const background = [...jobs.values()].some(
+      const background = [...jobs.values()].filter(
         (job) => job.running && job.priority === "background",
-      );
+      ).length;
       const queued = [...jobs.values()].filter((job) => !job.running);
       const job =
         queued.find((job) => job.priority === "foreground") ??
-        (!background ? queued[0] : undefined);
+        (background < backgroundReads ? queued[0] : undefined);
       if (!job) return;
       job.running = true;
+      clearTimeout(job.timer);
+      job.timer = setTimeout(() => timedOut(job), job.deadlineMs);
       job.queued();
       job.fetched = profiling.start("read.fetch", job.id);
       // Catch synchronous adapter failures as well as rejected promises.
@@ -236,13 +260,14 @@ export function createRelayReader(
     options?: ReadOptions,
     snapshot?: boolean,
     profiles?: Job["profiles"],
+    operation?: "mention-roster",
   ): Promise<readonly RelayEvent[]>;
   function read(
     filters: readonly ReadFilter[],
     options: ReadOptions,
     snapshot: false,
     profiles: undefined,
-    library: true,
+    operation: "agent-library",
   ): Promise<AgentLibrary>;
   function read(
     filters: readonly ReadFilter[],
@@ -254,13 +279,14 @@ export function createRelayReader(
     }: ReadOptions = {},
     snapshot = false,
     profiles?: Job["profiles"],
-    library = false,
+    operation?: "agent-library" | "mention-roster",
   ) {
     if (closed || signal?.aborted) return Promise.reject(cancelled());
     if (!transport)
       return Promise.reject(
         new ReadError("unavailable", "Relay is disconnected"),
       );
+    const library = operation === "agent-library";
     let key: string;
     try {
       if (
@@ -329,7 +355,11 @@ export function createRelayReader(
     if (fresh) key = `${key}:fresh:${++sequence}`;
     let job = jobs.get(key);
     if (!job) {
-      if (jobs.size >= maxPending)
+      const reserve =
+        operation === "mention-roster" && priority === "foreground"
+          ? MENTION_ROSTER_RESERVE
+          : 0;
+      if (jobs.size >= maxPending + reserve)
         return Promise.reject(
           new ReadError("unavailable", "Too many pending relay reads"),
         );
@@ -346,15 +376,8 @@ export function createRelayReader(
         snapshot,
         library,
         ...(profiles ? { profiles } : {}),
-        timer: setTimeout(
-          () =>
-            finish(
-              owned,
-              undefined,
-              new ReadError("unavailable", "Relay read timed out"),
-            ),
-          deadlineMs,
-        ),
+        deadlineMs,
+        timer: setTimeout(() => timedOut(owned), queueMs),
       };
       jobs.set(key, job);
     } else if (!job.running && priority === "foreground")
@@ -417,9 +440,22 @@ export function createRelayReader(
   });
   return {
     reader,
+    /** A send must check current access even when regular reads fill admission. */
+    readMentionRoster: (
+      filter: ReadFilter,
+      priority: Priority,
+      signal?: AbortSignal,
+    ) =>
+      read(
+        [filter],
+        { ...(signal ? { signal } : {}), priority, fresh: true },
+        false,
+        undefined,
+        "mention-roster",
+      ),
     /** The session's local inventory shares navigation admission and read lifetime. */
     readAgentLibrary: (signal: AbortSignal) =>
-      read([], { signal }, false, undefined, true),
+      read([], { signal }, false, undefined, "agent-library"),
     /** Promote existing queued work without creating a consumer or a new deadline. */
     promote(matches: (filters: readonly ReadFilter[]) => boolean) {
       for (const job of jobs.values())

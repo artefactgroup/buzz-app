@@ -778,7 +778,7 @@ appTest.describe("independent workspace controls", () => {
         .getByRole("button", { name: "Hide docs in Work", exact: true })
         .click();
       await expect(
-        itemsWork.getByRole("button", { name: "Work task", exact: true }),
+        itemsWork.getByRole("button", { name: "Work item", exact: true }),
       ).toBeHidden();
       await expect(
         workGroup.getByRole("button", { name: "Beta", exact: true }),
@@ -853,7 +853,7 @@ appTest.describe("independent workspace controls", () => {
       await page.keyboard.press("Enter");
       await expect(
         reloadedItemsWork.getByRole("button", {
-          name: "Work task",
+          name: "Work item",
           exact: true,
         }),
       ).toBeVisible();
@@ -942,7 +942,7 @@ appTest.describe("sidebar refresh", () => {
 
   // A repaint can change visible rows while scrollTop stays the same.
   appTest(
-    "keeps visible Solo rows in place when a task moves above them",
+    "keeps visible Solo rows in place when an item moves above them",
     async ({ page, app }) => {
       await page.goto(`${app.origin}/?solo-region-fixture`);
       await openPage(page, "Messages");
@@ -972,7 +972,7 @@ appTest.describe("sidebar refresh", () => {
           '[data-sidebar-section="solo"] [data-solo-destination-id]',
         ),
       ).toHaveCount(0);
-      // A contributed task can have a compact link inside its full-width row.
+      // A contributed item can have a compact link inside its full-width row.
       await rows.evaluateAll((links) => {
         for (const link of links)
           link.style.clipPath = "inset(0 calc(100% - 72px) 0 0)";
@@ -1024,13 +1024,16 @@ appTest.describe("sidebar refresh", () => {
               const anchor = [...rows].find(
                 (row) => row.dataset.soloDestinationId === anchorId,
               );
-              resolve(
-                anchor.getBoundingClientRect().top -
-                  port.getBoundingClientRect().top,
-              );
-              // Publish again before the browser dispatches the scroll event
-              // for the first correction. Keep the surviving neighbor in place.
-              window.fixtureSoloRegion.present([removed], [], anchorId);
+              // The sidebar's observer queues the correction before this callback.
+              requestAnimationFrame(() => {
+                resolve(
+                  anchor.getBoundingClientRect().top -
+                    port.getBoundingClientRect().top,
+                );
+                // Publish again before the scroll event for the first correction.
+                // Keep the surviving neighbor in place.
+                window.fixtureSoloRegion.present([removed], [], anchorId);
+              });
             });
             observer.observe(port, { childList: true, subtree: true });
             window.fixtureSoloRegion.present([], [], promotedId);
@@ -1686,7 +1689,7 @@ appTest.describe("Solo header accessories", () => {
         const group = sidebar.locator(selector);
         const heading = group.getByRole("button", { name: title, exact: true });
         const disclosure = group.getByRole("button", {
-          name: /\b(tasks|docs)\b/i,
+          name: /\b(items|docs)\b/i,
         });
         await heading.hover();
         expect((await heading.boundingBox())?.x).toBeLessThan(
@@ -1714,7 +1717,7 @@ appTest.describe("Solo header accessories", () => {
           title: "Work",
           accessory: "Mark Work workspace",
           activity: "3m",
-          task: "Workspace task",
+          item: "Workspace item",
           create: "New doc",
         },
         {
@@ -1722,7 +1725,7 @@ appTest.describe("Solo header accessories", () => {
           title: "Alpha",
           accessory: "Mark Alpha channel",
           activity: "1d",
-          task: "Channel task",
+          item: "Channel item",
           create: "Log call",
         },
       ];
@@ -1742,11 +1745,11 @@ appTest.describe("Solo header accessories", () => {
           title,
           accessory,
           activity,
-          task,
+          item,
           create,
         } of headers) {
           const disclosure = group.getByRole("button", {
-            name: /\b(tasks|docs)\b/i,
+            name: /\b(items|docs)\b/i,
           });
           const action = group.getByRole("button", { name: accessory });
           const heading = group.getByRole("button", {
@@ -1770,7 +1773,7 @@ appTest.describe("Solo header accessories", () => {
               ),
             );
           await expect(disclosure).toHaveAttribute("aria-expanded", "false");
-          await expect(group.getByRole("button", { name: task })).toBeHidden();
+          await expect(group.getByRole("button", { name: item })).toBeHidden();
           await action.scrollIntoViewIfNeeded();
           await page.mouse.move(0, 0);
           await resize.focus();
@@ -2249,7 +2252,7 @@ appTest.describe("Solo header accessories", () => {
         const heading = group.getByRole("button", { name: title, exact: true });
         const action = group.getByRole("button", { name: /open .* summary/i });
         const disclosure = group.getByRole("button", {
-          name: /\b(tasks|docs)\b/i,
+          name: /\b(items|docs)\b/i,
         });
         const marker = heading.locator(`:scope > svg.tabler-icon-${icon}`);
         await expect(marker).toHaveCount(1);
@@ -2497,13 +2500,13 @@ appTest.describe("Team-row tiles", () => {
       );
       await expect(page.locator("[data-solo-channel-group]")).toHaveCount(0);
       await expect(
-        page.getByRole("button", { name: "Toggle alpha tasks" }),
+        page.getByRole("button", { name: "Toggle alpha items" }),
       ).toHaveCount(0);
       await expect(
-        page.getByRole("button", { name: "Channel task" }),
+        page.getByRole("button", { name: "Channel item" }),
       ).toHaveCount(0);
       // Its dot sits on the tile's lower half and says why.
-      await expect(alpha).toHaveAccessibleDescription("2 tasks need you");
+      await expect(alpha).toHaveAccessibleDescription("2 items to review");
       const dot = team.locator("[data-tile-attention]");
       await expect(dot).toHaveCount(1);
       const tile = await alpha.boundingBox();
@@ -2515,7 +2518,7 @@ appTest.describe("Team-row tiles", () => {
       expect(mark.x + mark.width).toBeLessThanOrEqual(tile.x + tile.width + 1);
       await alpha.hover();
       await expect(page.getByRole("tooltip")).toHaveText(
-        "Alpha · 2 tasks need you",
+        "Alpha · 2 items to review",
       );
 
       // A hidden row leaves no cell: every grid cell holds a tile.

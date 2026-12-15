@@ -680,7 +680,7 @@ test.describe("exact history resize ownership", () => {
           .evaluate((el) => {
             const spacer = document.createElement("div");
             spacer.dataset.contraction = "";
-            spacer.style.height = "700px";
+            spacer.style.height = "1200px";
             el.before(spacer);
           });
         await settle(page, history);

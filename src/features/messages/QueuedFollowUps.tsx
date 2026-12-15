@@ -14,6 +14,7 @@ import { AgentsContext, useSessionState } from "../agents/react";
 import { Tooltip } from "../../shared/design-system/ui/Tooltip";
 import { IconButton } from "../../shared/design-system/ui/IconButton";
 import {
+  ArrowCounterClockwiseIcon,
   ArrowUpIcon,
   XIcon,
   PencilSimpleIcon,
@@ -44,8 +45,31 @@ export const QueuedFollowUps = memo(function QueuedFollowUps({
   );
   const section = useRef<HTMLElement>(null);
   const focused = useRef<
-    { id: string; action: "send" | "remove" | "preview" | "edit" } | undefined
+    | {
+        id: string;
+        action: "send" | "remove" | "preview" | "edit" | "recover";
+      }
+    | undefined
   >(undefined);
+  // A recovered row keeps its place but loses its Recover button; focus
+  // moves to its Edit button instead of falling to the page.
+  const recovered = useRef<string | undefined>(undefined);
+  useLayoutEffect(() => {
+    const id = recovered.current;
+    const entry = entries.find((item) => item.id === id);
+    if (!id || entry?.interrupted) return;
+    recovered.current = undefined;
+    if (!entry || document.activeElement !== document.body) return;
+    // Edit first; Send when Edit is unavailable; else the composer, as when
+    // the row is left sending for another window's Outbox.
+    const action = (name: string) =>
+      section.current?.querySelector<HTMLButtonElement>(
+        `li[data-queue-entry="${CSS.escape(id)}"] button[data-queue-action="${name}"]:not(:disabled)`,
+      );
+    const next = action("edit") ?? action("send");
+    if (next) next.focus();
+    else focusComposer();
+  }, [entries, focusComposer]);
   useLayoutEffect(() => {
     if (
       !focused.current ||
@@ -77,7 +101,7 @@ export const QueuedFollowUps = memo(function QueuedFollowUps({
       )}
       <ol className={styles.list}>
         {entries.map((entry) => (
-          <li key={entry.id} className={styles.row}>
+          <li key={entry.id} className={styles.row} data-queue-entry={entry.id}>
             <div className={styles.content}>
               <QueuePreview
                 text={
@@ -88,16 +112,42 @@ export const QueuedFollowUps = memo(function QueuedFollowUps({
                   focused.current = { id: entry.id, action: "preview" };
                 }}
               />
+              {!!entry.message?.attachments.length && (
+                <p className="text-caption">
+                  {entry.message.attachments.length === 1
+                    ? "Attachment: "
+                    : "Attachments: "}
+                  {entry.message.attachments
+                    .map((attachment) => attachment.name)
+                    .join(", ")}
+                </p>
+              )}
               {entry.sending && !entry.error && (
                 <p className="text-caption">Sending…</p>
               )}
-              {entry.restored && !entry.sending && !entry.error && (
-                <p className="text-caption">
-                  {entry.predecessorRemoved
-                    ? "Paused because an earlier message was handled in another window. Send when ready."
-                    : "Saved before restart. Send when ready."}
+              {entry.sending && !entry.error && entry.deliveryNotice && (
+                <p role="alert" className="text-body-sm">
+                  {entry.deliveryNotice}
                 </p>
               )}
+              {entry.interrupted && !entry.sending && !entry.error && (
+                <p className="text-caption">
+                  Sending was interrupted. Check the conversation, then recover
+                  it to edit or send it again.
+                </p>
+              )}
+              {entry.restored &&
+                !entry.interrupted &&
+                !entry.sending &&
+                !entry.error && (
+                  <p className="text-caption">
+                    {entry.predecessorRemoved
+                      ? "Paused because an earlier message was handled in another window. Send when ready."
+                      : entry.recoveredSend
+                        ? "Recovered. Send when ready."
+                        : "Saved before restart. Send when ready."}
+                  </p>
+                )}
               {entry.error && (
                 <p role="alert" className="text-body-sm text-danger">
                   {entry.error}
@@ -120,6 +170,31 @@ export const QueuedFollowUps = memo(function QueuedFollowUps({
                   queue.remove(entry.id);
                 }}
               />
+              {entry.interrupted && !entry.sending && (
+                <IconButton
+                  data-queue-action="recover"
+                  onFocus={() => {
+                    focused.current = { id: entry.id, action: "recover" };
+                    // Another window's recovery also removes this button.
+                    recovered.current = entry.id;
+                  }}
+                  aria-label="Recover queued message"
+                  variant="subtle"
+                  size="xs"
+                  shape="round"
+                  disabled={disabled}
+                  icon={
+                    <ArrowCounterClockwiseIcon size={12} strokeWidth={2.5} />
+                  }
+                  // A failure is shown on the row, which stays interrupted.
+                  onClick={() => {
+                    // The row's own error reports a failure; its Recover
+                    // stays, so a later recovery still moves focus to Edit.
+                    recovered.current = entry.id;
+                    void queue.recover(entry.id).catch(() => {});
+                  }}
+                />
+              )}
               <IconButton
                 data-queue-action="edit"
                 onFocus={() => {
@@ -130,7 +205,11 @@ export const QueuedFollowUps = memo(function QueuedFollowUps({
                 size="xs"
                 shape="round"
                 disabled={
-                  disabled || entry.sending || !entry.message || !onEdit
+                  disabled ||
+                  entry.sending ||
+                  entry.interrupted ||
+                  !entry.message ||
+                  !onEdit
                 }
                 icon={<PencilSimpleIcon size={12} strokeWidth={2.5} />}
                 onClick={() => onEdit?.(entry.id)}
@@ -141,7 +220,9 @@ export const QueuedFollowUps = memo(function QueuedFollowUps({
                 onFocus={() => {
                   focused.current = { id: entry.id, action: "send" };
                 }}
-                disabled={disabled}
+                // Recover, or the Outbox, decides what an interrupted or
+                // sending row does next; a Send pressed meanwhile would not.
+                disabled={disabled || entry.interrupted || entry.sending}
                 send={(check) => queue.sendNow(entry.id, check)}
               />
             </div>

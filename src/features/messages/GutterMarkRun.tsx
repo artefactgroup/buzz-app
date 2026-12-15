@@ -6,6 +6,7 @@ import {
 } from "../conversation/GutterMark";
 import { SurfaceButton } from "../../shared/design-system/ui/SurfaceButton";
 import {
+  Fragment,
   useId,
   useLayoutEffect,
   useRef,
@@ -22,6 +23,12 @@ import { avatarMedia } from "../../shared/avatar-source";
 import { formatTime } from "../../shared/datetime";
 import { useMessageDensity } from "../../shared/theme/message-density";
 import { threadTitleText } from "./thread-title-line";
+import type {
+  GutterArrivalSide,
+  GutterArrivalState,
+} from "./gutter-arrival-preview";
+import type { ArrivalPauseSource } from "./use-gutter-arrival-preview";
+import { GutterArrivalCallout } from "./GutterArrivalCallout";
 import styles from "./GutterMarkRun.module.css";
 
 /** Text boxes at the edge of a compact row, rather than its full-width block.
@@ -265,6 +272,21 @@ const gutterOverflow = (
   faces: readonly ChannelMessage[],
 ) => rows.length - faces.length;
 
+export type GutterRunArrivalProps = Readonly<{
+  active?: GutterArrivalState | undefined;
+  exiting?: GutterArrivalState | undefined;
+  pulseSide?: GutterArrivalSide | undefined;
+  reducedMotion: boolean;
+  getProgress(): number;
+  subscribeProgress(listener: (ratio: number) => void): () => void;
+  onDismiss(): void;
+  onPauseChange(
+    source: ArrivalPauseSource,
+    paused: boolean,
+    version?: number,
+  ): void;
+}>;
+
 export function GutterMarkRun({
   rows,
   session,
@@ -279,10 +301,12 @@ export function GutterMarkRun({
   nextId,
   onReveal,
   gutterMarks,
+  arrival,
 }: {
   /** Place the mark and report whether its virtual neighbors have measured. */
   onReveal?(target: HTMLElement): boolean;
   gutterMarks?: ConversationExtensions["gutterMarks"] | undefined;
+  arrival?: GutterRunArrivalProps | undefined;
   rows: readonly ChannelMessage[];
   session: RelaySession;
   profiles: ReadonlyMap<string, Profile>;
@@ -310,6 +334,12 @@ export function GutterMarkRun({
   const dismissedHover = useRef<AbortController | undefined>(undefined);
   const trayId = useId();
   const opener = useRef<HTMLButtonElement>(null);
+  const leftMarkRef = useRef<HTMLButtonElement>(null);
+  const rightMarkRef = useRef<HTMLButtonElement>(null);
+  const hoveredMarks = useRef<{ left: boolean; right: boolean }>({
+    left: false,
+    right: false,
+  });
   const focusAfterCollapse = useRef(false);
   const name = (row: ChannelMessage) =>
     resolveName(
@@ -622,6 +652,43 @@ export function GutterMarkRun({
     setPreview(undefined);
     onToggle();
   };
+  const activeArrivalSide = !expanded ? arrival?.active?.side : undefined;
+  const activeArrivalVersion = !expanded ? arrival?.active?.version : undefined;
+  const onArrivalPauseChange = arrival?.onPauseChange;
+  // Seed mark hover/focus pause state when a new arrival opens on a mark that
+  // is already hovered or focused before the arrival landed.
+  useLayoutEffect(() => {
+    if (
+      !activeArrivalSide ||
+      activeArrivalVersion === undefined ||
+      !onArrivalPauseChange
+    )
+      return;
+    const mark =
+      activeArrivalSide === "left" ? leftMarkRef.current : rightMarkRef.current;
+    const markFocused =
+      !!mark &&
+      (document.activeElement === mark ||
+        mark.contains(document.activeElement));
+    const markHovered =
+      hoveredMarks.current[activeArrivalSide] ||
+      (() => {
+        try {
+          return !!mark?.matches(":hover");
+        } catch {
+          return false;
+        }
+      })();
+    if (markFocused)
+      onArrivalPauseChange("mark-focus", true, activeArrivalVersion);
+    if (markHovered)
+      onArrivalPauseChange("mark-hover", true, activeArrivalVersion);
+    return () => {
+      onArrivalPauseChange("mark-focus", false, activeArrivalVersion);
+      onArrivalPauseChange("mark-hover", false, activeArrivalVersion);
+    };
+  }, [activeArrivalSide, activeArrivalVersion, onArrivalPauseChange]);
+
   const first = rows[0];
   if (!first) return null;
   const updatesLabel = `${rows.length} ${rows.length === 1 ? "update" : "updates"}`;
@@ -658,115 +725,222 @@ export function GutterMarkRun({
         const contribution = matchingGutterMark(contributions, item);
         const faces = gutterFaces(items);
         const overflow = gutterOverflow(items, faces);
+        const activeArrival =
+          !expanded && arrival?.active?.side === side
+            ? arrival.active
+            : undefined;
+        const exitingArrival =
+          !expanded && arrival?.exiting?.side === side
+            ? arrival.exiting
+            : undefined;
+        const markRef = side === "left" ? leftMarkRef : rightMarkRef;
+        const arrivalRows = (state: GutterArrivalState) => {
+          const wanted = new Set(state.rowIds);
+          return items.filter((entry) => wanted.has(entry.id));
+        };
         return (
-          <PreviewCard
-            key={side}
-            className={styles.preview}
-            pointerActions
-            aria-label={
-              items.length === 1
-                ? `Thread by ${name(item)}`
-                : `${items.length} updates`
-            }
-            intent="gutter"
-            side={side === "left" ? "right" : "left"}
-            align="start"
-            open={!expanded && preview === side}
-            onOpenChange={(open, details) => {
-              if (open && (expanded || dismissedHover.current)) {
-                details.cancel();
-                return;
+          <Fragment key={side}>
+            <PreviewCard
+              className={styles.preview}
+              pointerActions
+              aria-label={
+                items.length === 1
+                  ? `Thread by ${name(item)}`
+                  : `${items.length} updates`
               }
-              setPreview(open ? side : undefined);
-            }}
-            trigger={
-              <SurfaceButton
-                type="button"
-                data-buzz-ui=""
-                data-gutter-side={side}
-                data-preview-message-id={
-                  expanded ? undefined : items.at(-1)?.id
+              intent="gutter"
+              side={side === "left" ? "right" : "left"}
+              align="start"
+              open={!expanded && !activeArrival && preview === side}
+              onOpenChange={(open, details) => {
+                if (
+                  open &&
+                  (expanded || dismissedHover.current || activeArrival)
+                ) {
+                  details.cancel();
+                  return;
                 }
-                className={styles.mark}
-                style={{ "--gutter-slide": `${gap[side]}px` } as CSSProperties}
-                aria-expanded={expanded}
-                aria-controls={expanded ? trayId : undefined}
-                aria-label={
-                  items.length === 1
-                    ? `${name(item)} ${contribution?.title ?? "thread"}: ${title(item)}`
-                    : `${items.length} updates`
-                }
-                onClick={(event) => {
-                  opener.current = event.currentTarget;
-                  if ((event.metaKey || event.ctrlKey) && items.length === 1) {
-                    setPreview(undefined);
-                    openRow(item);
-                    return;
-                  }
-                  if (expanded) {
-                    collapse(event.detail > 0 ? event : undefined);
-                    return;
-                  }
-                  setPreview(undefined);
-                  onToggle();
-                }}
-              >
-                <span className={styles.faces} aria-hidden="true">
-                  {faces.map((row) => (
-                    <span key={row.id} className={styles.face}>
-                      {avatar(row, "fill")}
-                    </span>
-                  ))}
-                </span>
-                {items.length === 1 && (
-                  <span className={styles.badge} aria-hidden="true">
-                    <GutterMarkBadge mark={contribution} />
-                  </span>
-                )}
-                {overflow > 0 && (
-                  <span className={styles.count} aria-hidden="true">
-                    +{overflow}
-                  </span>
-                )}
-              </SurfaceButton>
-            }
-          >
-            {items.map((row) => {
-              const mark = matchingGutterMark(contributions, row);
-              return (
+                setPreview(open ? side : undefined);
+              }}
+              trigger={
                 <SurfaceButton
-                  key={row.id}
+                  ref={markRef}
                   type="button"
-                  tabIndex={-1}
-                  className={styles.previewRow}
-                  aria-label={`${mark?.open ? mark.title : "Open thread"}: ${title(row)} by ${name(row)}`}
-                  onClick={() => {
-                    // Thread navigation remembers the opener for return focus.
-                    root.current
-                      ?.querySelector<HTMLButtonElement>(
-                        `[data-gutter-side="${side}"]`,
-                      )
-                      ?.focus({ preventScroll: true });
+                  data-buzz-ui=""
+                  data-gutter-side={side}
+                  data-arrival-pulse={
+                    arrival?.pulseSide === side ? "" : undefined
+                  }
+                  data-preview-message-id={
+                    expanded ? undefined : items.at(-1)?.id
+                  }
+                  className={styles.mark}
+                  style={
+                    { "--gutter-slide": `${gap[side]}px` } as CSSProperties
+                  }
+                  aria-expanded={expanded}
+                  aria-controls={expanded ? trayId : undefined}
+                  aria-label={
+                    items.length === 1
+                      ? `${name(item)} ${contribution?.title ?? "thread"}: ${title(item)}`
+                      : `${items.length} updates`
+                  }
+                  onPointerEnter={() => {
+                    hoveredMarks.current[side] = true;
+                    if (activeArrival)
+                      arrival?.onPauseChange(
+                        "mark-hover",
+                        true,
+                        activeArrival.version,
+                      );
+                  }}
+                  onPointerLeave={() => {
+                    hoveredMarks.current[side] = false;
+                    if (activeArrival)
+                      arrival?.onPauseChange(
+                        "mark-hover",
+                        false,
+                        activeArrival.version,
+                      );
+                  }}
+                  onFocus={() => {
+                    if (activeArrival)
+                      arrival?.onPauseChange(
+                        "mark-focus",
+                        true,
+                        activeArrival.version,
+                      );
+                  }}
+                  onBlur={() => {
+                    if (activeArrival)
+                      arrival?.onPauseChange(
+                        "mark-focus",
+                        false,
+                        activeArrival.version,
+                      );
+                  }}
+                  onClick={(event) => {
+                    opener.current = event.currentTarget;
+                    if (activeArrival) arrival?.onDismiss();
+                    if (
+                      (event.metaKey || event.ctrlKey) &&
+                      items.length === 1
+                    ) {
+                      setPreview(undefined);
+                      openRow(item);
+                      return;
+                    }
+                    if (expanded) {
+                      collapse(event.detail > 0 ? event : undefined);
+                      return;
+                    }
                     setPreview(undefined);
-                    openRow(row);
+                    onToggle();
                   }}
                 >
-                  {avatar(row, "tiny")}
-                  <span className={styles.previewBadge} aria-hidden="true">
-                    <GutterMarkBadge mark={mark} />
+                  <span className={styles.faces} aria-hidden="true">
+                    {faces.map((row) => (
+                      <span key={row.id} className={styles.face}>
+                        {avatar(row, "fill")}
+                      </span>
+                    ))}
                   </span>
-                  <span className={styles.previewTitle}>{title(row)}</span>
-                  <span className={styles.previewTime}>
-                    {formatTime(row.createdAt)}
-                  </span>
+                  {items.length === 1 && (
+                    <span className={styles.badge} aria-hidden="true">
+                      <GutterMarkBadge mark={contribution} />
+                    </span>
+                  )}
+                  {overflow > 0 && (
+                    <span className={styles.count} aria-hidden="true">
+                      +{overflow}
+                    </span>
+                  )}
                 </SurfaceButton>
-              );
-            })}
-          </PreviewCard>
+              }
+            >
+              {items.map((row) => {
+                const mark = matchingGutterMark(contributions, row);
+                return (
+                  <SurfaceButton
+                    key={row.id}
+                    type="button"
+                    tabIndex={-1}
+                    className={styles.previewRow}
+                    aria-label={`${mark?.open ? mark.title : "Open thread"}: ${title(row)} by ${name(row)}`}
+                    onClick={() => {
+                      // Thread navigation remembers the opener for return focus.
+                      root.current
+                        ?.querySelector<HTMLButtonElement>(
+                          `[data-gutter-side="${side}"]`,
+                        )
+                        ?.focus({ preventScroll: true });
+                      setPreview(undefined);
+                      openRow(row);
+                    }}
+                  >
+                    {avatar(row, "tiny")}
+                    <span className={styles.previewBadge} aria-hidden="true">
+                      <GutterMarkBadge mark={mark} />
+                    </span>
+                    <span className={styles.previewTitle}>{title(row)}</span>
+                    <span className={styles.previewTime}>
+                      {formatTime(row.createdAt)}
+                    </span>
+                  </SurfaceButton>
+                );
+              })}
+            </PreviewCard>
+            {arrival &&
+              [
+                activeArrival
+                  ? { state: activeArrival, interactive: true as const }
+                  : null,
+                exitingArrival
+                  ? { state: exitingArrival, interactive: false as const }
+                  : null,
+              ]
+                .filter(
+                  (
+                    entry,
+                  ): entry is {
+                    state: GutterArrivalState;
+                    interactive: boolean;
+                  } => entry !== null,
+                )
+                .map(({ state, interactive }) => (
+                  <GutterArrivalCallout
+                    key={`arrival:${state.version}`}
+                    version={state.version}
+                    anchorRef={markRef}
+                    side={side}
+                    phase={state.phase}
+                    rows={arrivalRows(state)}
+                    contributions={contributions}
+                    session={session}
+                    profiles={profiles}
+                    agentPubkeys={agentPubkeys}
+                    resolveName={resolveName}
+                    initialProgress={interactive ? arrival.getProgress() : 0}
+                    subscribeProgress={
+                      interactive ? arrival.subscribeProgress : undefined
+                    }
+                    reducedMotion={arrival.reducedMotion}
+                    interactive={interactive}
+                    onOpenRow={openRow}
+                    onDismiss={arrival.onDismiss}
+                    onPauseChange={arrival.onPauseChange}
+                  />
+                ))}
+          </Fragment>
         );
       })}
       {expanded && (
-        <section id={trayId} className={styles.tray} aria-label={updatesLabel}>
+        <section
+          id={trayId}
+          className={styles.tray}
+          data-gutter-tray=""
+          aria-label={updatesLabel}
+        >
           {rows.map((row) => (
             <div key={row.id}>{renderHistory(row, titleOpener(row.id))}</div>
           ))}

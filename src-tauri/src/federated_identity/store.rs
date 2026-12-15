@@ -682,6 +682,11 @@ fn root_for(me: bool) -> Result<PathBuf, &'static str> {
         .ok_or("storage-unavailable")
 }
 
+/// The index beside app data in the user data folder `data`.
+pub(crate) fn root_in(data: &Path) -> PathBuf {
+    data.join(format!(".{}", service()))
+}
+
 /// Called before the existing boot owner deletes the human key or opens a WebView.
 pub(crate) fn remove_all(root: PathBuf) -> Result<(), String> {
     let entries = match fs::read_dir(&root) {

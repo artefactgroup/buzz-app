@@ -464,6 +464,8 @@ export function WorkspaceSettings({
   };
   return (
     <ChatSettingsDialog
+      // Loading the form must not move Cancel out from under the pointer.
+      height="stable-tall"
       finalFocus={finalFocus}
       close={close}
       dirty={

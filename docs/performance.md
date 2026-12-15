@@ -4,8 +4,7 @@
 channel, scrolling, opening a thread, and keeping up with background traffic.
 It drives the production app with the [browser test](browser-testing.md)
 fixture, so the backend is modeled and local. It reports numbers; no case
-fails on timing. CI runs every case once as a smoke check, without thresholds,
-and `pnpm test` doesn't run them.
+fails on timing. They run on demand; neither CI nor `pnpm test` runs them.
 
 ## Run
 

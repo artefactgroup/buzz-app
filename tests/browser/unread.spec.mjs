@@ -588,18 +588,28 @@ test.describe("local receipt reserve", () => {
         )
         .toBe(true);
     await ready();
+    const pressured = new Set();
     while (true) {
-      const more = await page.evaluate(async () => {
-        const { channels, unread } = window.fixtureRelay.snapshot().session;
-        const view = channels.window("beta");
-        const reading = unread.reading("beta");
-        try {
-          for (const row of view.rows) await reading.observe([row.id]);
-        } finally {
-          reading.dispose();
-        }
-        return view.hasMore;
+      const { more, ids: betaIds } = await page.evaluate(() => {
+        const view = window.fixtureRelay
+          .snapshot()
+          .session.channels.window("beta");
+        return {
+          more: view.hasMore,
+          ids: view.rows.map((row) => row.id),
+        };
       });
+      const fresh = betaIds.filter((id) => !pressured.has(id));
+      for (const id of fresh) pressured.add(id);
+      if (fresh.length) {
+        await page.evaluate(
+          (ids) =>
+            window.fixtureRelay
+              .snapshot()
+              .session.unread.markCapturedMessagesRead(ids),
+          fresh,
+        );
+      }
       if (!more) break;
       const pending = app.pending.length;
       await page.evaluate(() =>

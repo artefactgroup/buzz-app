@@ -451,6 +451,7 @@ function applied({
         ({
           snapshot: () => ({
             status: "ready",
+            viewer: "a".repeat(64),
             session: {
               channels: {
                 list: () => ({ channels: channels ?? [] }),

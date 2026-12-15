@@ -467,10 +467,9 @@ test("thread buttons show observed unread independently, clear only after readin
   await expect
     .poll(async () => (await channelUnread(page, "alpha")).threads)
     .toBe(2);
-  await expect(alpha.getByText("Alpha", { exact: true })).not.toHaveCSS(
-    "font-weight",
-    "600",
-  );
+  await expect(
+    alpha.locator("xpath=ancestor::*[@data-channel-sidebar-row]"),
+  ).not.toHaveAttribute("data-ordinary", "true");
   await openChannelDetails(page);
   await page.getByText("Diagnostics", { exact: true }).click();
   await page
@@ -920,8 +919,12 @@ test("a line placed just short of the latest reply stays in view", async ({
   const reopen = async () => {
     for (let index = 0; index < 6; index++) app.reply(root.id);
     await expect(button).toHaveAccessibleName(/Observed unread replies/);
-    await virtuaIdle(page);
-    await button.click();
+    // The shorter viewport can leave the button clipped by the timeline's
+    // edge, and the click's own scroll would land in Virtua's pointer hold.
+    await button.evaluate((element) =>
+      element.scrollIntoView({ block: "center" }),
+    );
+    await clickRow(page, button);
     await expect(line).toBeVisible();
     await expect(history).not.toHaveAttribute("data-positioning");
     return measure();
@@ -1022,10 +1025,9 @@ test("channel bottom quiets ordinary replies newer than the latest top-level mes
   await page
     .getByRole("textbox", { name: "Message #Alpha", exact: true })
     .focus();
-  await expect(alpha.getByText("Alpha", { exact: true })).toHaveCSS(
-    "font-weight",
-    "400",
-  );
+  await expect(
+    alpha.locator("xpath=ancestor::*[@data-channel-sidebar-row]"),
+  ).not.toHaveAttribute("data-ordinary", "true");
   await expect(button).toHaveAccessibleName(/Observed unread replies/);
 });
 

@@ -4,7 +4,7 @@
   "apiVersion": 1,
   "description": "View GitHub repositories, issues, and commits, and merge pull requests.",
   "discovery": {
-    "category": "developer-tools-and-integrations",
+    "category": "engineering",
     "tags": ["code"]
   },
   "host": {

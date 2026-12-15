@@ -647,7 +647,9 @@ for (const reading of [false, true, "exact"])
         )
         .toBe(2);
       await expect(history).not.toHaveAttribute("data-positioning");
-      await expect(held).toBeInViewport({ ratio: 1 });
+      await expect(reading === "exact" ? child : newest).toBeInViewport({
+        ratio: 1,
+      });
       await expect(child).toBeVisible();
       await expect(
         history.getByText("Earlier reply unavailable in loaded history."),
@@ -655,7 +657,7 @@ for (const reading of [false, true, "exact"])
       if (reading === true) {
         // The reader leaves the newest reply for the child.
         await history.evaluate((el) => {
-          el.scrollTop -= 120;
+          el.scrollTop -= 240;
         });
       }
       if (reading) {

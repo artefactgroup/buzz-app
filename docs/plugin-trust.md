@@ -1,6 +1,6 @@
 # Plugin trust
 
-Buzz verifies every supplied [NIP-PS](nips/NIP-PS.md) signature. Unsigned plugins
+Buzz verifies every supplied [NIP-PS](https://github.com/block/buzz/blob/main/docs/nips/NIP-PS.md) signature. Unsigned plugins
 can run by default unless `BUZZ_REQUIRE_PLUGIN_SIGNATURES=1` is set. A plugin
 trust file requires signatures and limits external plugins to
 publishers you register. It can also allow **self-developed** plugins: ones signed
@@ -33,6 +33,10 @@ their publisher is trusted.
 The file is local configuration, not a secret. Anything that can write the app data
 folder can change it, including an agent or plugin running as you; it protects against
 installing code from unexpected publishers, not against software already running.
+
+Saved plugin credentials follow the same limit: they're entered in a private window
+whose contents plugins can't read or change, but a plugin that runs can still move or
+close that window and act as you within Buzz.
 
 ## Schema (version 1)
 

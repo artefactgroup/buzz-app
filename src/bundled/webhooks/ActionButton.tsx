@@ -56,6 +56,7 @@ export function ActionButton({
   revision,
   label,
   name,
+  preview = false,
   run,
 }: {
   id: string;
@@ -63,18 +64,21 @@ export function ActionButton({
   label: string;
   /** The accessible name, where the label alone doesn't say what it acts on. */
   name?: string | undefined;
+  preview?: boolean;
   run?: RunAction | undefined;
 }) {
   const { state, error } = useSyncExternalStore(subscribe, () =>
     read(id, revision),
   );
-  const status = !run
-    ? "Needs Buzz desktop."
-    : state === "pending"
-      ? "Applying action…"
-      : state === "done"
-        ? "Action applied."
-        : error?.message;
+  const status = preview
+    ? undefined
+    : !run
+      ? "Needs Buzz desktop."
+      : state === "pending"
+        ? "Applying action…"
+        : state === "done"
+          ? "Action applied."
+          : error?.message;
   return (
     <div className={styles.actionItem}>
       <Button
@@ -83,7 +87,7 @@ export function ActionButton({
         size="sm"
         aria-label={name}
         loading={state === "pending"}
-        disabled={!run || state === "done"}
+        disabled={preview || !run || state === "done"}
         onClick={() => run && void activate(id, revision, run)}
       >
         {label}

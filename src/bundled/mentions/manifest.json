@@ -4,7 +4,7 @@
   "apiVersion": 1,
   "description": "Find and mention people, agents, and teams while composing.",
   "discovery": {
-    "category": "communication",
+    "category": "messaging",
     "tags": ["Essentials", "messaging", "people"]
   }
 }
