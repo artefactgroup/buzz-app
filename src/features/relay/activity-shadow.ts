@@ -1,0 +1,450 @@
+/**
+ * Shadow comparison between NIP-RS local unread state and the relay's
+ * `/buzz/v1` activity rows. Outputs counts only (no conversation or message
+ * identifiers), debounced on store/base changes, counting a mismatch only
+ * after it persists for 30 s and survives a `since` read.
+ */
+
+import type { ActivityRow } from "./activity-api";
+import type { ActivityState, ActivityStore } from "./activity-store";
+import { rowUnread, type UnreadCapability } from "./unread";
+
+export const SHADOW_SCOPES = [
+  "channel",
+  "dm",
+  "solo",
+  "attention",
+  "thread",
+  "badge",
+] as const;
+
+export type ShadowScope = (typeof SHADOW_SCOPES)[number];
+export type ShadowDirection = "relayOnly" | "nipRsOnly";
+
+export type ShadowMismatchCounts = Readonly<Record<ShadowDirection, number>>;
+
+export type ShadowSummary = Readonly<{
+  compared: Readonly<Record<ShadowScope, number>>;
+  mismatch: Readonly<Record<ShadowScope, ShadowMismatchCounts>>;
+}>;
+
+export type ShadowMember = Readonly<{
+  id: string;
+  kind: "channel" | "dm" | "solo";
+  muted: boolean;
+}>;
+
+export type ShadowBase = Pick<UnreadCapability, "snapshot" | "activity">;
+export type ShadowRelayState = Pick<ActivityState, "rows" | "totals">;
+
+export const SHADOW_DEBOUNCE_MS = 2_000;
+export const SHADOW_PERSISTENCE_MS = 30_000;
+
+type DiffEntry = Readonly<{
+  key: string;
+  scope: ShadowScope;
+  direction: ShadowDirection;
+}>;
+
+type MutableCounts = Record<ShadowScope, number>;
+type MutableMismatch = Record<ShadowScope, Record<ShadowDirection, number>>;
+
+function zeroCompared(): MutableCounts {
+  return { channel: 0, dm: 0, solo: 0, attention: 0, thread: 0, badge: 0 };
+}
+
+function zeroMismatch(): MutableMismatch {
+  return {
+    channel: { relayOnly: 0, nipRsOnly: 0 },
+    dm: { relayOnly: 0, nipRsOnly: 0 },
+    solo: { relayOnly: 0, nipRsOnly: 0 },
+    attention: { relayOnly: 0, nipRsOnly: 0 },
+    thread: { relayOnly: 0, nipRsOnly: 0 },
+    badge: { relayOnly: 0, nipRsOnly: 0 },
+  };
+}
+
+export function freezeShadowSummary(
+  compared: Record<ShadowScope, number>,
+  mismatch: Record<ShadowScope, Record<ShadowDirection, number>>,
+): ShadowSummary {
+  return Object.freeze({
+    compared: Object.freeze({ ...compared }),
+    mismatch: Object.freeze({
+      channel: Object.freeze({ ...mismatch.channel }),
+      dm: Object.freeze({ ...mismatch.dm }),
+      solo: Object.freeze({ ...mismatch.solo }),
+      attention: Object.freeze({ ...mismatch.attention }),
+      thread: Object.freeze({ ...mismatch.thread }),
+      badge: Object.freeze({ ...mismatch.badge }),
+    }),
+  });
+}
+
+const EMPTY_SUMMARY = freezeShadowSummary(zeroCompared(), zeroMismatch());
+
+export const emptyShadowSummary = (): ShadowSummary => EMPTY_SUMMARY;
+
+export function equalShadowSummary(
+  a: ShadowSummary,
+  b: ShadowSummary,
+): boolean {
+  for (const scope of SHADOW_SCOPES) {
+    if (
+      a.compared[scope] !== b.compared[scope] ||
+      a.mismatch[scope].relayOnly !== b.mismatch[scope].relayOnly ||
+      a.mismatch[scope].nipRsOnly !== b.mismatch[scope].nipRsOnly
+    )
+      return false;
+  }
+  return true;
+}
+
+export function sumShadowSummaries(
+  summaries: Iterable<ShadowSummary>,
+): ShadowSummary {
+  const compared = zeroCompared();
+  const mismatch = zeroMismatch();
+  for (const summary of summaries) {
+    for (const scope of SHADOW_SCOPES) {
+      compared[scope] += summary.compared[scope];
+      mismatch[scope].relayOnly += summary.mismatch[scope].relayOnly;
+      mismatch[scope].nipRsOnly += summary.mismatch[scope].nipRsOnly;
+    }
+  }
+  return freezeShadowSummary(compared, mismatch);
+}
+
+function diffUnread(
+  base: ShadowBase,
+  relayRows: ShadowRelayState,
+  members: readonly ShadowMember[],
+): { compared: MutableCounts; entries: DiffEntry[] } {
+  const compared = zeroCompared();
+  const entries: DiffEntry[] = [];
+
+  const conversations = new Map<string, ActivityRow>();
+  const threads: ActivityRow[] = [];
+  for (const row of relayRows.rows.values()) {
+    if (row.kind === "thread") threads.push(row);
+    else conversations.set(row.channelId, row);
+  }
+
+  const memberIds = new Set<string>();
+  let baseBadgeUnread = false;
+  let baseBadgeAttention = 0;
+
+  for (const member of members) {
+    memberIds.add(member.id);
+    const snap = base.snapshot({ kind: "channel", channelId: member.id });
+    const row = conversations.get(member.id);
+    const localUnread = rowUnread(snap, member.kind === "dm", member.muted);
+    const localAttentionCount = (snap.row ?? snap).attentionCount ?? 0;
+    const localAttention = localAttentionCount > 0;
+
+    if (localUnread) baseBadgeUnread = true;
+    baseBadgeAttention += localAttentionCount;
+
+    const relayUnread = row ? (row.muted ? localAttention : row.unread) : false;
+    const relayAttention =
+      member.kind === "dm" || member.kind === "solo"
+        ? row
+          ? row.muted
+            ? localAttention
+            : row.unread
+          : false
+        : row
+          ? (row.unread || row.muted) && localAttention
+          : false;
+
+    compared[member.kind]++;
+    if (relayUnread !== localUnread) {
+      entries.push({
+        key: `${member.kind}:${member.id}`,
+        scope: member.kind,
+        direction: relayUnread ? "relayOnly" : "nipRsOnly",
+      });
+    }
+
+    compared.attention++;
+    if (relayAttention !== localAttention) {
+      entries.push({
+        key: `attention:${member.id}`,
+        scope: "attention",
+        direction: relayAttention ? "relayOnly" : "nipRsOnly",
+      });
+    }
+  }
+
+  const activityByChannel = new Map<string, ReadonlySet<string>>();
+  const unreadThreadsIn = (channelId: string) => {
+    let set = activityByChannel.get(channelId);
+    if (!set) {
+      const items = base.activity(channelId).items ?? [];
+      set = new Set(
+        items
+          .filter((item) => item.unreadCount > 0 || !!item.marked)
+          .map((item) => item.rootId),
+      );
+      activityByChannel.set(channelId, set);
+    }
+    return set;
+  };
+
+  for (const row of threads) {
+    if (!memberIds.has(row.channelId)) continue;
+    compared.thread++;
+    const localThreadUnread = unreadThreadsIn(row.channelId).has(row.id);
+    const relayThreadUnread = !row.muted && row.unread;
+    if (relayThreadUnread !== localThreadUnread) {
+      entries.push({
+        key: `thread:${row.channelId}:${row.id}`,
+        scope: "thread",
+        direction: relayThreadUnread ? "relayOnly" : "nipRsOnly",
+      });
+    }
+  }
+
+  if (relayRows.totals !== null) {
+    compared.badge = 1;
+    const { totals } = relayRows;
+    const relayBadgeAttention =
+      totals.dm + totals.solo + totals.thread + totals.mention;
+    const relayBadgeUnread = relayBadgeAttention + totals.channel > 0;
+    if (
+      relayBadgeUnread !== baseBadgeUnread ||
+      relayBadgeAttention !== baseBadgeAttention
+    ) {
+      const direction: ShadowDirection =
+        relayBadgeUnread && !baseBadgeUnread
+          ? "relayOnly"
+          : baseBadgeUnread && !relayBadgeUnread
+            ? "nipRsOnly"
+            : relayBadgeAttention > baseBadgeAttention
+              ? "relayOnly"
+              : "nipRsOnly";
+      entries.push({ key: "badge", scope: "badge", direction });
+    }
+  }
+
+  return { compared, entries };
+}
+
+/** Pure point-in-time comparison between NIP-RS base unread state and relay
+ * `/buzz/v1` activity rows for `members`. Returns counts only, with no IDs. */
+export function compareUnread(
+  base: ShadowBase,
+  relayRows: ShadowRelayState,
+  members: readonly ShadowMember[],
+): ShadowSummary {
+  const { compared, entries } = diffUnread(base, relayRows, members);
+  const mismatch = zeroMismatch();
+  for (const entry of entries) mismatch[entry.scope][entry.direction]++;
+  return freezeShadowSummary(compared, mismatch);
+}
+
+export type ShadowComparerOptions = Readonly<{
+  base: ShadowBase & Pick<UnreadCapability, "subscribe" | "subscribeActivity">;
+  store: Pick<
+    ActivityStore,
+    "snapshot" | "subscribe" | "sinceReadStarted" | "sinceReadCompleted"
+  >;
+  members: () => readonly ShadowMember[];
+  subscribeMembers: (listener: () => void) => () => void;
+  subscribePreferences?: (listener: () => void) => () => void;
+  now?: () => number;
+}>;
+
+export type ShadowComparer = Readonly<{
+  snapshot: () => ShadowSummary;
+  subscribe: (listener: () => void) => () => void;
+  dispose: () => void;
+}>;
+
+type TrackedMismatch = {
+  scope: ShadowScope;
+  direction: ShadowDirection;
+  firstSeenAt: number;
+  seenAtRead: number;
+  confirmed: boolean;
+};
+
+/** Debounced (2 s) shadow comparer that counts a mismatch only once it lasts
+ * 30 s and survives a `since` read started after it was first observed. */
+export function createShadowComparer({
+  base,
+  store,
+  members,
+  subscribeMembers,
+  subscribePreferences,
+  now = Date.now,
+}: ShadowComparerOptions): ShadowComparer {
+  let closed = false;
+  let summary: ShadowSummary = emptyShadowSummary();
+  const pending = new Map<string, TrackedMismatch>();
+  const listeners = new Set<() => void>();
+  const channelStops = new Map<string, () => void>();
+  const activityStops = new Map<string, () => void>();
+  let debounceTimer: ReturnType<typeof setTimeout> | undefined;
+  let persistTimer: ReturnType<typeof setTimeout> | undefined;
+
+  const publish = (next: ShadowSummary) => {
+    if (equalShadowSummary(summary, next)) return;
+    summary = next;
+    for (const listener of [...listeners]) listener();
+  };
+
+  const evaluate = () => {
+    clearTimeout(debounceTimer);
+    debounceTimer = undefined;
+    if (closed) return;
+    const state = store.snapshot();
+    if (state.status !== "ready" && state.status !== "stale") {
+      pending.clear();
+      clearTimeout(persistTimer);
+      persistTimer = undefined;
+      publish(emptyShadowSummary());
+      return;
+    }
+
+    const { compared, entries } = diffUnread(base, state, members());
+    const t = now();
+    const started = store.sinceReadStarted;
+    const completed = store.sinceReadCompleted;
+
+    const active = new Set<string>();
+    for (const entry of entries) {
+      active.add(entry.key);
+      const existing = pending.get(entry.key);
+      if (!existing || existing.direction !== entry.direction) {
+        pending.set(entry.key, {
+          scope: entry.scope,
+          direction: entry.direction,
+          firstSeenAt: t,
+          seenAtRead: started,
+          confirmed: false,
+        });
+      } else if (
+        !existing.confirmed &&
+        t - existing.firstSeenAt >= SHADOW_PERSISTENCE_MS &&
+        completed > existing.seenAtRead
+      ) {
+        existing.confirmed = true;
+      }
+    }
+    for (const key of pending.keys()) {
+      if (!active.has(key)) pending.delete(key);
+    }
+
+    const mismatch = zeroMismatch();
+    let nextWait: number | undefined;
+    for (const tracked of pending.values()) {
+      if (tracked.confirmed) {
+        mismatch[tracked.scope][tracked.direction]++;
+      } else if (completed > tracked.seenAtRead) {
+        const remaining = Math.max(
+          1,
+          tracked.firstSeenAt + SHADOW_PERSISTENCE_MS - t,
+        );
+        nextWait =
+          nextWait === undefined ? remaining : Math.min(nextWait, remaining);
+      }
+    }
+
+    clearTimeout(persistTimer);
+    persistTimer =
+      nextWait !== undefined
+        ? setTimeout(() => {
+            persistTimer = undefined;
+            evaluate();
+          }, nextWait)
+        : undefined;
+
+    publish(freezeShadowSummary(compared, mismatch));
+  };
+
+  const schedule = () => {
+    if (closed || debounceTimer !== undefined) return;
+    debounceTimer = setTimeout(evaluate, SHADOW_DEBOUNCE_MS);
+  };
+
+  /** Subscribe to thread activity only for member channels that have relay
+   * thread rows, avoiding eager thread projection on every channel. */
+  const syncActivitySubscriptions = () => {
+    if (closed) return;
+    const needed = new Set<string>();
+    for (const row of store.snapshot().rows.values()) {
+      if (row.kind === "thread" && channelStops.has(row.channelId))
+        needed.add(row.channelId);
+    }
+    for (const [id, stop] of activityStops) {
+      if (needed.has(id)) continue;
+      stop();
+      activityStops.delete(id);
+    }
+    for (const channelId of needed) {
+      if (activityStops.has(channelId)) continue;
+      activityStops.set(channelId, base.subscribeActivity(channelId, schedule));
+    }
+  };
+
+  const syncChannels = () => {
+    if (closed) return;
+    const current = new Set(members().map((member) => member.id));
+    for (const [id, stop] of channelStops) {
+      if (current.has(id)) continue;
+      stop();
+      channelStops.delete(id);
+    }
+    for (const channelId of current) {
+      if (channelStops.has(channelId)) continue;
+      channelStops.set(
+        channelId,
+        base.subscribe({ kind: "channel", channelId }, schedule),
+      );
+    }
+    syncActivitySubscriptions();
+    schedule();
+  };
+
+  const onStore = () => {
+    syncActivitySubscriptions();
+    schedule();
+  };
+
+  const stopStore = store.subscribe(onStore);
+  const stopPreferences = subscribePreferences?.(schedule) ?? (() => {});
+  const stopMembers = subscribeMembers(syncChannels);
+  syncChannels();
+
+  return {
+    snapshot: () => summary,
+    subscribe(listener) {
+      if (closed) return () => {};
+      const call = () => {
+        try {
+          listener();
+        } catch (error) {
+          (globalThis.reportError ?? console.error)(error);
+        }
+      };
+      listeners.add(call);
+      return () => void listeners.delete(call);
+    },
+    dispose() {
+      if (closed) return;
+      closed = true;
+      clearTimeout(debounceTimer);
+      clearTimeout(persistTimer);
+      stopStore();
+      stopPreferences();
+      stopMembers();
+      for (const stop of channelStops.values()) stop();
+      channelStops.clear();
+      for (const stop of activityStops.values()) stop();
+      activityStops.clear();
+      pending.clear();
+      listeners.clear();
+    },
+  };
+}

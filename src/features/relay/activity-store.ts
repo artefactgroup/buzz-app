@@ -279,6 +279,10 @@ export class ActivityStore {
   private reading: Promise<void> | undefined;
   private again = false;
   private closed = false;
+  /** Monotonic sequence numbers for `since` reads that started and completed
+   * without a reset, used by shadow persistence checks. */
+  private sinceStarted = 0;
+  private sinceCompleted = 0;
   /** Bumped by `clear`, so a read or write begun before it is dropped. */
   private epoch = 0;
   private carried: boolean;
@@ -327,6 +331,14 @@ export class ActivityStore {
 
   get droppedHeldCount() {
     return this.heldDropped;
+  }
+
+  get sinceReadStarted() {
+    return this.sinceStarted;
+  }
+
+  get sinceReadCompleted() {
+    return this.sinceCompleted;
   }
 
   /** Opens or closes the carryover write gate; flushes held intents once both
@@ -417,13 +429,14 @@ export class ActivityStore {
    * fresh one from page one. */
   private async readOnce(list: ActivityList) {
     if (list.marker !== null) {
+      const seq = ++this.sinceStarted;
       const page = await this.readPage({ since: list.marker });
       if (!page.reset) {
         list.apply(page);
-        return list;
+        return { list, sinceSeq: seq };
       }
     }
-    return this.fill();
+    return { list: await this.fill(), sinceSeq: undefined };
   }
 
   private failed(error: unknown) {
@@ -443,10 +456,11 @@ export class ActivityStore {
   private async readAndApply() {
     const epoch = this.epoch;
     try {
-      const next = await this.readOnce(this.list);
+      const { list: next, sinceSeq } = await this.readOnce(this.list);
       // Cleared or closed meanwhile: this read was for what came before.
       if (this.closed || epoch !== this.epoch) return;
       this.list = next;
+      if (sinceSeq !== undefined) this.sinceCompleted = sinceSeq;
       this.failures = 0;
       this.retryAt = 0;
       this.status = "ready";

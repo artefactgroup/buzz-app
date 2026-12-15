@@ -1,0 +1,528 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { ActivityRow, ActivityTotals } from "./activity-api";
+import {
+  CHANNEL,
+  conversationRow,
+  DM,
+  firstPage,
+  memoryStorage,
+  ROOT,
+  scriptedRelay,
+  threadRow,
+  totals,
+} from "./activity-relay-fixture";
+import {
+  compareUnread,
+  createShadowComparer,
+  SHADOW_DEBOUNCE_MS,
+  SHADOW_PERSISTENCE_MS,
+  type ShadowBase,
+  type ShadowMember,
+  type ShadowRelayState,
+} from "./activity-shadow";
+import { createActivityStore } from "./activity-store";
+import type {
+  ThreadActivitySnapshot,
+  UnreadCapability,
+  UnreadSnapshot,
+} from "./unread";
+
+afterEach(() => {
+  vi.useRealTimers();
+});
+
+const SOLO = "solo-1";
+
+function row(
+  kind: ActivityRow["kind"],
+  id: string,
+  channelId: string,
+  unread: boolean,
+  muted = false,
+): ActivityRow {
+  return {
+    kind,
+    id,
+    channelId,
+    ...(kind === "thread" ? { rootId: id } : {}),
+    at: 100,
+    preview: null,
+    unread,
+    muted,
+  };
+}
+
+function snap(
+  channelId: string,
+  observedCount: number,
+  attentionCount = 0,
+): UnreadSnapshot {
+  return {
+    target: { kind: "channel", channelId },
+    observedCount,
+    attentionCount,
+    coverage: "observed",
+    freshness: "observed",
+    manual: "none",
+    row: {
+      observedCount,
+      attentionCount,
+      threadCount: 0,
+      markedCount: 0,
+    },
+  };
+}
+
+function makeBase(
+  snapshots: Record<string, UnreadSnapshot>,
+  threads: Record<
+    string,
+    readonly { rootId: string; unreadCount: number }[]
+  > = {},
+): ShadowBase {
+  return {
+    snapshot: (target) =>
+      snapshots[target.channelId] ?? snap(target.channelId, 0, 0),
+    activity: (channelId): ThreadActivitySnapshot => ({
+      channelId,
+      coverage: "observed",
+      freshness: "observed",
+      items: (threads[channelId] ?? []).map((item) => ({
+        channelId,
+        rootId: item.rootId,
+        latestMessageId: item.rootId,
+        authorId: "author",
+        createdAt: 1,
+        preview: "",
+        unreadCount: item.unreadCount,
+      })),
+    }),
+  };
+}
+
+function relayState(
+  rows: readonly ActivityRow[],
+  t: ActivityTotals | null = null,
+): ShadowRelayState {
+  return {
+    rows: new Map(rows.map((r) => [`${r.kind}:${r.id}`, r])),
+    totals: t,
+  };
+}
+
+describe("compareUnread", () => {
+  it.each([
+    {
+      name: "all scopes agree",
+      members: [
+        { id: CHANNEL, kind: "channel", muted: false },
+        { id: DM, kind: "dm", muted: false },
+        { id: SOLO, kind: "solo", muted: false },
+      ] satisfies ShadowMember[],
+      base: makeBase(
+        {
+          [CHANNEL]: snap(CHANNEL, 2, 0),
+          [DM]: snap(DM, 1, 1),
+          [SOLO]: snap(SOLO, 0, 0),
+        },
+        { [CHANNEL]: [{ rootId: ROOT, unreadCount: 1 }] },
+      ),
+      relay: relayState(
+        [
+          row("channel", CHANNEL, CHANNEL, true),
+          row("dm", DM, DM, true),
+          row("solo", SOLO, SOLO, false),
+          row("thread", ROOT, CHANNEL, true),
+        ],
+        totals({ channel: 1, dm: 1 }),
+      ),
+      compared: {
+        channel: 1,
+        dm: 1,
+        solo: 1,
+        attention: 3,
+        thread: 1,
+        badge: 1,
+      },
+      mismatch: {
+        channel: { relayOnly: 0, nipRsOnly: 0 },
+        dm: { relayOnly: 0, nipRsOnly: 0 },
+        solo: { relayOnly: 0, nipRsOnly: 0 },
+        attention: { relayOnly: 0, nipRsOnly: 0 },
+        thread: { relayOnly: 0, nipRsOnly: 0 },
+        badge: { relayOnly: 0, nipRsOnly: 0 },
+      },
+    },
+    {
+      name: "channel unread on relay only, DM unread in NIP-RS only, solo unread on relay only",
+      members: [
+        { id: CHANNEL, kind: "channel", muted: false },
+        { id: DM, kind: "dm", muted: false },
+        { id: SOLO, kind: "solo", muted: false },
+      ] satisfies ShadowMember[],
+      base: makeBase({
+        [CHANNEL]: snap(CHANNEL, 0, 0),
+        [DM]: snap(DM, 1, 1),
+        [SOLO]: snap(SOLO, 0, 0),
+      }),
+      relay: relayState(
+        [
+          row("channel", CHANNEL, CHANNEL, true),
+          row("dm", DM, DM, false),
+          row("solo", SOLO, SOLO, true),
+        ],
+        totals({ channel: 1, solo: 1 }),
+      ),
+      compared: {
+        channel: 1,
+        dm: 1,
+        solo: 1,
+        attention: 3,
+        thread: 0,
+        badge: 1,
+      },
+      mismatch: {
+        channel: { relayOnly: 1, nipRsOnly: 0 },
+        dm: { relayOnly: 0, nipRsOnly: 1 },
+        solo: { relayOnly: 1, nipRsOnly: 0 },
+        attention: { relayOnly: 1, nipRsOnly: 1 },
+        thread: { relayOnly: 0, nipRsOnly: 0 },
+        badge: { relayOnly: 0, nipRsOnly: 0 },
+      },
+    },
+    {
+      name: "preference-muted channel unmuted on relay reports relayOnly channel mismatch",
+      members: [
+        { id: CHANNEL, kind: "channel", muted: true },
+      ] satisfies ShadowMember[],
+      base: makeBase({ [CHANNEL]: snap(CHANNEL, 3, 0) }),
+      relay: relayState(
+        [row("channel", CHANNEL, CHANNEL, true, false)],
+        totals({ channel: 1 }),
+      ),
+      compared: {
+        channel: 1,
+        dm: 0,
+        solo: 0,
+        attention: 1,
+        thread: 0,
+        badge: 1,
+      },
+      mismatch: {
+        channel: { relayOnly: 1, nipRsOnly: 0 },
+        dm: { relayOnly: 0, nipRsOnly: 0 },
+        solo: { relayOnly: 0, nipRsOnly: 0 },
+        attention: { relayOnly: 0, nipRsOnly: 0 },
+        thread: { relayOnly: 0, nipRsOnly: 0 },
+        badge: { relayOnly: 1, nipRsOnly: 0 },
+      },
+    },
+    {
+      name: "thread mismatches in both directions and non-member threads are skipped",
+      members: [
+        { id: CHANNEL, kind: "channel", muted: false },
+      ] satisfies ShadowMember[],
+      base: makeBase(
+        { [CHANNEL]: snap(CHANNEL, 0, 0) },
+        { [CHANNEL]: [{ rootId: "t-niprs", unreadCount: 1 }] },
+      ),
+      relay: relayState(
+        [
+          row("channel", CHANNEL, CHANNEL, false),
+          row("thread", "t-niprs", CHANNEL, false),
+          row("thread", "t-relay", CHANNEL, true),
+          row("thread", "t-other", "not-a-member", true),
+        ],
+        null,
+      ),
+      compared: {
+        channel: 1,
+        dm: 0,
+        solo: 0,
+        attention: 1,
+        thread: 2,
+        badge: 0,
+      },
+      mismatch: {
+        channel: { relayOnly: 0, nipRsOnly: 0 },
+        dm: { relayOnly: 0, nipRsOnly: 0 },
+        solo: { relayOnly: 0, nipRsOnly: 0 },
+        attention: { relayOnly: 0, nipRsOnly: 0 },
+        thread: { relayOnly: 1, nipRsOnly: 1 },
+        badge: { relayOnly: 0, nipRsOnly: 0 },
+      },
+    },
+    {
+      name: "channel mention unread in NIP-RS only flags channel, attention, and badge",
+      members: [
+        { id: CHANNEL, kind: "channel", muted: false },
+      ] satisfies ShadowMember[],
+      base: makeBase({ [CHANNEL]: snap(CHANNEL, 1, 1) }),
+      relay: relayState([row("channel", CHANNEL, CHANNEL, false)], totals()),
+      compared: {
+        channel: 1,
+        dm: 0,
+        solo: 0,
+        attention: 1,
+        thread: 0,
+        badge: 1,
+      },
+      mismatch: {
+        channel: { relayOnly: 0, nipRsOnly: 1 },
+        dm: { relayOnly: 0, nipRsOnly: 0 },
+        solo: { relayOnly: 0, nipRsOnly: 0 },
+        attention: { relayOnly: 0, nipRsOnly: 1 },
+        thread: { relayOnly: 0, nipRsOnly: 0 },
+        badge: { relayOnly: 0, nipRsOnly: 1 },
+      },
+    },
+  ])("$name", ({ members, base, relay, compared, mismatch }) => {
+    const summary = compareUnread(base, relay, members);
+    expect(summary.compared).toEqual(compared);
+    expect(summary.mismatch).toEqual(mismatch);
+    expect(Object.isFrozen(summary)).toBe(true);
+    expect(Object.isFrozen(summary.compared)).toBe(true);
+    expect(Object.isFrozen(summary.mismatch)).toBe(true);
+  });
+});
+
+describe("createShadowComparer", () => {
+  function setupComparer(initialLocalUnread = false) {
+    const relay = scriptedRelay();
+    relay.read(firstPage([conversationRow(CHANNEL, { unread: true })]));
+    const store = createActivityStore({
+      host: relay.host,
+      storage: memoryStorage(),
+    });
+    let localUnread = initialLocalUnread;
+    const channelListeners = new Set<() => void>();
+    const memberListeners = new Set<() => void>();
+    const activitySubscriptions = new Map<string, number>();
+    const base: ShadowBase &
+      Pick<UnreadCapability, "subscribe" | "subscribeActivity"> = {
+      snapshot: (target) => snap(target.channelId, localUnread ? 1 : 0, 0),
+      activity: (channelId) => ({
+        channelId,
+        coverage: "observed",
+        freshness: "observed",
+        items: [],
+      }),
+      subscribe: (_target, listener) => {
+        channelListeners.add(listener);
+        return () => void channelListeners.delete(listener);
+      },
+      subscribeActivity: (channelId) => {
+        activitySubscriptions.set(
+          channelId,
+          (activitySubscriptions.get(channelId) ?? 0) + 1,
+        );
+        return () => {
+          const next = (activitySubscriptions.get(channelId) ?? 1) - 1;
+          if (next <= 0) activitySubscriptions.delete(channelId);
+          else activitySubscriptions.set(channelId, next);
+        };
+      },
+    };
+    const members: ShadowMember[] = [
+      { id: CHANNEL, kind: "channel", muted: false },
+    ];
+    const comparer = createShadowComparer({
+      base,
+      store,
+      members: () => members,
+      subscribeMembers: (listener) => {
+        memberListeners.add(listener);
+        return () => void memberListeners.delete(listener);
+      },
+    });
+    return {
+      relay,
+      store,
+      comparer,
+      activitySubscriptions,
+      setLocalUnread(next: boolean) {
+        localUnread = next;
+        for (const fn of channelListeners) fn();
+      },
+      dispose() {
+        comparer.dispose();
+        store.dispose();
+      },
+    };
+  }
+
+  it("debounces by 2 s and counts a mismatch only after 30 s AND surviving a since read", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(1_000_000);
+    const h = setupComparer(false);
+    await h.store.sync(); // page 1 load (not a since read)
+
+    // Before 2 s debounce, compared is still 0.
+    await vi.advanceTimersByTimeAsync(SHADOW_DEBOUNCE_MS - 1);
+    expect(h.comparer.snapshot().compared.channel).toBe(0);
+
+    // At 2 s debounce, compared populates, mismatch is tracked but not yet confirmed.
+    await vi.advanceTimersByTimeAsync(1);
+    expect(h.comparer.snapshot().compared.channel).toBe(1);
+    expect(h.comparer.snapshot().mismatch.channel.relayOnly).toBe(0);
+
+    // After 30 s with NO since read, still not confirmed.
+    await vi.advanceTimersByTimeAsync(SHADOW_PERSISTENCE_MS + 5_000);
+    expect(h.comparer.snapshot().mismatch.channel.relayOnly).toBe(0);
+
+    // A since read completes while mismatch still exists -> confirms after debounce.
+    h.relay.read({ rows: [], totals: null, marker: "101.0" });
+    await h.store.sync();
+    await vi.advanceTimersByTimeAsync(SHADOW_DEBOUNCE_MS);
+    expect(h.comparer.snapshot().mismatch.channel.relayOnly).toBe(1);
+
+    // Once resolved, drops back to 0 after debounce.
+    h.setLocalUnread(true);
+    await vi.advanceTimersByTimeAsync(SHADOW_DEBOUNCE_MS);
+    expect(h.comparer.snapshot().mismatch.channel.relayOnly).toBe(0);
+
+    h.dispose();
+  });
+
+  it("confirms at the 30 s mark when a since read already succeeded earlier", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(1_000_000);
+    const h = setupComparer(false);
+    await h.store.sync();
+
+    // First observation at t = 2s.
+    await vi.advanceTimersByTimeAsync(SHADOW_DEBOUNCE_MS);
+    expect(h.comparer.snapshot().mismatch.channel.relayOnly).toBe(0);
+
+    // Since read at t = 10s, mismatch persists.
+    await vi.advanceTimersByTimeAsync(8_000);
+    h.relay.read({ rows: [], totals: null, marker: "101.0" });
+    await h.store.sync();
+    await vi.advanceTimersByTimeAsync(SHADOW_DEBOUNCE_MS);
+    // Only 10s elapsed since firstSeenAt (2s -> 12s): still unconfirmed.
+    expect(h.comparer.snapshot().mismatch.channel.relayOnly).toBe(0);
+
+    // Advance to just before 30s from firstSeenAt (t = 31_999).
+    await vi.advanceTimersByTimeAsync(SHADOW_PERSISTENCE_MS - 10_000 - 1);
+    expect(h.comparer.snapshot().mismatch.channel.relayOnly).toBe(0);
+
+    // At 30s from firstSeenAt (t = 32_000), persistence timer confirms it.
+    await vi.advanceTimersByTimeAsync(1);
+    expect(h.comparer.snapshot().mismatch.channel.relayOnly).toBe(1);
+
+    h.dispose();
+  });
+
+  it("never counts a mismatch that resolves on the since read", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(1_000_000);
+    const h = setupComparer(false);
+    await h.store.sync();
+
+    await vi.advanceTimersByTimeAsync(SHADOW_DEBOUNCE_MS);
+    await vi.advanceTimersByTimeAsync(SHADOW_PERSISTENCE_MS);
+    expect(h.comparer.snapshot().mismatch.channel.relayOnly).toBe(0);
+
+    // Since read brings the channel read -> mismatch disappears and never counts.
+    h.relay.read({
+      rows: [conversationRow(CHANNEL, { unread: false })],
+      totals: totals(),
+      marker: "101.0",
+    });
+    await h.store.sync();
+    await vi.advanceTimersByTimeAsync(SHADOW_DEBOUNCE_MS);
+    expect(h.comparer.snapshot().mismatch.channel.relayOnly).toBe(0);
+
+    h.dispose();
+  });
+
+  it("ignores a since read that was already in flight when the mismatch first appeared", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(1_000_000);
+    const h = setupComparer(true); // initially agrees (both unread)
+    await h.store.sync();
+    await vi.advanceTimersByTimeAsync(SHADOW_DEBOUNCE_MS);
+    expect(h.comparer.snapshot().mismatch.channel.relayOnly).toBe(0);
+
+    // Hold a since read in flight, then introduce the mismatch before it lands.
+    const request = h.relay.host.request;
+    let releaseRead: (() => void) | undefined;
+    h.relay.host.request = async (path, body, signal) => {
+      if (body === undefined && path.includes("since=")) {
+        await new Promise<void>((resolve) => {
+          releaseRead = resolve;
+        });
+      }
+      return request(path, body, signal);
+    };
+    h.relay.read({ rows: [], totals: null, marker: "101.0" });
+    const inFlight = h.store.sync();
+    await vi.waitFor(() => expect(releaseRead).toBeDefined());
+
+    // Mismatch appears while that since read is already in flight.
+    h.setLocalUnread(false);
+    await vi.advanceTimersByTimeAsync(SHADOW_DEBOUNCE_MS);
+    // In-flight since read completes now: must NOT count as surviving a fresh since read.
+    releaseRead?.();
+    await inFlight;
+    await vi.advanceTimersByTimeAsync(
+      SHADOW_PERSISTENCE_MS + SHADOW_DEBOUNCE_MS,
+    );
+    expect(h.comparer.snapshot().mismatch.channel.relayOnly).toBe(0);
+
+    // A fresh since read started after firstSeenAt confirms it.
+    h.relay.host.request = request;
+    h.relay.read({ rows: [], totals: null, marker: "102.0" });
+    await h.store.sync();
+    await vi.advanceTimersByTimeAsync(SHADOW_DEBOUNCE_MS);
+    expect(h.comparer.snapshot().mismatch.channel.relayOnly).toBe(1);
+
+    h.dispose();
+  });
+
+  it("bounds debounce wait so continuous changes every 1.5 s never starve evaluation", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(1_000_000);
+    const h = setupComparer(false);
+    await h.store.sync();
+
+    // 120 changes spaced 1.5 s apart (shorter than 2 s debounce) must still evaluate.
+    for (let i = 0; i < 120; i++) {
+      await vi.advanceTimersByTimeAsync(1_500);
+      h.setLocalUnread(false);
+    }
+    expect(h.comparer.snapshot().compared.channel).toBe(1);
+
+    h.dispose();
+  });
+
+  it("subscribes to thread activity only for member channels that have relay thread rows", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(1_000_000);
+    const h = setupComparer(false);
+    await h.store.sync();
+    // Only a channel row exists — no thread activity subscription needed.
+    expect(h.activitySubscriptions.get(CHANNEL)).toBeUndefined();
+
+    // Once a relay thread row arrives for CHANNEL, subscribeActivity attaches.
+    h.relay.read({
+      rows: [threadRow(ROOT, CHANNEL, { unread: true })],
+      totals: totals({ channel: 1, thread: 1 }),
+      marker: "101.0",
+    });
+    await h.store.sync();
+    expect(h.activitySubscriptions.get(CHANNEL)).toBe(1);
+
+    // Once the thread row is removed, subscribeActivity detaches.
+    h.relay.read({
+      rows: [],
+      removed: [{ kind: "thread", id: ROOT }],
+      totals: totals({ channel: 1 }),
+      marker: "102.0",
+    });
+    await h.store.sync();
+    expect(h.activitySubscriptions.get(CHANNEL)).toBeUndefined();
+
+    h.dispose();
+  });
+});

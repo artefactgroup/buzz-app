@@ -103,6 +103,11 @@ import {
 } from "./activity-storage";
 import { createActivityUnread } from "./activity-unread";
 import { bindRelayActivity } from "./activity-binding";
+import {
+  createShadowComparer,
+  type ShadowMember,
+} from "./activity-shadow";
+import { viewerMember } from "./membership";
 import type { SnapshotRead } from "../agents/agent-config-artifacts";
 
 import { createInboxFeed } from "./inbox-feed";
@@ -4782,9 +4787,51 @@ export function createRelaySession(
       subscribeRoster: (listener) =>
         channels.queries.subscribeList(listener, { traffic: false }),
     });
-  lifetime.signal.addEventListener("abort", () => relayBinding?.dispose(), {
-    once: true,
-  });
+  const shadowComparer =
+    relayActivity && activityMode !== "off"
+      ? createShadowComparer({
+          base: unread.capability,
+          store: relayActivity,
+          members: (): ShadowMember[] => {
+            const viewer = transport?.viewer ?? "";
+            const muted = new Set(
+              sidebarPreferences.queries.snapshot().data?.muted ?? [],
+            );
+            return channels.queries
+              .list()
+              .channels.filter(
+                (channel) =>
+                  !channel.huddle &&
+                  !channel.metadataPending &&
+                  !channel.archived &&
+                  (channel.channelType === "dm" || !channel.hidden) &&
+                  viewerMember(channel, viewer),
+              )
+              .map((channel) => ({
+                id: channel.id,
+                kind:
+                  channel.channelType === "dm"
+                    ? "dm"
+                    : channel.channelType === "solo"
+                      ? "solo"
+                      : "channel",
+                muted: muted.has(channel.id),
+              }));
+          },
+          subscribeMembers: (listener) =>
+            channels.queries.subscribeList(listener, { traffic: false }),
+          subscribePreferences: (listener) =>
+            sidebarPreferences.queries.subscribe(listener),
+        })
+      : undefined;
+  lifetime.signal.addEventListener(
+    "abort",
+    () => {
+      shadowComparer?.dispose();
+      relayBinding?.dispose();
+    },
+    { once: true },
+  );
   // Starred-first warming needs the account preferences without waiting for
   // the sidebar page to mount and observe them.
   if (options.warm) void sidebarPreferences.queries.ensure();
