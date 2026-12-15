@@ -2660,7 +2660,7 @@ it("a slow Unfollow keeps focus on the row the user moved to", async () => {
     if (!item) throw new Error(`Missing ${preview} row`);
     return within(item).getByRole("button", { name: /^Open / });
   };
-  let save!: () => void;
+  let save!: () => Promise<void>;
   const follow = h.session.unread.follow.bind(h.session.unread);
   vi.spyOn(h.session.unread, "follow").mockImplementation(
     (...args) =>
@@ -2677,8 +2677,10 @@ it("a slow Unfollow keeps focus on the row the user moved to", async () => {
     expect(screen.queryByRole("menu")).not.toBeInTheDocument(),
   );
   row("A direct reply").focus();
-  save();
+  await act(save);
   await waitFor(() => expect(rows()).toHaveLength(2));
+  // Let every layout pass and focus handoff settle before checking.
+  await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
   expect(row("A direct reply")).toHaveFocus();
 });
 
