@@ -573,6 +573,7 @@ html[data-keyboard-navigation] .agentAvatarGroupItem:focus-visible {
    useSharpImage) is drawn pixel for pixel rather than scaled up. */
 .reactionGlyph .reactionCustomEmoji {
   width: 0.875rem;
+  max-width: none;
   height: 0.875rem;
   margin: calc(var(--space-half) / -2);
 }

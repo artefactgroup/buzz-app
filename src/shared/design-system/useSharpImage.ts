@@ -107,8 +107,9 @@ function canSharpen(src: string) {
 }
 
 /** `element`'s larger drawn side in CSS pixels, without forcing layout. */
+// The square copy is contained in the box, so it fills the shorter side.
 function drawnBox({ contentRect }: ResizeObserverEntry) {
-  return Math.max(contentRect.width, contentRect.height);
+  return Math.min(contentRect.width, contentRect.height);
 }
 
 /** Hands `use` a copy of `src` shrunk to `element`'s drawn size in device
