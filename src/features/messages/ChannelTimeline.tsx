@@ -572,6 +572,14 @@ function Timeline({
   // page read meanwhile says nothing about the head still being read.
   const headPending = useHeadReadPending(queries.live, channelId);
   const awaitingHead = window.refreshing === true || headPending;
+  const pageVerified =
+    window.status === "ready" &&
+    window.freshness === "verified" &&
+    !awaitingHead;
+  // The channel's row is seen once its loaded messages are shown, not on entry.
+  useEffect(() => {
+    if (pageVerified && messageVisit?.ready) messageVisit.show();
+  }, [pageVerified, messageVisit]);
   const boundaryBaseline = useRef<NewMessageBoundaryBaseline | undefined>(
     retainedVisit?.baseline,
   );
@@ -599,12 +607,7 @@ function Timeline({
   // is what the reader enters on, so those rows are its entry membership;
   // whatever arrives after that page is not. Entry history stays incomplete,
   // so the oldest-unread and read-row checks below still apply.
-  if (
-    !baseline.messageIds &&
-    window.status === "ready" &&
-    window.freshness === "verified" &&
-    !awaitingHead
-  )
+  if (!baseline.messageIds && pageVerified)
     baseline.messageIds = new Set(window.rows.map((row) => row.id));
   // Rows that can be unread, and so can define or witness a boundary.
   const classifiable = (row: ChannelMessage) =>

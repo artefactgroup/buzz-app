@@ -662,14 +662,15 @@ it("waits for entry and unread evidence before selecting a verified entry bounda
   h.unreadIds.add(firstUnread.id);
   h.unreadIds.add(laterUnread.id);
   const rows = [own, agents, joined, firstUnread, laterUnread];
+  vi.spyOn(document, "hasFocus").mockReturnValue(true);
+  const setActive = vi.spyOn(h.unread, "setChannelActive");
   const mounted = render(h.tree("c", rows));
-  expect(h.enterChannel).toHaveBeenCalledExactlyOnceWith(
-    "c",
-    document.hasFocus(),
-  );
+  expect(h.enterChannel).toHaveBeenCalledExactlyOnceWith("c", false);
   expect(screen.queryByText("New messages", { exact: true })).toBeNull();
   await h.completeEntry();
   expect(screen.queryByText("New messages", { exact: true })).toBeNull();
+  // Rows loaded before entry finished: the row sees them once it has.
+  expect(setActive).toHaveBeenCalledExactlyOnceWith("c", true);
 
   h.unknownIds.add(firstUnread.id);
   mounted.rerender(h.tree("c", rows));
@@ -1045,6 +1046,7 @@ async function pageReader({
 }: Pick<(typeof awaitedPages)[number], "entered" | "waiting" | "catchUp">) {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   const h = boundaryFixture({ reading: true });
+  const setActive = vi.spyOn(h.unread, "setChannelActive");
   if (catchUp) h.headRead("pending");
   const read = h.row(message(h.peer, "c", "Read before leaving", 2));
   const first = h.row(message(h.peer, "c", "First unread arrival", 3));
@@ -1060,17 +1062,19 @@ async function pageReader({
   await h.completeEntry();
   await h.focusReader();
   await h.dwell();
-  return { h, mounted, page, later };
+  return { h, mounted, page, later, setActive };
 }
 
 it.each(awaitedPages)(
   "holds this list's reading while the boundary waits for the page's head read, then reads once it is placed: $name",
   async (states) => {
-    const { h, mounted, page, later } = await pageReader(states);
+    const { h, mounted, page, later, setActive } = await pageReader(states);
     try {
       // Without the hold, catch-up's read would advance the read revision
       // before the head read lands, and the visit would settle with no line.
       expect(h.catchUp).not.toHaveBeenCalled();
+      // Nor has the channel's row seen rows still loading.
+      expect(setActive).not.toHaveBeenCalled();
       expect(h.observe).not.toHaveBeenCalled();
       expect(
         screen.queryByRole("separator", { name: "New messages" }),
@@ -1079,6 +1083,7 @@ it.each(awaitedPages)(
       mounted.rerender(page());
       if (states.catchUp) h.headRead("verified");
       h.publish();
+      expect(setActive).toHaveBeenCalledExactlyOnceWith("c", true);
       expect(
         precedes(divider(), screen.getByText("First unread arrival")),
       ).toBe(true);
@@ -1826,10 +1831,7 @@ it.each(
     const mounted = render(
       h.tree("c", rows, false, true, timing !== "delayed mount"),
     );
-    expect(h.enterChannel).toHaveBeenCalledExactlyOnceWith(
-      "c",
-      document.hasFocus(),
-    );
+    expect(h.enterChannel).toHaveBeenCalledExactlyOnceWith("c", false);
     if (position === "before" || timing === "delayed mount")
       await h.completeEntry();
     try {

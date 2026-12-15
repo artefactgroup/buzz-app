@@ -15,7 +15,7 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
-import { useSyncExternalStore } from "react";
+import { useEffect, useSyncExternalStore } from "react";
 import { ConversationPresentation } from "../conversation/ConversationPresentation";
 import {
   MenuRoot,
@@ -28,6 +28,7 @@ import {
   MessageManagementStatus,
   MessageReadStateItem,
   useMessageKeyActions,
+  useMessageVisit,
 } from "./MessageManagement";
 import { createRelaySession } from "../relay/session";
 import { followUpRecovery } from "./follow-up-storage";
@@ -1788,10 +1789,7 @@ it("waits for confirmed membership before entering a restored channel visit", as
     snapshot = live;
     for (const listener of listeners) listener();
   });
-  expect(enterChannel).toHaveBeenCalledExactlyOnceWith(
-    "room",
-    document.hasFocus(),
-  );
+  expect(enterChannel).toHaveBeenCalledExactlyOnceWith("room", false);
   expect(screen.queryByRole("alert")).toBeNull();
   mounted.unmount();
   expect(leaveChannel).toHaveBeenCalledExactlyOnceWith("room");
@@ -2035,10 +2033,7 @@ it("keeps one unread visit until the last channel or thread view closes", async 
     </MessageManagement>,
   );
   await act(async () => {});
-  expect(enterChannel).toHaveBeenCalledExactlyOnceWith(
-    "room",
-    document.hasFocus(),
-  );
+  expect(enterChannel).toHaveBeenCalledExactlyOnceWith("room", false);
   channel.rerender(
     <MessageManagement session={session} channelId="room" active={false}>
       Channel
@@ -2136,7 +2131,7 @@ it("does not offer Edit message in a preview without a composer", async () => {
   expect(t.publications).toHaveLength(0);
 });
 
-it("row visits follow document focus and visibility, including inactive entry and final cleanup", async () => {
+it("row visits wait for the timeline's loaded messages, then follow document focus and visibility", async () => {
   const focus = vi.spyOn(document, "hasFocus").mockReturnValue(false);
   const visibility = vi
     .spyOn(document, "visibilityState", "get")
@@ -2149,11 +2144,19 @@ it("row visits follow document focus and visibility, including inactive entry an
       ...h.owner.session,
       unread: { ...h.owner.session.unread, setChannelActive: setActive },
     };
-    render(
+    function Timeline({ loaded }: { loaded: boolean }) {
+      const visit = useMessageVisit(session, "room");
+      useEffect(() => {
+        if (loaded) visit?.show();
+      }, [loaded, visit]);
+      return null;
+    }
+    const tree = (loaded: boolean) => (
       <MessageManagement session={session} channelId="room">
-        Conversation
-      </MessageManagement>,
+        <Timeline loaded={loaded} />
+      </MessageManagement>
     );
+    const view = render(tree(false));
     await act(async () => {});
     const unread = session.unread;
     const snapshot = () =>
@@ -2161,6 +2164,9 @@ it("row visits follow document focus and visibility, including inactive entry an
     expect(snapshot().row?.observedCount).toBe(1);
     focus.mockReturnValue(true);
     act(() => window.dispatchEvent(new Event("focus")));
+    // Still loading, or offline: the row keeps its unread message.
+    expect(snapshot().row?.observedCount).toBe(1);
+    view.rerender(tree(true));
     expect(snapshot().row?.observedCount).toBe(0);
     visibility.mockReturnValue("hidden");
     act(() => document.dispatchEvent(new Event("visibilitychange")));
