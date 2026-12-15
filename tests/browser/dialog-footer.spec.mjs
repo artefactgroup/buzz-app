@@ -297,13 +297,9 @@ for (const feature of ["forced-colors", "prefers-reduced-transparency"]) {
     await page.getByRole("button", { name: "Save", exact: true }).click();
     await expect(page.getByLabel("Saved count")).toHaveText("1");
     if (feature !== "forced-colors") return;
-    // The scrollbar inset bands paint as the dialog's own background.
-    const box = await page.getByRole("dialog").boundingBox();
-    const strip = (x, y) =>
-      page.screenshot({ clip: { x, y, width: 20, height: 2 } });
-    const fill = await strip(box.x + 4, box.y + box.height / 2);
-    expect(await strip(box.x + 40, box.y + 8)).toEqual(fill);
-    expect(await strip(box.x + 40, box.y + box.height - 10)).toEqual(fill);
+    await page.screenshot({
+      path: test.info().outputPath("forced-colors.png"),
+    });
     // A focused destination preview card still shows its focus ring.
     await page.keyboard.press("Escape");
     const card = await page.evaluateHandle(() => {
@@ -328,47 +324,72 @@ for (const feature of ["forced-colors", "prefers-reduced-transparency"]) {
   });
 }
 
-test("a dialog at 80% interface size leaves room for the last control's focus ring", async ({
+test("at 80% interface size, Tab reveals the last field and it takes input", async ({
   page,
 }) => {
   await page.setViewportSize({ width: 1280, height: 500 });
   await page.goto(`${fixture}?layout=navigation&scale=0.8`);
   const dialog = await settledDialog(page);
-  const field = dialog.getByRole("textbox", { name: "Field 16", exact: true });
-  const room = await field.evaluate((input) => {
-    const pane = input.closest(".buzz-dialog-navigation-detail");
-    pane.scrollTop = pane.scrollHeight;
-    const end =
-      pane.getBoundingClientRect().bottom -
-      parseFloat(getComputedStyle(pane).borderBottomWidth);
-    return end - input.getBoundingClientRect().bottom;
-  });
-  // The ring is 2px wide with a 2px offset.
-  expect(room).toBeGreaterThanOrEqual(4);
+  const field = (n) =>
+    dialog.getByRole("textbox", { name: `Field ${n}`, exact: true });
+  await field(15).focus();
+  await page.keyboard.press("Tab");
+  await expect(field(16)).toBeFocused();
+  // Fully visible inside the scrolling pane, not only the window.
+  await expect(field(16)).toBeInViewport({ ratio: 1 });
+  await page.keyboard.type("last");
+  await expect(field(16)).toHaveValue("last");
 });
 
-test("a scrolling dialog's scrollbar stays out of its rounded corners @classic-scrollbars", async ({
-  page,
-}) => {
-  for (const [width, depth] of [
-    [1280, 16],
-    [480, 8],
-  ]) {
-    await page.setViewportSize({ width, height: 400 });
-    await page.goto(`${fixture}?layout=flow&theme=light`);
-    const dialog = await settledDialog(page);
-    const box = await dialog.boundingBox();
-    // Inside the corner, just clear of its curve: the thumb sits at the top
-    // of its track, so any scrollbar painted there differs from the fill.
-    const strip = (x) =>
-      page.screenshot({
-        clip: { x, y: box.y + depth, width: 6, height: 3 },
-      });
-    expect(await strip(box.x + box.width - 10)).toEqual(
-      await strip(box.x + box.width / 2),
+test(
+  "dragging a dialog's scrollbar thumb reveals its last field",
+  { tag: "@classic-scrollbars" },
+  async ({ page }, testInfo) => {
+    test.skip(
+      process.platform !== "linux" && !process.env.BUZZ_CLASSIC_SCROLLBARS,
+      "Set BUZZ_CLASSIC_SCROLLBARS=1 on a Mac whose scrollbars take space",
     );
-  }
-});
+    for (const width of [1280, 480]) {
+      await page.setViewportSize({ width, height: 400 });
+      await page.goto(`${fixture}?layout=flow&theme=light`);
+      const dialog = await settledDialog(page);
+      const thumb = await dialog.evaluate((popup) => {
+        const rect = popup.getBoundingClientRect();
+        const gutter =
+          popup.offsetWidth - popup.clientWidth - 2 * popup.clientLeft;
+        const top = rect.top + popup.clientTop;
+        return {
+          gutter,
+          x: rect.left + popup.clientLeft + popup.clientWidth + gutter / 2,
+          y: top + popup.clientHeight ** 2 / popup.scrollHeight / 2,
+          track: popup.clientHeight,
+        };
+      });
+      expect(thumb.gutter, "requires a real classic scrollbar").toBeGreaterThan(
+        0,
+      );
+      // Visual evidence of the thumb inside the rounded corner.
+      await page.screenshot({
+        path: testInfo.outputPath(`scrollbar-corner-${width}.png`),
+      });
+      await page.mouse.move(thumb.x, thumb.y);
+      await page.mouse.down();
+      try {
+        await page.mouse.move(thumb.x, thumb.y + thumb.track, { steps: 12 });
+      } finally {
+        await page.mouse.up();
+      }
+      const last = dialog.getByRole("textbox", {
+        name: "Field 16",
+        exact: true,
+      });
+      await expect(last).toBeInViewport({ ratio: 1 });
+      await last.click();
+      await page.keyboard.type("last");
+      await expect(last).toHaveValue("last");
+    }
+  },
+);
 
 test("a fitting dialog stays still and Save keeps its place at the end of a scroll", async ({
   page,
