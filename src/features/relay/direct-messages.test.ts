@@ -799,7 +799,12 @@ describe("verified names for a search page", () => {
       );
       // Named by the head, so a picker's name filter keeps the row.
       expect(people).toEqual([
-        { pubkey: fake.pubkey, name: "Fake Name", username: "fname" },
+        {
+          pubkey: fake.pubkey,
+          name: "fname",
+          username: "fname",
+          fullName: "Fake Name",
+        },
       ]);
     } finally {
       owner.dispose();

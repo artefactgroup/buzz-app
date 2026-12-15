@@ -163,8 +163,8 @@ export function createDirectMessages(
       active.throwIfAborted();
       const authority = verifiedAuthority();
       // A person found by their verified head alone has no kind:0. Name the
-      // row from that head, so a picker's name filter keeps it before the
-      // picker has looked up their verified name.
+      // row with that head's names, the ones the relay searched, so a
+      // picker's name filter keeps it before the picker looks them up.
       const heads = new Map<string, VerifiedProfile>();
       if (authority)
         for (const event of events) {
@@ -178,16 +178,13 @@ export function createDirectMessages(
           .map(([pubkey, profile]) => {
             const head = profile.nameIsFallback ? heads.get(pubkey) : undefined;
             const { name, username, picture, isAgent, ownerPubkey } = head
-              ? {
-                  ...profile,
-                  name: head.fullName ?? head.displayName,
-                  username: head.username,
-                }
+              ? { ...profile, name: head.displayName, username: head.username }
               : profile;
             return {
               pubkey,
               name,
               ...(username ? { username } : {}),
+              ...(head?.fullName ? { fullName: head.fullName } : {}),
               ...(picture ? { picture } : {}),
               ...(isAgent ? { isAgent } : {}),
               ...(ownerPubkey ? { ownerPubkey } : {}),

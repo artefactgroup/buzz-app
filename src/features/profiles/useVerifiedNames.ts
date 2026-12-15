@@ -184,12 +184,18 @@ export function verifiedName(profiles: ProfileQueries, pubkey: string) {
  */
 export function searchedNames(
   profiles: ProfileQueries,
-  person: { pubkey: string; name: string; username?: string | undefined },
+  person: {
+    pubkey: string;
+    name: string;
+    username?: string | undefined;
+    fullName?: string | undefined;
+  },
 ) {
   const verified = verifiedName(profiles, person.pubkey);
   return [
     person.name,
     person.username,
+    person.fullName,
     verified?.displayName,
     verified?.fullName,
     verified?.username,

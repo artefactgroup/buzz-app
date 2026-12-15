@@ -2527,63 +2527,72 @@ it("labels people by verified identity, never an editable handle, and opens the 
   );
 });
 
-it("finds and picks a person found only by their verified name, on a cold cache", async () => {
-  const t = setup();
-  const relay = keypair(),
-    rowan = keypair();
-  const head = signed(relay, {
-    kind: 30382,
-    created_at: 1_000,
-    content: "",
-    tags: [
-      ["d", rowan.pubkey],
-      ["p", rowan.pubkey],
-      ["active", "true"],
-      ["display_name", "rvale"],
-      ["username", "rvale"],
-      ["full_name", "Rowan Vale"],
-      ["issuer_label", "Example"],
-      ["verified_at", "1000"],
-    ],
-  });
-  // The real directory over a relay whose search finds Rowan by the verified
-  // head alone: Rowan has no kind:0, and nothing has named Rowan before. The
-  // browse lists a full first page of other people.
-  const others = Array.from({ length: 15 }, (_, index) =>
-    eventDto(profile(keypair(), { name: `Other ${index}` })),
-  );
-  const owner = createRelaySession({
-    viewer: keypair().pubkey,
-    relayAuthor: relay.pubkey,
-    media: () => undefined,
-    query: async () => others,
-    searchProfiles: async () => [eventDto(head)],
-    verifiedProfiles: {
-      pubkey: relay.pubkey,
-      multipleIssuers: false,
-      searchable: true,
-    },
-  });
-  onTestFinished(() => owner.dispose());
-  const real = owner.session.directMessages;
-  t.directMessages.people.mockImplementation(real.people);
-  Object.assign(t.directMessages, { verified: real.verified });
-  Object.assign(t.session.profiles, {
-    verifiedAuthority: owner.session.profiles.verifiedAuthority,
-  });
-  t.mount();
-  await waitFor(() => expect(recipient()).toBeEnabled());
-  await t.user.type(recipient(), "rva");
-  await t.user.click(await screen.findByRole("option", { name: /Rowan Vale/ }));
-  await t.user.type(screen.getByRole("textbox"), "Hello");
-  await t.user.click(send());
-  await waitFor(() => expect(t.onStarted).toHaveBeenCalledOnce());
-  expect(t.directMessages.open).toHaveBeenCalledWith(
-    [rowan.pubkey],
-    expect.any(AbortSignal),
-    true,
-  );
-});
+it.each([
+  ["display name", "sco"],
+  ["handle", "rva"],
+  ["full name", "rowan"],
+])(
+  "finds and picks a person found only by their verified %s, on a cold cache",
+  async (_name, text) => {
+    const t = setup();
+    const relay = keypair(),
+      rowan = keypair();
+    const head = signed(relay, {
+      kind: 30382,
+      created_at: 1_000,
+      content: "",
+      tags: [
+        ["d", rowan.pubkey],
+        ["p", rowan.pubkey],
+        ["active", "true"],
+        ["display_name", "Scout"],
+        ["username", "rvale"],
+        ["full_name", "Rowan Vale"],
+        ["issuer_label", "Example"],
+        ["verified_at", "1000"],
+      ],
+    });
+    // The real directory over a relay whose search finds Rowan by the verified
+    // head alone: Rowan has no kind:0, and nothing has named Rowan before. The
+    // browse lists a full first page of other people.
+    const others = Array.from({ length: 15 }, (_, index) =>
+      eventDto(profile(keypair(), { name: `Other ${index}` })),
+    );
+    const owner = createRelaySession({
+      viewer: keypair().pubkey,
+      relayAuthor: relay.pubkey,
+      media: () => undefined,
+      query: async () => others,
+      searchProfiles: async () => [eventDto(head)],
+      verifiedProfiles: {
+        pubkey: relay.pubkey,
+        multipleIssuers: false,
+        searchable: true,
+      },
+    });
+    onTestFinished(() => owner.dispose());
+    const real = owner.session.directMessages;
+    t.directMessages.people.mockImplementation(real.people);
+    Object.assign(t.directMessages, { verified: real.verified });
+    Object.assign(t.session.profiles, {
+      verifiedAuthority: owner.session.profiles.verifiedAuthority,
+    });
+    t.mount();
+    await waitFor(() => expect(recipient()).toBeEnabled());
+    await t.user.type(recipient(), text);
+    await t.user.click(
+      await screen.findByRole("option", { name: /Rowan Vale/ }),
+    );
+    await t.user.type(screen.getByRole("textbox"), "Hello");
+    await t.user.click(send());
+    await waitFor(() => expect(t.onStarted).toHaveBeenCalledOnce());
+    expect(t.directMessages.open).toHaveBeenCalledWith(
+      [rowan.pubkey],
+      expect.any(AbortSignal),
+      true,
+    );
+  },
+);
 
 it.each([
   ["the shared profiles", true],
