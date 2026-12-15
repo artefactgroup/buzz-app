@@ -324,6 +324,20 @@ for (const feature of ["forced-colors", "prefers-reduced-transparency"]) {
   });
 }
 
+test("a stable-height dialog keeps its actions whole at 200% in a short window", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 784 });
+  for (const layout of ["stable", "stable-tall", "flex"]) {
+    await page.goto(`${fixture}?layout=${layout}&scale=2`);
+    const dialog = await settledDialog(page);
+    // Visible before focus or a click could scroll it into view.
+    await expect(
+      dialog.getByRole("button", { name: "Save", exact: true }),
+    ).toBeInViewport({ ratio: 1 });
+  }
+});
+
 test("at 80% interface size, Tab reveals the last field and it takes input", async ({
   page,
 }) => {
