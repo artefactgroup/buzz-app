@@ -549,9 +549,10 @@ type Runner = {
    * matched again once it is (see `RunnerHost.member`). */
   readonly held: Map<string, PendingEvent>;
   /** Events each muted-channels watch waits on for the owner's mutes, by
-   * slug: its catch-up reads them again though they were seen. "all" once
-   * more than PENDING_LIMIT. */
-  readonly pending: Map<string, Set<string> | "all">;
+   * slug: its catch-up reads them again though they were seen. Past
+   * PENDING_LIMIT, when the last one came instead: its catch-up rereads all
+   * it saw until its checkpoint passes that. */
+  readonly pending: Map<string, Set<string> | number>;
   /** Classifier jobs of muted-channels watches parked for the mutes. */
   readonly parked: Job[];
   /** Notes plugins left for its next turn, grouped by channel and targeted root. */
@@ -2749,7 +2750,7 @@ export class AgentRunners {
       const slugs = [...new Set(streams.map(({ slug }) => slug))];
       for (const slug of slugs) {
         for (const stream of streams.filter((item) => item.slug === slug))
-          for (;;) {
+          windows: for (;;) {
             const window = await readWindow(
               stream,
               this.checkpoints[stream.key],
@@ -2829,6 +2830,7 @@ export class AgentRunners {
                 skipped,
                 signal,
               );
+              if (taken < 0) break windows;
               if (!taken) return;
               skipped = false;
               index += taken;
@@ -2850,8 +2852,13 @@ export class AgentRunners {
                 overlap(stream),
               ),
             );
-            // Read through, it has reread all it saw while it waited.
-            if (runner.pending.get(slug) === "all") runner.pending.delete(slug);
+            // Read past the last it waited on, it has reread all it saw.
+            const last = runner.pending.get(slug);
+            if (
+              typeof last === "number" &&
+              (this.checkpoints[stream.key]?.through ?? 0) >= last
+            )
+              runner.pending.delete(slug);
           }
         if (runner.catching.has(slug)) {
           const catching = new Set(runner.catching);
@@ -2909,7 +2916,8 @@ export class AgentRunners {
     }
   }
   /** Delivers the longest run of `events`, oldest first, whose jobs the agent
-   * has room for now; returns how many it took, or 0 for none. With no room
+   * has room for now; returns how many it took, 0 for none, or -1 when its
+   * muted-channels stream reaches one it waits on. With no room
    * for all of the first one's, what room there is goes to some of them. */
   private batch(
     runner: Runner,
@@ -2939,8 +2947,13 @@ export class AgentRunners {
       const fanning =
         runner.fanning?.id === event.id ? runner.fanning : undefined;
       // Seen while this watch waited on the mutes: only it hears it now.
-      const retry =
-        retried === "all" || retried?.has(event.id) ? slug : undefined;
+      const retry = (
+        typeof retried === "number"
+          ? this.hasSeen(runner, event.id, channel)
+          : retried?.has(event.id)
+      )
+        ? slug
+        : undefined;
       const heard =
         (!fanning && !retry && this.hasSeen(runner, event.id, channel)) ||
         event.pubkey === agent.pubkey
@@ -2977,8 +2990,12 @@ export class AgentRunners {
         if (!taken) this.fanOut(runner, agent, event, triggers, slug, skipped);
         break;
       }
-      // Its own stream stops short of what waits on the mutes.
-      if (heard.pending?.includes(slug)) break;
+      // Its own stream stops short of what waits on the mutes, and with none
+      // taken leaves the rest for the next pass (-1) rather than wait here.
+      if (heard.pending?.includes(slug)) {
+        if (!taken) return -1;
+        break;
+      }
       const nextMentions = [...mentions];
       const nextWatches = new Map(
         [...watches].map(([key, list]) => [key, [...list]]),
@@ -3536,10 +3553,10 @@ export class AgentRunners {
   ) {
     for (const slug of slugs) {
       const ids = runner.pending.get(slug) ?? new Set<string>();
-      if (ids !== "all") ids.add(event.id);
+      if (typeof ids !== "number") ids.add(event.id);
       runner.pending.set(
         slug,
-        ids !== "all" && ids.size <= PENDING_LIMIT ? ids : "all",
+        typeof ids !== "number" && ids.size <= PENDING_LIMIT ? ids : seconds(),
       );
     }
   }
