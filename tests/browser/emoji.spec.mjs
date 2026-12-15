@@ -27,6 +27,7 @@ test("community picker uses keyboard, proxy thumbnails, event-local history and 
     await page.route("**/emoji-media/**", async (route) => {
       if (
         route.request().url().includes("original.png") &&
+        route.request().resourceType() === "image" &&
         ++historicRequests === 1
       ) {
         await historicFailure;

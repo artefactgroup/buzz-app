@@ -20,10 +20,11 @@ function readable(src: string) {
   return url.origin === location.origin || !/^https?:$/.test(url.protocol);
 }
 
-/** Animation lives in GIFs and in animated PNG and WebP, whose animation
- * chunk comes near the start. A copy would keep only the first frame. */
-async function animated(blob: Blob) {
-  if (blob.type === "image/gif") return true;
+/** SVG already draws sharp at any size. Animation lives in GIFs and in
+ * animated PNG and WebP, whose animation chunk comes near the start; a copy
+ * would keep only the first frame. */
+async function keepsOriginal(blob: Blob) {
+  if (blob.type === "image/svg+xml" || blob.type === "image/gif") return true;
   const head = new Uint8Array(await blob.slice(0, 4096).arrayBuffer());
   const text = String.fromCharCode(...head);
   return text.includes("acTL") || text.includes("ANIM");
@@ -71,7 +72,7 @@ async function shrink(src: string, side: number) {
   const response = await fetch(src);
   if (!response.ok) throw new Error(`HTTP ${response.status}`);
   const blob = await response.blob();
-  if (await animated(blob)) return undefined;
+  if (await keepsOriginal(blob)) return undefined;
   const bitmap = await createImageBitmap(blob);
   try {
     if (Math.max(bitmap.width, bitmap.height) <= side) return undefined;
