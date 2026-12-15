@@ -208,15 +208,13 @@ export function parseGatewayDescriptor(raw: string): GatewayDescriptor | null {
     fail("launcher_client");
 
   const headers = value.headers;
+  if (!plain(headers)) return fail("header_name");
   // Every required role, and any optional role the descriptor names.
-  const roles = plain(headers)
-    ? [
-        ...GATEWAY_ROLES,
-        ...OPTIONAL_GATEWAY_ROLES.filter((role) => role in headers),
-      ]
-    : [];
+  const roles = [
+    ...GATEWAY_ROLES,
+    ...OPTIONAL_GATEWAY_ROLES.filter((role) => role in headers),
+  ];
   if (
-    !plain(headers) ||
     keys(headers) !== [...roles].sort().join() ||
     !roles.every(
       (role) => typeof headers[role] === "string" && HEADER.test(headers[role]),

@@ -118,7 +118,7 @@ export function identityErrors(identity: unknown): string | undefined {
 export function turnErrors(turn: unknown): string | undefined {
   if (
     !record(turn) ||
-    !(exactKeys(turn, TURN_KEYS) || exactKeys(turn, TRIGGERED_TURN_KEYS))
+    !exactKeys(turn, "trigger" in turn ? TRIGGERED_TURN_KEYS : TURN_KEYS)
   )
     return "Turn context is malformed";
   if ("trigger" in turn && !TURN_TRIGGERS.some((t) => t === turn.trigger))
@@ -376,7 +376,7 @@ function bundle(
   for (const role of [...GATEWAY_ROLES, ...OPTIONAL_GATEWAY_ROLES]) {
     const name = profile.headers[role];
     const value = values[role];
-    if (name === undefined || value === null || value === undefined) continue;
+    if (name === undefined || value == null) continue;
     const text = String(value);
     // Every value is validated ASCII, so characters are bytes.
     if (!/^[\x21-\x7e]+$/.test(text))
