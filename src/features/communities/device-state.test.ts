@@ -37,6 +37,12 @@ vi.mock("../relay/read-state-storage", () => ({
 vi.mock("../relay/outbox-storage", () => ({
   purgeOutboxStorage: (scope: string) => record("outbox", scope),
 }));
+vi.mock("../relay/send-queue-storage", () => ({
+  purgeSendQueueStorage: (scope: string) =>
+    typeof indexedDB === "undefined"
+      ? Promise.resolve()
+      : record("send queue", scope),
+}));
 
 vi.mock("../agents/session-usage", () => ({
   purgeUsageCache: (scope: string) =>
@@ -157,7 +163,7 @@ it("clears the remaining stores when one is unavailable and reports each failure
   ]);
 });
 
-it("purges the relay's heads, read state and outbox for the exact partition, in order", async () => {
+it("purges the relay's heads, read state, outbox and send queue for the exact partition, in order", async () => {
   vi.stubGlobal("indexedDB", {});
   expect(await purgeCommunityDeviceState(origin, viewer)).toEqual([]);
   // Heads keep their reversed `viewer:origin` encoding inside persistence.
@@ -169,6 +175,7 @@ it("purges the relay's heads, read state and outbox for the exact partition, in 
     ["usage", `${origin}:${viewer}`],
     ["read state", `${origin}:${viewer}`],
     ["outbox", `${origin}:${viewer}`],
+    ["send queue", `${origin}:${viewer}`],
     ["artifacts", viewer, origin],
     ["model choices", `${origin}:${viewer}`],
   ]);
@@ -209,6 +216,7 @@ it("reports each failed relay store by name, closes heads and still clears the o
     "usage",
     "read state",
     "outbox",
+    "send queue",
     "artifacts",
     "model choices",
   ]);
