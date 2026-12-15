@@ -5337,6 +5337,35 @@ it("pastes an external table as a GFM table, and as copied text in code", () => 
   expect(code.markdown()).toBe(`\`\`\`\n${plain}\n\`\`\``);
 });
 
+it("pastes an external table as its own block beside text, and as copied text under inline code", async () => {
+  const html =
+    "<table><tr><td>A</td><td>B</td></tr><tr><td>1</td><td>2</td></tr></table>";
+  const plain = "A\tB\n1\t2";
+  const table = "| **A** | **B** |\n| --- | --- |\n| 1 | 2 |";
+  const h = mount("Results: after");
+  act(() => h.input.setSelectionRange(9, 9));
+  paste(h.input, plain, html);
+  expect(h.markdown()).toBe(`Results: \n\n${table}\n\nafter`);
+  const code = mount();
+  act(() => code.input.toggleFormat("code"));
+  paste(code.input, plain, html);
+  expect(code.markdown()).not.toContain("**");
+  expect(code.input.value).toBe(plain);
+});
+
+it("pastes a table whose spacing differs from its copied text as that text, without recipients", () => {
+  const onPastedMentions = vi.fn();
+  const h = mount("", { onPastedMentions });
+  paste(
+    h.input,
+    "Owner\tTask\n@ Robin\tShip",
+    "<table><tr><td>Owner</td><td>Task</td></tr><tr><td>@Robin</td><td>Ship</td></tr></table>",
+  );
+  expect(h.input.value).toBe("Owner\tTask\n@ Robin\tShip");
+  expect(h.draft().pending).toBeUndefined();
+  expect(onPastedMentions).not.toHaveBeenCalled();
+});
+
 it("keeps external linked text literal in code blocks and enforces the paste limit", () => {
   const html = '<a href="https://example.com/">guide</a>';
   const h = mount();

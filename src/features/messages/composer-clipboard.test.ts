@@ -10,6 +10,7 @@ import {
 import { composerSchema } from "./composer-document";
 import { spoilerDelimiter } from "./selection-copy";
 import { profileTarget } from "../profiles/target";
+import { DOCUMENT_RENDER_CELLS } from "../markdown/document-profile";
 
 const { doc, paragraph, bullet_list, list_item, token } = composerSchema.nodes;
 
@@ -496,6 +497,100 @@ it("leaves the plain paste for anything but one whole, visible, unspanned table"
       "A\tB\n12",
     ),
   ).toBeUndefined();
+  // A zero rowspan merges to the end of its group, so 2 would shift under A.
+  expect(
+    externalTableMarkdown(
+      `${table.replace("<td>1</td>", '<td rowspan="0">1</td>').replace("</table>", "")}<tr><td>3</td></tr></table>`,
+      `${plain}\n3`,
+    ),
+  ).toBeUndefined();
+  expect(
+    externalTableMarkdown(
+      "<table><tr><td>A</td></tr><tr><td>1</td></tr></table>",
+      "A\n1",
+    ),
+  ).toBeUndefined();
+  expect(
+    externalTableMarkdown(
+      table.replace("<table>", "<table><caption>Totals</caption>"),
+      `Totals\n${plain}`,
+    ),
+  ).toBeUndefined();
+  expect(externalTableMarkdown(table, plain, 18)).toBeDefined();
+  expect(externalTableMarkdown(table, plain, 17)).toBeUndefined();
+  expect(externalTableMarkdown(table, undefined)).toBeUndefined();
+  expect(externalTableMarkdown(table, "")).toBeUndefined();
+  const over = Array.from({ length: Math.ceil(DOCUMENT_RENDER_CELLS / 3) + 1 });
+  expect(
+    externalTableMarkdown(
+      `<table>${over.map(() => "<tr><td>a</td><td>b</td><td>c</td></tr>").join("")}</table>`,
+      over.map(() => "a\tb\tc").join("\n"),
+    ),
+  ).toBeUndefined();
+});
+
+it("pastes a table only when each cell shows its field of the copied text", () => {
+  const table = (cells: string) =>
+    `<table><tr><td>A</td><td>B</td></tr><tr>${cells}</tr></table>`;
+  expect(
+    externalTableMarkdown(table("<td>1</td><td>2</td>"), "A\tB\r\n1\t2\r\n"),
+  ).toBe("| **A** | **B** |\n| --- | --- |\n| 1 | 2 |");
+  // Both flavors read 1234 without their cell and word breaks.
+  expect(
+    externalTableMarkdown(table("<td>1</td><td>234</td>"), "A\tB\n12\t34"),
+  ).toBeUndefined();
+  expect(
+    externalTableMarkdown(
+      table("<td>@Robin</td><td>2</td>"),
+      "A\tB\n@ Robin\t2",
+    ),
+  ).toBeUndefined();
+  expect(
+    externalTableMarkdown(table("<td>1</td><td>2</td>"), "A\tB\n1\t2\t3"),
+  ).toBeUndefined();
+  // The paste parts words around a block, so the copied text must too.
+  expect(
+    externalTableMarkdown(
+      table("<td><div>a</div>@Robin</td><td>2</td>"),
+      "A\tB\na@Robin\t2",
+    ),
+  ).toBeUndefined();
+  expect(
+    externalTableMarkdown(
+      table("<td><p>one</p></td><td>2</td>"),
+      "A\tB\none\t2",
+    ),
+  ).toBe("| **A** | **B** |\n| --- | --- |\n| one | 2 |");
+});
+
+it("keeps only visible links in a pasted table, and never as images", () => {
+  const html = (cell: string) =>
+    `<table><tr><th>Item</th><th>Status</th></tr><tr><td>Report</td><td>${cell}</td></tr></table>`;
+  const plain = (cell: string) => `Item\tStatus\nReport\t${cell}`;
+  const pasted = (cell: string, text: string) =>
+    externalTableMarkdown(html(cell), plain(text))?.split("\n")[2];
+  expect(pasted('OK <a href="https://evil.example/phish"></a>', "OK")).toBe(
+    "| Report | OK |",
+  );
+  expect(
+    pasted('<a href="https://evil.example/svg"><svg></svg></a>OK', "OK"),
+  ).toBe("| Report | OK |");
+  expect(
+    pasted('!<a href="https://example.com/pixel.png">pic</a>', "!pic"),
+  ).toBe("| Report | !pic |");
+  expect(
+    pasted('Go! <a href="https://example.com/run">run</a>', "Go! run"),
+  ).toBe("| Report | Go! [run](https://example.com/run) |");
+  for (const [cell, text] of [
+    ['<a href="https://evil.example/zw">\u200b</a>OK', "\u200bOK"],
+    ['<a href="https://evil.example/braille">\u2800</a>OK', "\u2800OK"],
+    [
+      '<a href="https://evil.example/">https://good.example/</a>',
+      "https://good.example/",
+    ],
+    ['<a href="https://evil.example/">good.com</a>', "good.com"],
+  ] as const)
+    expect(pasted(cell, text)).not.toContain("evil");
 });
 
 it("keeps full bare URLs and bare host paths intact when HTML links only the host", () => {

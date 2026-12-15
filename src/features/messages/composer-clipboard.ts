@@ -21,6 +21,7 @@ import {
 import { bareHostParts, messageLinkParts } from "./message-link-parts";
 import { documentEditorDraft } from "./document-editor-markdown";
 import {
+  blockTag,
   copyDocument,
   serializeNode,
   spoilerDelimiter,
@@ -813,16 +814,19 @@ function externalClipboardBody(html: string, plain?: string) {
   return { body, hadProtectedMarkup };
 }
 
+type TableGrid = (HTMLTableCellElement | undefined)[][];
+
 /** A clipboard that is exactly one visible HTML table, as a GFM table whose
  * first row is the header. Cells keep inline formatting and web links, never
  * Buzz identity metadata, and header cells are bold. */
 export function externalTableMarkdown(
   html: string,
-  plain: string,
+  plain?: string,
+  maxLength = Infinity,
 ): string | undefined {
-  const table = wholeVisibleTable(html, plain);
-  const rows = table && gfmRows(table);
-  if (!table || !rows) return;
+  const copied = plain ? copiedTable(html, plain, maxLength) : undefined;
+  if (!copied) return;
+  const { table, rows } = copied;
   keepOnlyWebLinks(table);
   emboldenHeaders(rows);
   const line = (cells: (Element | undefined)[]) =>
@@ -835,18 +839,128 @@ export function externalTableMarkdown(
   ].join("\n");
 }
 
+/** The clipboard's only table and its rows, when it can fit and shows just
+ * what the plain flavor does. */
+function copiedTable(html: string, plain: string, maxLength: number) {
+  if (!/<table\b/i.test(html)) return;
+  const { body } = externalClipboardBody(html, plain);
+  const [table, ...nested] = body.querySelectorAll<HTMLTableElement>("table");
+  const rows = table && !nested.length ? gfmRows(table) : undefined;
+  if (!table || !rows) return;
+  if (leastSourceLength(rows, plain) > maxLength) return;
+  return showsOnlyPlainCells(body, rows, plain) ? { table, rows } : undefined;
+}
+
+/** Every visible character and each cell's pipe and spaces reach the source,
+ * so a table longer than this can never fit and isn't worth serializing. */
+function leastSourceLength(rows: TableGrid, plain: string): number {
+  const width = rows[0]?.length ?? 0;
+  // TSV quotes are dropped, so they don't count.
+  return plain.replace(/[\s"]/g, "").length + rows.length * (3 * width + 1);
+}
+
+/** Rows padded to one width. Merged cells have no GFM form, and a lone row or
+ * column reads better as the plain paste. Sizes are checked before any cell is
+ * read, since the renderer shows a table over its cell budget as text anyway. */
+function gfmRows(table: HTMLTableElement): TableGrid | undefined {
+  // Counted without `table.rows`, which can spread every row onto the stack.
+  const count = table.querySelectorAll("tr").length;
+  if (count < 2 || count * 2 > DOCUMENT_RENDER_CELLS) return;
+  const { rows } = table;
+  let width = 0;
+  for (const row of rows) width = Math.max(width, row.cells.length);
+  if (width < 2 || count * width > DOCUMENT_RENDER_CELLS) return;
+  const grid = Array.from(rows, (row) =>
+    Array.from({ length: width }, (_, i) => row.cells[i]),
+  );
+  return grid.some((cells) => cells.some(merged)) ? undefined : grid;
+}
+
+/** A rowspan of 0 also merges, down to the end of its row group. */
+function merged(cell: HTMLTableCellElement | undefined): boolean {
+  return !!cell && (cell.rowSpan !== 1 || cell.colSpan !== 1);
+}
+
+/** Every visible character sits in a cell that shows exactly its field of the
+ * plain flavor, word breaks included. So the paste can't change values,
+ * spacing (and with it mentions), or add text the plain flavor never showed,
+ * such as a caption or CSS-hidden cell. */
+function showsOnlyPlainCells(
+  body: HTMLElement,
+  rows: TableGrid,
+  plain: string,
+): boolean {
+  const shown = rows.map((cells) =>
+    cells.map((cell) => (cell ? cellText(cell) : "")),
+  );
+  const ink = (text: string) => text.replace(/\s+/g, "");
+  if (ink(body.textContent ?? "") !== ink(shown.flat().join(""))) return false;
+  const fields = tsvRows(plain);
+  const words = (field = "") => field.replace(/\s+/g, " ").trim();
+  return (
+    fields.length === shown.length &&
+    shown.some((cells) => cells.some(Boolean)) &&
+    shown.every((cells, row) => {
+      const copied = fields[row] ?? [];
+      const extra = copied.slice(cells.length).some((field) => words(field));
+      return !extra && cells.every((cell, i) => words(copied[i]) === cell);
+    })
+  );
+}
+
+/** A cell's text as the paste will show it: the copy serializer parts words
+ * on both sides of a block and at a break. */
+function cellText(cell: Element): string {
+  let text = "";
+  const open: Node[] = [];
+  const walker = cell.ownerDocument.createTreeWalker(
+    cell,
+    NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT,
+  );
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    while (open.length && !open.at(-1)?.contains(node)) {
+      open.pop();
+      text += " ";
+    }
+    if (node instanceof Text) text += node.data;
+    else if (partsWords(node)) {
+      text += " ";
+      open.push(node);
+    }
+  }
+  return text.replace(/\s+/g, " ").trim();
+}
+
+function partsWords(node: Node): boolean {
+  return node.nodeName === "BR" || blockTag.test(node.nodeName);
+}
+
+/** Spreadsheet TSV: a quoted field can hold tabs, line breaks and doubled
+ * quotes. Every field is followed by a tab, a line break or the end. */
+function tsvRows(text: string): string[][] {
+  const field = /(?:"((?:[^"]|"")*)"|([^\t\r\n]*))(\t|\r?\n|$)/gy;
+  let row: string[] = [];
+  const rows = [row];
+  for (const [, quoted, bare = "", end] of text
+    .replace(/\r?\n$/, "")
+    .matchAll(field)) {
+    row.push(quoted === undefined ? bare : quoted.replace(/""/g, '"'));
+    if (!end) break;
+    if (end === "\t") continue;
+    row = [];
+    rows.push(row);
+  }
+  return rows;
+}
+
 /** Bold the `th` cells, wherever the source put them, or else the first row
  * that GFM makes the header. Bold already inside a header would nest. */
-function emboldenHeaders(rows: (Element | undefined)[][]) {
-  const cells = rows.flat().filter((cell) => cell !== undefined);
-  const marked = cells.filter((cell) => cell.tagName === "TH");
-  const headers = marked.length
-    ? marked
-    : cells.filter((cell) => rows[0]?.includes(cell));
-  for (const cell of headers) {
+function emboldenHeaders(rows: TableGrid) {
+  const marked = rows.flat().filter((cell) => cell?.tagName === "TH");
+  for (const cell of marked.length ? marked : (rows[0] ?? [])) {
+    if (!cell?.textContent?.trim()) continue;
     for (const bold of cell.querySelectorAll("b, strong"))
       bold.replaceWith(...bold.childNodes);
-    if (!cell.textContent?.trim()) continue;
     const strong = cell.ownerDocument.createElement("strong");
     strong.append(...cell.childNodes);
     cell.append(strong);
@@ -858,7 +972,7 @@ function emboldenHeaders(rows: (Element | undefined)[][]) {
 function keepOnlyWebLinks(root: Element) {
   for (const element of root.querySelectorAll("*")) {
     const href =
-      element.tagName === "A"
+      element.tagName === "A" && honestLabel(element)
         ? safeLinkUrl(element.getAttribute("href") ?? "")
         : undefined;
     for (const attribute of [...element.attributes])
@@ -867,38 +981,23 @@ function keepOnlyWebLinks(root: Element) {
   }
 }
 
-/** The clipboard's only table, when it is all the text both flavors show.
- * Ignoring quotes and whitespace tolerates spreadsheet TSV quoting while still
- * refusing text the plain flavor never showed, such as CSS-hidden cells. */
-function wholeVisibleTable(
-  html: string,
-  plain: string,
-): HTMLTableElement | undefined {
-  if (!/<table\b/i.test(html)) return;
-  const { body } = externalClipboardBody(html, plain);
-  const [table, ...nested] = body.querySelectorAll<HTMLTableElement>("table");
-  if (!table || nested.length) return;
-  const visible = (text: string) => text.replace(/[\s"]/g, "");
-  const shown = visible(table.textContent ?? "");
-  const onlyTable = visible(body.textContent ?? "") === shown;
-  return onlyTable && visible(plain) === shown ? table : undefined;
+/** A link keeps its target only when its label shows what it is: something
+ * visible, not a URL or host that could name another site, and not right after
+ * `!`, which would make it Markdown image syntax. */
+function honestLabel(anchor: Element): boolean {
+  const label = anchor.textContent ?? "";
+  if (!/[^\s\p{Cf}\u2800]/u.test(label) || followsBang(anchor)) return false;
+  const linked = (parts: { url?: string }[]) => parts.some((part) => part.url);
+  return !linked(messageLinkParts(label)) && !linked(bareHostParts(label));
 }
 
-/** Rows padded to one width. Spanned cells have no GFM form, and a lone row
- * or column reads better as the plain paste. */
-function gfmRows(
-  table: HTMLTableElement,
-): (Element | undefined)[][] | undefined {
-  const rows = Array.from(table.rows, (row) => [...row.cells]);
-  const width = Math.max(0, ...rows.map((cells) => cells.length));
-  const grid = rows.length >= 2 && width >= 2;
-  const spanned = rows
-    .flat()
-    .some((cell) => cell.colSpan > 1 || cell.rowSpan > 1);
-  if (!grid || spanned) return;
-  // The renderer shows a table over its cell budget as text anyway.
-  if (rows.length * width > DOCUMENT_RENDER_CELLS) return;
-  return rows.map((cells) => Array.from({ length: width }, (_, i) => cells[i]));
+function followsBang(element: Element): boolean {
+  const cell = element.closest("td, th");
+  if (!cell) return false;
+  const before = element.ownerDocument.createRange();
+  before.setStart(cell, 0);
+  before.setEndBefore(element);
+  return before.toString().endsWith("!");
 }
 
 /** One GFM cell is one line, and an unescaped pipe would end it early. */

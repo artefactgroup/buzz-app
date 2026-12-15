@@ -605,7 +605,7 @@ function children(
   return text;
 }
 
-const blockTag =
+export const blockTag =
   /^(DIV|P|LI|OL|UL|SECTION|TABLE|BLOCKQUOTE|PRE|H[1-6]|HR|TR|THEAD|TBODY|TFOOT|TD|TH)$/;
 const blocks =
   "div, p, li, ol, ul, section, table, blockquote, pre, h1, h2, h3, h4, h5, h6, hr, tr, thead, tbody, tfoot, td, th";

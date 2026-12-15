@@ -1348,9 +1348,12 @@ export function EditableInput({
       const single =
         copy.childCount === 1 &&
         copy.firstChild?.type === composerSchema.nodes.paragraph;
-      if (single || !markdown) return markdown;
-      // A blank line keeps neighbouring text out of the block: a lazy line
-      // would join a quote or list, and some lists cannot interrupt prose.
+      return single || !markdown ? markdown : ownBlockSource(markdown);
+    };
+    /** A blank line keeps neighbouring text out of a pasted block's source: a
+     * lazy line would join a quote, list or table, and some lists cannot
+     * interrupt prose. */
+    const ownBlockSource = (markdown: string) => {
       const source = projection();
       const { from, to } = editor.state.selection;
       const before = source.draft.text.slice(0, source.source(from));
@@ -3315,10 +3318,25 @@ export function EditableInput({
             const source = projection(),
               start = source.source(editor.state.selection.from),
               end = source.source(editor.state.selection.to);
+            const copiedPlain = hasPlain ? plain : undefined;
+            // Under an inline code mark, each table line would become its own
+            // code span of pipes and stars.
+            const inlineCode = !!composerSchema.marks.code.isInSet(
+              editor.state.storedMarks ?? editor.state.selection.$from.marks(),
+            );
+            const table = () => {
+              const markdown =
+                !inlineCode &&
+                externalTableMarkdown(
+                  html,
+                  copiedPlain,
+                  current.current.maxLength,
+                );
+              return markdown ? ownBlockSource(markdown) : undefined;
+            };
             const external =
               !code && prose === undefined
-                ? (externalTableMarkdown(html, plain) ??
-                  externalLinkMarkdown(html, hasPlain ? plain : undefined))
+                ? (table() ?? externalLinkMarkdown(html, copiedPlain))
                 : undefined;
             const text = (!code && (prose ?? external)) || plain || "";
             if (!text) return true;
