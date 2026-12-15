@@ -1921,7 +1921,9 @@ export function ChannelInventory({
           onConvert={() => openChatTool(channel, "convert")}
           onRename={
             canEditLifetime(queries, channel)
-              ? (options?.onRename ?? (() => setRenamingChat(channel.id)))
+              ? options && "onRename" in options
+                ? options.onRename
+                : () => setRenamingChat(channel.id)
               : undefined
           }
         >

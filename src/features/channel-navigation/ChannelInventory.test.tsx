@@ -5930,3 +5930,81 @@ it("omits hidden plugin cards from visible order while preserving saved placemen
     restoredOrder.indexOf("plugin:fixture/notes"),
   );
 });
+
+it("omits Rename from a thread-only card row menu for an editable Solo chat", async () => {
+  const card: RegisteredSidebarCard = {
+    id: "queue",
+    title: "Review queue",
+    component: ({ Row }) => (
+      <>
+        <Row
+          key="whole"
+          conversation={{ channelId: "solo-chat" }}
+          label="Solo chat"
+        />
+        <Row
+          key="thread"
+          conversation={{
+            channelId: "solo-chat",
+            threadRootId: "thread-root-1",
+          }}
+          label="Solo thread"
+        />
+      </>
+    ),
+    key: "fixture/queue",
+    pluginId: "fixture",
+    revision: "one",
+  };
+  const cards = [card];
+  const sidebarSections: SidebarSections = {
+    version: 1,
+    conversationRows: true,
+    cardLifecycle: true,
+    snapshot: () => cards,
+    subscribe: () => () => {},
+    register: () => {},
+    registerCard: () => {},
+  };
+  const h = fixture(
+    undefined,
+    "ready",
+    [{ id: "solo-chat", name: "Solo chat", channelType: "solo" }],
+    sidebarSections,
+  );
+  const idleDetails = { status: "idle" };
+  Object.assign(h.session, {
+    channelDetails: {
+      available: true,
+      snapshot: () => idleDetails,
+      subscribe: () => () => {},
+      read: async () => undefined,
+      save: async () => ({ status: "saved" }),
+    },
+  });
+  const user = userEvent.setup();
+  render(h.view("solo-chat"));
+
+  const overflowButtons = [
+    ...document.querySelectorAll<HTMLButtonElement>(
+      '[data-sidebar-section="plugin:fixture/queue"] button[data-card-row-overflow]',
+    ),
+  ];
+  expect(overflowButtons).toHaveLength(2);
+  const [wholeOverflow, threadOverflow] = overflowButtons;
+  if (!wholeOverflow || !threadOverflow)
+    throw new Error("expected whole and thread card overflow buttons");
+
+  // Whole-channel Solo card row includes Rename.
+  await user.click(wholeOverflow);
+  expect(await screen.findByRole("menuitem", { name: "Rename" })).toBeVisible();
+  fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
+
+  // Thread-only Solo card row preserves its omitted onRename callback.
+  await user.click(threadOverflow);
+  expect(
+    await screen.findByRole("menuitem", { name: "Copy link" }),
+  ).toBeVisible();
+  expect(screen.queryByRole("menuitem", { name: "Rename" })).toBeNull();
+  fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
+});
