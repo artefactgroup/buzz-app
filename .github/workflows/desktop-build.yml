@@ -143,7 +143,9 @@ jobs:
             # signed app still claims only the exact group.
             value Entitlements:keychain-access-groups | grep -qxF -e "    $TEAM_ID.*" -e "    $APP_ID" || { echo "::error::The profile does not allow the $APP_ID keychain group"; exit 1; }
             test "$(plutil -extract ExpirationDate raw -o - "$RUNNER_TEMP/profile.plist")" \> "$(date -u +%Y-%m-%dT%H:%M:%SZ)" || { echo '::error::The profile has expired'; exit 1; }
-            entitlements=src-tauri/entitlements.secure-enclave.plist
+            # Only the main app gets the restricted keys. The helpers have no
+            # profile of their own, so they keep the plain entitlements.
+            entitlements='{"default":"src-tauri/entitlements.plist","targets":{".":"src-tauri/entitlements.secure-enclave.plist"}}'
             enabled=true
             echo "BUZZ_PROVISIONING_PROFILE=$profile" >> "$GITHUB_ENV"
           fi
@@ -173,12 +175,12 @@ jobs:
 
       - name: Sign and notarize
         id: codesign
-        uses: block/apple-codesign-action@b7b5d37c9a7c4b2e47ec8d095002efebd66ab8dd # v1.1.1
+        uses: block/apple-codesign-action@c19251d7436f7bbdea6e55bfc99330b410f0c59f # v1.2.0
         with:
           osx-codesign-role: ${{ secrets.OSX_CODESIGN_ROLE }}
           codesign-s3-bucket: ${{ secrets.CODESIGN_S3_BUCKET }}
           unsigned-artifact-path: ${{ steps.unsigned.outputs.path }}
-          entitlements-plist-path: ${{ steps.profile.outputs.entitlements }}
+          entitlements: ${{ steps.profile.outputs.entitlements }}
           artifact-name: buzz-app-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.lipo }}
 
       - name: Verify release DMG
@@ -223,6 +225,15 @@ jobs:
             done
             [[ "$authorized" = true ]] || { echo '::error::The provisioning profile does not list the certificate that signed the app'; exit 1; }
           fi
+          # Restricted keys need a profile, and only the main app has one. A signer
+          # that ignored the per-target map would put them on every helper.
+          for helper in buzz goose-acp buzz-agent-command; do
+            if codesign --display --entitlements :- "$app/Contents/Resources/bin/$helper" 2>/dev/null |
+              grep -qE '<key>(com\.apple\.application-identifier|com\.apple\.developer\.team-identifier|keychain-access-groups)</key>'; then
+              echo "::error::$helper must not have restricted entitlements"
+              exit 1
+            fi
+          done
           goose="$app/Contents/Resources/bin/goose-acp"
           test -x "$goose" || { echo '::error::Signed app is missing goose-acp'; exit 1; }
           test "$(lipo -archs "$goose")" = "$LIPO_ARCH" || { echo "::error::goose-acp is not $LIPO_ARCH"; exit 1; }

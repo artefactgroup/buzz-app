@@ -55,7 +55,7 @@ test("Tauri and the release signer use microphone entitlements and verify the si
   const path = `src-tauri/${config.bundle.macOS.entitlements}`;
   // The plain file is what the signer gets unless a provisioning profile is supplied.
   assert.equal(
-    signing.with["entitlements-plist-path"],
+    signing.with.entitlements,
     `\${{ steps.profile.outputs.entitlements }}`,
   );
   assert.match(
@@ -108,6 +108,19 @@ test("Secure Enclave entitlements and the provisioning profile apply only when t
   );
   assert.match(verify.run, /codesign -d --extract-certificates=/);
   assert.match(verify.run, /DeveloperCertificates/);
+  // Only the main app gets the restricted plist; helpers keep the plain one.
+  const signing = jobs.build.steps.find((step) => step.id === "codesign");
+  assert.equal(signing.with["entitlements-plist-path"], undefined);
+  const map = step.run.match(/entitlements='([^']+)'/);
+  assert.ok(map, "the profile step sets a per-target entitlements map");
+  assert.deepEqual(JSON.parse(map[1]), {
+    default: "src-tauri/entitlements.plist",
+    targets: { ".": "src-tauri/entitlements.secure-enclave.plist" },
+  });
+  assert.match(
+    verify.run,
+    /for helper in buzz goose-acp buzz-agent-command; do[\s\S]*keychain-access-groups[\s\S]*must not have restricted entitlements/,
+  );
   const plain = readFileSync(
     join(root, "src-tauri/entitlements.plist"),
     "utf8",

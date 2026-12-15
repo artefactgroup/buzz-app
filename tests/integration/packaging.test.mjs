@@ -491,7 +491,7 @@ test("Huddle release provisioning passes microphone entitlements to the actual s
     step.uses?.startsWith("block/apple-codesign-action@"),
   );
   assert.equal(
-    signer.with["entitlements-plist-path"],
+    signer.with.entitlements,
     `\${{ steps.profile.outputs.entitlements }}`,
   );
   assert.match(
