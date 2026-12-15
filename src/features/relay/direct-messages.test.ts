@@ -797,13 +797,16 @@ describe("verified names for a search page", () => {
         1,
         signal,
       );
-      // Named by the head, so a picker's name filter keeps the row.
+      // Its head's names, bound to the authority that signed them, let a
+      // picker's name filter keep the row.
       expect(people).toEqual([
         {
           pubkey: fake.pubkey,
-          name: "fname",
-          username: "fname",
-          fullName: "Fake Name",
+          name: fake.pubkey.slice(0, 10),
+          searchedAs: {
+            authority: owner.session.profiles.verifiedAuthority?.(),
+            names: ["fname", "fname", "Fake Name"],
+          },
         },
       ]);
     } finally {

@@ -188,14 +188,21 @@ export function searchedNames(
     pubkey: string;
     name: string;
     username?: string | undefined;
-    fullName?: string | undefined;
+    /** Names a search found them by, kept only while `authority` stands. */
+    searchedAs?: {
+      authority: VerifiedProfileAuthority;
+      names: readonly string[];
+    };
   },
 ) {
   const verified = verifiedName(profiles, person.pubkey);
+  const searched = person.searchedAs;
   return [
     person.name,
     person.username,
-    person.fullName,
+    ...(searched?.authority === profiles.verifiedAuthority?.()
+      ? (searched?.names ?? [])
+      : []),
     verified?.displayName,
     verified?.fullName,
     verified?.username,

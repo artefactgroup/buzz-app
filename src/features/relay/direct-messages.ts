@@ -162,9 +162,10 @@ export function createDirectMessages(
             );
       active.throwIfAborted();
       const authority = verifiedAuthority();
-      // A person found by their verified head alone has no kind:0. Name the
-      // row with that head's names, the ones the relay searched, so a
-      // picker's name filter keeps it before the picker looks them up.
+      // A person found by their verified head alone has no kind:0. Keep the
+      // head's names, the ones the relay searched, with the authority that
+      // signed them: a picker's name filter matches them while that
+      // authority stands, before it looks the person up.
       const heads = new Map<string, VerifiedProfile>();
       if (authority)
         for (const event of events) {
@@ -175,21 +176,34 @@ export function createDirectMessages(
       return {
         people: [...searchedProfiles(events, authority)]
           .filter(([pubkey]) => pubkey !== transport?.viewer)
-          .map(([pubkey, profile]) => {
-            const head = profile.nameIsFallback ? heads.get(pubkey) : undefined;
-            const { name, username, picture, isAgent, ownerPubkey } = head
-              ? { ...profile, name: head.displayName, username: head.username }
-              : profile;
-            return {
+          .map(
+            ([
               pubkey,
-              name,
-              ...(username ? { username } : {}),
-              ...(head?.fullName ? { fullName: head.fullName } : {}),
-              ...(picture ? { picture } : {}),
-              ...(isAgent ? { isAgent } : {}),
-              ...(ownerPubkey ? { ownerPubkey } : {}),
-            };
-          }),
+              { name, nameIsFallback, username, picture, isAgent, ownerPubkey },
+            ]) => {
+              const head = nameIsFallback ? heads.get(pubkey) : undefined;
+              return {
+                pubkey,
+                name,
+                ...(username ? { username } : {}),
+                ...(picture ? { picture } : {}),
+                ...(isAgent ? { isAgent } : {}),
+                ...(ownerPubkey ? { ownerPubkey } : {}),
+                ...(head && authority
+                  ? {
+                      searchedAs: {
+                        authority,
+                        names: [
+                          head.displayName,
+                          head.username,
+                          head.fullName,
+                        ].filter((value): value is string => !!value),
+                      },
+                    }
+                  : {}),
+              };
+            },
+          ),
         hasMore: events.length >= limit,
       };
     },

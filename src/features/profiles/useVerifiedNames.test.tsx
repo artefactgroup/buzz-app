@@ -7,6 +7,7 @@ import { keypair, signed } from "../relay/testing";
 import type { VerifiedProfile } from "../relay/verified-profile";
 import { setNamePreference } from "./name-preference";
 import {
+  searchedNames,
   useVerifiedNames,
   withVerifiedNames,
   type VerifiedNamesSession,
@@ -512,5 +513,28 @@ it("names verified people by full name on a device that prefers it, and refolds 
     setNamePreference("username");
     directory.dispose();
     vi.useRealTimers();
+  }
+});
+
+it("matches a search's verified names only while the authority that signed them stands", () => {
+  const signer = { pubkey: key(99), multipleIssuers: false };
+  let authority: typeof signer | undefined = signer;
+  const profiles = {
+    snapshot: () => new Map(),
+    verifiedAuthority: () => authority,
+  } as never;
+  const person = {
+    pubkey: key(1),
+    name: key(1).slice(0, 10),
+    searchedAs: { authority: signer, names: ["rvale", "Rowan Vale"] },
+  };
+  expect(searchedNames(profiles, person)).toEqual([
+    person.name,
+    "rvale",
+    "Rowan Vale",
+  ]);
+  for (const next of [undefined, { pubkey: key(98), multipleIssuers: false }]) {
+    authority = next;
+    expect(searchedNames(profiles, person)).toEqual([person.name]);
   }
 });
