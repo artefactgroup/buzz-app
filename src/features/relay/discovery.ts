@@ -179,21 +179,14 @@ export class DiscoveryState {
   private held = new Map<string, Map<string, Held>>();
   /** NIP-MA: each channel's authority chain: the key that signs its lists,
    * or null while the relay does. Until a list settles it, the channel's
-   * metadata names it. Once settled, signed lists move it: the authority's
-   * handoff to another key or back to the relay, or, while the relay holds
-   * the channel, an upgrade signed by an owner or the creator. Newer
-   * metadata naming another authority unsettles it again, since the relay
-   * stops serving a handoff once the next authority publishes, and a missed
-   * one can't be fetched. `upgraders`: while unsettled after the relay held
-   * the channel, its owners and creator, whose upgrade list a read asks for. */
+   * metadata names it. After that only signed lists move it: the
+   * authority's handoff to another key or back to the relay, or, while the
+   * relay holds the channel, an upgrade signed by an owner or the creator. */
   private chains = new Map<
     string,
-    {
-      authority: string | null;
-      settled: boolean;
-      upgraders?: readonly string[];
-    }
+    { authority: string | null; settled: boolean }
   >();
+  private moved = new Set<string>();
   constructor(
     readonly viewer: string,
     readonly relayAuthor: string,
@@ -242,17 +235,36 @@ export class DiscoveryState {
     );
   }
   /** The keys whose lists can count for this channel now, for a read's
-   * `authors`: its roster signer; the signer of the list it holds, which
-   * stays the list after a handoff until the next authority publishes; and,
-   * while metadata says an upgrade replaced the relay's list, the owners and
-   * creator who could have signed it. */
+   * `authors`: its roster signer, whose latest list is its handoff once it
+   * hands off; the signer of the list it holds, which stays the list after a
+   * handoff until the next authority publishes; and, while the relay holds
+   * the channel but its metadata names an authority, the owners and creator
+   * who could have signed the upgrade. */
   rosterAuthors(id: string): string[] {
     const authors = new Set([this.rosterSigner(id)]);
     const roster = this.rosters.get(id);
     if (roster) authors.add(roster.pubkey);
     const chain = this.membershipAuthority ? this.chains.get(id) : undefined;
-    for (const key of chain?.upgraders ?? []) authors.add(key);
+    if (chain?.authority === null && this.behind(id)) {
+      for (const owner of roster ? this.parse(roster).owners : [])
+        authors.add(owner);
+      const creator = this.creator(id);
+      if (creator) authors.add(creator);
+    }
     return [...authors];
+  }
+  /** NIP-MA: the channel's metadata names an authority (or none) other than
+   * the one its settled chain reached, so this session missed a signed step:
+   * a handoff, which the outgoing authority's latest list holds, or an
+   * upgrade. Reading `rosterAuthors` again takes the next step. */
+  behind(id: string): boolean {
+    const chain = this.membershipAuthority ? this.chains.get(id) : undefined;
+    if (!chain?.settled) return false;
+    const metadata = this.metadata.get(id);
+    return (
+      !!metadata &&
+      (metadataMembershipAuthority(metadata) ?? null) !== chain.authority
+    );
   }
   private creator(id: string): string | undefined {
     const metadata = this.metadata.get(id);
@@ -298,7 +310,6 @@ export class DiscoveryState {
     const chain = this.membershipAuthority ? this.chains.get(id) : undefined;
     if (!chain || !this.metadata.has(id)) return;
     chain.settled = true;
-    delete chain.upgraders;
     const named =
       list.pubkey === this.relayAuthor
         ? undefined
@@ -306,7 +317,16 @@ export class DiscoveryState {
     if (named === undefined || named === false || named === chain.authority)
       return;
     chain.authority = named;
+    this.moved.add(id);
     this.invalidateSummary(id);
+  }
+  /** Channels whose chain a signed list moved since the last call: the next
+   * authority's own list may already be out, and the read that took the
+   * handoff didn't ask for it. */
+  takeMovedChains(): string[] {
+    const moved = [...this.moved];
+    this.moved.clear();
+    return moved;
   }
   private hold(id: string, held: Held): void {
     const signers = this.held.get(id) ?? new Map<string, Held>();
@@ -366,6 +386,16 @@ export class DiscoveryState {
   rosterSigners(ids: Iterable<string>): string[] {
     return [...new Set([...ids].flatMap((id) => this.rosterAuthors(id)))];
   }
+  /** How many lists a read of these channels' `rosterSigners` can return:
+   * the relay serves the latest list of each author for each channel, and
+   * handoffs stay served, so a key shared across channels (a service
+   * authority) can have a list in several. One per channel off NIP-MA.
+   * Callers drop lists whose signer isn't one of their own channel's
+   * `rosterAuthors` (`rosterSignedBy`). */
+  rosterCapacity(ids: Iterable<string>): number {
+    const channels = [...new Set(ids)];
+    return this.rosterSigners(channels).length * channels.length;
+  }
   /** Whether a roster is held for metadata that may name its signer. */
   holds(id: string): boolean {
     return this.held.has(id);
@@ -388,29 +418,17 @@ export class DiscoveryState {
     if (event.kind !== 39000) return changed;
     const id = tag(event, "d");
     if (!id || !this.metadata.has(id)) return changed;
-    // Until a list settles the chain, metadata names the authority. Newer
-    // metadata naming another one means this session missed the signed step.
+    // Until a list settles the chain, metadata names the authority. After
+    // that, metadata never moves it (NIP-MA: "an update to kind:39000 never
+    // moves a reader's pin"); metadata naming another authority only marks
+    // the chain `behind`, for the store to follow the signed steps.
     const chain = this.chains.get(id);
-    const named = metadataMembershipAuthority(this.metadata.get(id)) ?? null;
-    if (
-      this.membershipAuthority &&
-      chain?.authority !== named &&
-      (!chain?.settled || this.metadata.get(id)?.id === event.id)
-    ) {
-      const roster = this.rosters.get(id);
-      const creator = this.creator(id);
-      const upgraders =
-        named !== null && chain?.authority === null && roster
-          ? [...this.parse(roster).owners, ...(creator ? [creator] : [])]
-          : chain?.settled
-            ? undefined
-            : chain?.upgraders;
-      this.chains.set(id, {
-        authority: named,
-        settled: false,
-        ...(upgraders?.length ? { upgraders } : {}),
-      });
-      this.invalidateSummary(id);
+    if (this.membershipAuthority && !chain?.settled) {
+      const named = metadataMembershipAuthority(this.metadata.get(id)) ?? null;
+      if (chain?.authority !== named) {
+        this.chains.set(id, { authority: named, settled: false });
+        this.invalidateSummary(id);
+      }
     }
     // A roster taken before the chain settled counts only if the chain the
     // metadata names would take it. A settled chain took its roster itself.

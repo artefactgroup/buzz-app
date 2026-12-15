@@ -26,7 +26,7 @@ import {
   openMetadata,
   soloChannelMetadata,
 } from "./discovery";
-import { firstListCounts } from "./membership-authority";
+import { firstListCounts, rosterSigner } from "./membership-authority";
 import {
   channelIdentity,
   channelIdentityUnsupported,
@@ -355,6 +355,10 @@ const rowIds = (state: WindowState) => {
 
 /** Session-owned read model. Broad byte-bounded heads are separate from the small history LRU.
  * Preparing a head never mounts a timeline or evicts a subscribed history window. */
+/** NIP-MA: lists a read may return for a channel whose authority isn't
+ * known yet: its current list plus the handoffs of authorities before. */
+const UNNAMED_ROSTERS_PER_CHANNEL = 4;
+
 export function createChannelStore(
   transport:
     | (RelayReader & {
@@ -2786,6 +2790,7 @@ export function createChannelStore(
     }
     if (!cached && !disposed && readProof)
       void readCreations(events).catch(() => {});
+    if (!cached && !disposed) followAuthorities(events);
     if (!disposed && appliedEpoch === epoch) {
       for (const id of unreadable) {
         if (!authorized(id)) continue;
@@ -2795,6 +2800,65 @@ export function createChannelStore(
     }
     return !disposed && appliedEpoch === epoch;
   }
+  /** NIP-MA: the roster signer each channel had when it was last read to
+   * follow its chain, so a step the relay doesn't serve is asked for once. */
+  const followed = new Map<string, string>();
+  /** NIP-MA: reads the roster again for channels whose chain a signed list
+   * just moved, since the next authority may have published already, and
+   * for channels whose metadata names another authority than their settled
+   * chain, since this session missed a step: the authority it knows keeps
+   * serving its handoff. Each read that moves a chain comes back here for
+   * the next step. */
+  function followAuthorities(events: readonly RelayEvent[]) {
+    if (!discovery?.membershipAuthority) return;
+    const touched = events.flatMap((event) => {
+      const id = tag(event, "d");
+      return (event.kind === 39000 || event.kind === 39002) && id ? [id] : [];
+    });
+    const moved = new Set(discovery.takeMovedChains());
+    const ids = [...new Set([...moved, ...touched])].filter((id) => {
+      if (!moved.has(id) && !discovery?.behind(id)) {
+        followed.delete(id);
+        return false;
+      }
+      const signer = discovery?.rosterSigner(id) ?? "";
+      if (followed.get(id) === signer) return false;
+      followed.set(id, signer);
+      return true;
+    });
+    for (let offset = 0; offset < ids.length; offset += 128)
+      void readChains(ids.slice(offset, offset + 128)).catch(() => {});
+  }
+  /** One step along these channels' chains: their roster authors' latest
+   * lists, without `#p`, since a handoff that removed the viewer stays
+   * readable to them and still moves the chain. */
+  async function readChains(ids: readonly string[]) {
+    if (disposed || !transport || !discovery || options.cachedOnly) return;
+    const generation = epoch;
+    const capacity = discovery.rosterCapacity(ids);
+    const observedAt = now();
+    const events = await transport.read(
+      [
+        {
+          kinds: [39002],
+          authors: discovery.rosterSigners(ids),
+          "#d": [...ids],
+          limit: capacity + 1,
+        },
+      ],
+      { priority: "background", fresh: true },
+    );
+    if (disposed || generation !== epoch || events.length > capacity) return;
+    applyDiscovery(
+      events.filter(
+        (event) =>
+          event.kind === 39002 &&
+          ids.includes(tag(event, "d") ?? "") &&
+          discovery?.rosterSignedBy(event),
+      ),
+      { observedAt },
+    );
+  }
   /** The viewer's signed rosters among `batch`, at most DISCOVERY_CONFIRM_LIMIT
    * ids, by one exact viewer-scoped read. */
   async function readListed(
@@ -2803,6 +2867,7 @@ export function createChannelStore(
     signal: AbortSignal,
   ) {
     if (!transport || !discovery) throw new Error("Relay is unavailable");
+    const capacity = discovery.rosterCapacity(batch);
     const events = await transport.read(
       [
         {
@@ -2811,17 +2876,19 @@ export function createChannelStore(
           authors: discovery.rosterSigners(batch),
           "#d": batch,
           "#p": [transport.viewer],
-          limit: batch.length + 1,
+          limit: capacity + 1,
         },
       ],
       // Up to DISCOVERY_CONFIRM_LIMIT full rosters: a large read too.
       { signal, fresh: true, deadlineMs: LARGE_READ_DEADLINE_MS },
     );
+    // A shared author's list for another channel in the batch isn't this
+    // channel's; it doesn't count.
+    const lists = events.filter((event) => discovery.rosterSignedBy(event));
     if (
-      events.length > batch.length ||
-      events.some(
+      events.length > capacity ||
+      lists.some(
         (event) =>
-          !discovery.rosterSignedBy(event) ||
           !hasTag(event, "p", transport.viewer) ||
           !batch.includes(tag(event, "d") ?? ""),
       )
@@ -2830,7 +2897,7 @@ export function createChannelStore(
         "invalid-response",
         "Channel discovery confirmation exceeded its read budget",
       );
-    return events;
+    return lists;
   }
   /** Of `ids`, those the writer's signed rosters do not list the viewer in.
    * Reads only: it confirms an omission before irreversible cleanup. */
@@ -3307,6 +3374,14 @@ export function createChannelStore(
     );
     const cachedRosters = discovery.rosterVersions();
     const observedAt = now();
+    // NIP-MA: every handoff stays served, so a channel's read can return the
+    // lists of its past authorities too. Asking each channel's own authors
+    // bounds that; a channel whose authority isn't known yet gets headroom.
+    const unnamedLists =
+      discovery.membershipAuthority && ids.some((id) => !discovery.named(id));
+    const rosterCapacity = unnamedLists
+      ? ids.length * UNNAMED_ROSTERS_PER_CHANNEL
+      : discovery.rosterCapacity(ids);
     let events: readonly RelayEvent[];
     try {
       events = await transport.read(
@@ -3328,13 +3403,10 @@ export function createChannelStore(
             // NIP-MA: a roster may be its channel's authority's. With every
             // channel's metadata known, ask its signer; otherwise the metadata
             // this same read returns names it, and the signer is checked below.
-            ...(discovery.membershipAuthority &&
-            ids.some((id) => !discovery.named(id))
-              ? {}
-              : { authors: discovery.rosterSigners(ids) }),
+            ...(unnamedLists ? {} : { authors: discovery.rosterSigners(ids) }),
             "#d": ids,
             "#p": [transport.viewer],
-            limit: ids.length + 1,
+            limit: rosterCapacity + 1,
           },
         ],
         { ...settings, fresh: true },
@@ -3356,11 +3428,54 @@ export function createChannelStore(
     settings?.signal?.throwIfAborted();
     if (disposed || generation !== epoch)
       throw new DOMException("Stale channel resolution", "AbortError");
+    if (events.filter((event) => event.kind === 39000).length > ids.length)
+      throw new Error("Channel discovery exceeded its read budget");
+    // NIP-MA: a channel with many past handoffs can overflow the unnamed
+    // read. Its metadata has arrived now, so ask each channel's authority.
     if (
-      [39000, 39002].some(
-        (kind) =>
-          events.filter((event) => event.kind === kind).length > ids.length,
-      )
+      unnamedLists &&
+      events.filter((event) => event.kind === 39002).length > rosterCapacity
+    ) {
+      const authors = new Set<string>();
+      for (const id of ids) {
+        const metadata = events.reduce<RelayEvent | undefined>(
+          (current, candidate) =>
+            candidate.kind === 39000 &&
+            candidate.pubkey === transport.relayAuthor &&
+            tag(candidate, "d") === id
+              ? newer(current, candidate)
+              : current,
+          undefined,
+        );
+        authors.add(
+          discovery.named(id)
+            ? discovery.rosterSigner(id)
+            : rosterSigner(metadata, transport.relayAuthor, true),
+        );
+      }
+      const lists = await transport.read(
+        [
+          {
+            kinds: [39002],
+            ...(settings?.consistency
+              ? { consistency: settings.consistency }
+              : {}),
+            authors: [...authors],
+            "#d": ids,
+            "#p": [transport.viewer],
+            limit: authors.size * ids.length + 1,
+          },
+        ],
+        { ...settings, fresh: true },
+      );
+      settings?.signal?.throwIfAborted();
+      if (disposed || generation !== epoch)
+        throw new DOMException("Stale channel resolution", "AbortError");
+      if (lists.length > authors.size * ids.length)
+        throw new Error("Channel discovery exceeded its read budget");
+      events = [...events.filter((event) => event.kind !== 39002), ...lists];
+    } else if (
+      events.filter((event) => event.kind === 39002).length > rosterCapacity
     )
       throw new Error("Channel discovery exceeded its read budget");
     // A roster counts only from its channel's signer: as discovery knows it,
@@ -3857,7 +3972,7 @@ export function createChannelStore(
             kinds: [39002],
             authors: discovery.rosterSigners(ids),
             "#d": ids,
-            limit: ids.length,
+            limit: discovery.rosterCapacity(ids),
           },
         ],
         {
@@ -4227,6 +4342,7 @@ export function createChannelStore(
     if (!discovery.authorized(channelId)) return false;
     const generation = epoch;
     const observedAt = now();
+    const capacity = discovery.rosterCapacity([channelId]);
     const events = await transport.read(
       [
         {
@@ -4237,7 +4353,7 @@ export function createChannelStore(
           authors: discovery.rosterAuthors(channelId),
           "#d": [channelId],
           "#p": [transport.viewer],
-          limit: 2,
+          limit: capacity + 1,
         },
       ],
       { ...settings, fresh: true },
@@ -4248,7 +4364,7 @@ export function createChannelStore(
     if (disposed || generation !== epoch || list.status !== "ready")
       throw new DOMException("Stale roster refresh", "AbortError");
     if (
-      events.length > 1 ||
+      events.length > capacity ||
       events.some(
         (event) =>
           !discovery.rosterSignedBy(event) ||

@@ -160,46 +160,54 @@ describe("a channel's authority chain", () => {
     const latest = list(next, T + 10);
     state.accept(latest);
     expect(current(state)).toBe(latest.id);
-    // Settled: older metadata, or newer metadata naming the same key, leaves
-    // it; other keys' lists still don't count.
-    state.accept(metadata(undefined, T + 1));
-    state.accept(metadata(next, T + 20));
+    // Settled: metadata no longer moves it, to the relay or another key.
+    state.accept(metadata(undefined, T + 20));
+    state.accept(metadata(stranger, T + 30));
     state.accept(list(relay, T + 40));
     state.accept(list(stranger, T + 50));
     expect(current(state)).toBe(latest.id);
     expect(state.get(channel)?.membershipAuthority).toBe(next.pubkey);
   });
 
-  it("recovers a handoff it missed, after a restart or a disconnect", () => {
+  it("follows a handoff it missed through the outgoing authority's list", () => {
     for (const restart of [true, false]) {
       const state = discovery();
       state.accept(metadata(first), restart);
       state.accept(list(first, T + 10), restart);
-      expect(state.get(channel)?.membershipAuthority).toBe(first.pubkey);
-      // The handoff to `next` happened unseen; the relay no longer serves it.
+      // The handoff to `next` happened unseen. Metadata never moves the
+      // chain; it only says this session is behind.
       state.accept(metadata(next, T + 30));
-      expect(state.authorized(channel)).toBe(false);
+      expect(state.get(channel)?.membershipAuthority).toBe(first.pubkey);
+      expect(state.behind(channel)).toBe(true);
+      state.accept(list(next, T + 40));
+      expect(state.get(channel)?.membershipAuthority).toBe(first.pubkey);
+      // The outgoing authority's latest list is its handoff.
+      expect(state.rosterSigners([channel])).toEqual([first.pubkey]);
+      state.takeMovedChains();
+      state.accept(list(first, T + 20, next));
+      expect(state.takeMovedChains()).toEqual([channel]);
+      expect(state.behind(channel)).toBe(false);
       const latest = list(next, T + 40);
       state.accept(latest);
       expect(current(state)).toBe(latest.id);
       expect(state.get(channel)?.membershipAuthority).toBe(next.pubkey);
-      state.accept(list(first, T + 50));
-      expect(current(state)).toBe(latest.id);
     }
   });
 
-  it("finds an upgrade the metadata reports before its list arrives", () => {
+  it("follows an upgrade the metadata reports before its list arrives", () => {
     const state = discovery();
     state.accept(metadata());
     state.accept(list(relay, T + 10, undefined, [creator, owner]));
     state.accept(metadata(next, T + 30));
-    // The relay's list no longer counts; reads ask who could have upgraded.
+    expect(state.behind(channel)).toBe(true);
+    // Reads ask who could have signed the upgrade.
     expect(state.rosterSigners([channel]).sort()).toEqual(
-      [next.pubkey, owner.pubkey, creator.pubkey].sort(),
+      [relay.pubkey, owner.pubkey, creator.pubkey].sort(),
     );
     const upgrade = list(owner, T + 20, next);
     state.accept(upgrade);
     expect(current(state)).toBe(upgrade.id);
+    expect(state.behind(channel)).toBe(false);
     expect(state.rosterSigners([channel]).sort()).toEqual(
       [next.pubkey, owner.pubkey].sort(),
     );

@@ -178,3 +178,182 @@ it("saves a newer authority roster over an older incoming one, never another sig
     ),
   ).toEqual([list, decided]);
 });
+
+it("follows a handoff that removed the viewer to the list that adds them back", async () => {
+  const next = keypair(),
+    added = keypair();
+  const roster = (
+    signer: ReturnType<typeof keypair>,
+    created_at: number,
+    extra: readonly string[][] = [],
+    withViewer = true,
+  ): RelayEvent =>
+    signed(signer, {
+      kind: 39002,
+      content: "",
+      created_at,
+      tags: [
+        ...list.tags.filter(
+          ([name, value]) =>
+            name !== "valid_until" && (withViewer || value !== viewer.pubkey),
+        ),
+        ...extra,
+      ],
+    });
+  let events: RelayEvent[] = [list, decided];
+  const owner = createRelaySession({
+    viewer: viewer.pubkey,
+    relayAuthor: relay.pubkey,
+    membershipAuthority: true,
+    media: () => undefined,
+    query: async (filters) =>
+      filters.flatMap((filter) =>
+        events
+          .filter((event) => matchesEvent(event, filter))
+          .slice(0, filter.limit),
+      ),
+  });
+  const channels = owner.session.channels;
+  try {
+    channels.ensureList();
+    await vi.waitFor(() => expect(channels.list().status).toBe("ready"));
+    expect(channels.get?.(channel)?.membershipAuthority).toBe(authority.pubkey);
+    // The authority hands off, removing the viewer, unseen; the relay
+    // re-signs metadata and keeps serving the handoff, and the next
+    // authority's list adds the viewer back.
+    events = [
+      metadata(relay, channel, "decided", 1_700_000_300, [
+        ["private"],
+        ["t", "stream"],
+        ["membership_authority", next.pubkey],
+      ]),
+      roster(
+        authority,
+        1_700_000_200,
+        [["membership_authority", next.pubkey]],
+        false,
+      ),
+      roster(next, 1_700_000_400, [["p", added.pubkey, "", "member"]]),
+    ];
+    await channels.resolve?.([channel], { consistency: "strong" });
+    await vi.waitFor(() =>
+      expect(channels.get?.(channel)).toMatchObject({
+        membershipAuthority: next.pubkey,
+        members: expect.arrayContaining([added.pubkey]),
+      }),
+    );
+  } finally {
+    owner.dispose();
+  }
+});
+
+it("finds a channel with many past handoffs by its current authority", async () => {
+  const keys = Array.from({ length: 6 }, () => keypair());
+  const current = keys.at(-1) ?? authority;
+  const events: RelayEvent[] = [
+    metadata(relay, channel, "decided", 1_700_000_900, [
+      ["private"],
+      ["t", "stream"],
+      ["membership_authority", current.pubkey],
+    ]),
+    // Each past authority's handoff stays served, and names the viewer.
+    ...keys.map((key, index) =>
+      signed(key, {
+        kind: 39002,
+        content: "",
+        created_at: 1_700_000_100 + index,
+        tags: [
+          ...list.tags,
+          ...(keys[index + 1]
+            ? [["membership_authority", keys[index + 1]?.pubkey ?? ""]]
+            : []),
+        ],
+      }),
+    ),
+  ];
+  const owner = createRelaySession({
+    viewer: viewer.pubkey,
+    relayAuthor: relay.pubkey,
+    membershipAuthority: true,
+    media: () => undefined,
+    query: async (filters) =>
+      filters.flatMap((filter) =>
+        events
+          .filter((event) => matchesEvent(event, filter))
+          .slice(0, filter.limit),
+      ),
+  });
+  try {
+    await owner.session.channels.resolve?.([channel]);
+    expect(owner.session.channels.get?.(channel)).toMatchObject({
+      membershipAuthority: current.pubkey,
+      viewerMembership: { joined: true },
+    });
+  } finally {
+    owner.dispose();
+  }
+});
+
+it("reads channels that share an authority key in one batch", async () => {
+  const service = keypair(),
+    next = keypair();
+  const other = "66666666-6666-4666-8666-666666666666";
+  const named = (id: string, key: ReturnType<typeof keypair>) =>
+    metadata(relay, id, id, 1_700_000_900, [
+      ["private"],
+      ["t", "stream"],
+      ["membership_authority", key.pubkey],
+    ]);
+  const lists = (
+    id: string,
+    key: ReturnType<typeof keypair>,
+    created_at: number,
+    extra: readonly string[][] = [],
+  ) =>
+    signed(key, {
+      kind: 39002,
+      content: "",
+      created_at,
+      tags: [
+        ...list.tags.map((entry) =>
+          entry[0] === "d" ? ["d", id] : [...entry],
+        ),
+        ...extra,
+      ],
+    });
+  // `service` holds `channel`, and handed `other` to `next`, whose list is
+  // out; the relay still serves the handoff.
+  const events: RelayEvent[] = [
+    named(channel, service),
+    named(other, next),
+    lists(channel, service, 1_700_000_100),
+    lists(other, service, 1_700_000_100, [
+      ["membership_authority", next.pubkey],
+    ]),
+    lists(other, next, 1_700_000_200),
+  ];
+  const owner = createRelaySession({
+    viewer: viewer.pubkey,
+    relayAuthor: relay.pubkey,
+    membershipAuthority: true,
+    media: () => undefined,
+    query: async (filters) =>
+      filters.flatMap((filter) =>
+        events
+          .filter((event) => matchesEvent(event, filter))
+          .slice(0, filter.limit),
+      ),
+  });
+  const channels = owner.session.channels;
+  try {
+    channels.ensureList();
+    await vi.waitFor(() => expect(channels.list().status).toBe("ready"));
+    await expect(
+      channels.resolve?.([channel, other], { consistency: "strong" }),
+    ).resolves.toBeUndefined();
+    expect(channels.get?.(other)?.membershipAuthority).toBe(next.pubkey);
+    expect(channels.get?.(channel)?.membershipAuthority).toBe(service.pubkey);
+  } finally {
+    owner.dispose();
+  }
+});
