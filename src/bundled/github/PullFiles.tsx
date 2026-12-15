@@ -26,6 +26,7 @@ import {
   readPullFileViews,
   setPullFileViewed,
 } from "./file-review";
+import { diffFileHash } from "./pull-diff-link";
 import { readable } from "./object";
 import styles from "./GitHub.module.css";
 
@@ -115,6 +116,8 @@ function PullFile({
   refresh,
   changeViewed,
   visible,
+  focusHash,
+  onFocused,
 }: {
   file: ReturnType<typeof describeFile>;
   viewed: boolean | undefined;
@@ -122,13 +125,24 @@ function PullFile({
   refresh: (() => unknown) | undefined;
   changeViewed: ((viewed: boolean) => void) | undefined;
   visible: boolean;
+  focusHash?: string | undefined;
+  onFocused?: (() => void) | undefined;
 }) {
   const bodyId = useId();
+  const figure = useRef<HTMLElement>(null);
+  const scrolled = useRef<string | undefined>(undefined);
   const [expanded, setExpanded] = useState<boolean>();
-  const open = expanded ?? !viewed;
+  const open = expanded ?? (!!focusHash || !viewed);
+  useEffect(() => {
+    if (!focusHash || !visible || scrolled.current === focusHash) return;
+    scrolled.current = focusHash;
+    setExpanded(true);
+    figure.current?.scrollIntoView({ block: "start" });
+    onFocused?.();
+  }, [focusHash, visible, onFocused]);
   const toggleLabel = `${open ? "Collapse" : "Expand"} ${file.name}`;
   return (
-    <figure className={styles.fileChange} aria-label={file.name}>
+    <figure ref={figure} className={styles.fileChange} aria-label={file.name}>
       <figcaption className={styles.fileChangeHeader}>
         <IconButton
           size="xs"
@@ -243,6 +257,9 @@ export function PullFiles({
   refresh,
   visible = true,
   retry,
+  filesUrl,
+  targetFileHash,
+  onTargetFocused,
 }: {
   url: string;
   pull: Parameters<GitHubDiff>[0];
@@ -254,6 +271,12 @@ export function PullFiles({
   /** Reads it again after a failure, as once GitHub answers again; shown
    * pending until it settles. */
   retry?: (() => Promise<unknown>) | undefined;
+  /** External GitHub URL for the failure fallback (preserves `#diff-...` anchors). */
+  filesUrl?: string | undefined;
+  /** SHA-256 of a file path from a `#diff-<hash>` link to expand and scroll to. */
+  targetFileHash?: string | undefined;
+  /** Called once the target file has been expanded and scrolled into view. */
+  onTargetFocused?: (() => void) | undefined;
 }) {
   const { repository, base, head, merged } = pull;
   const [result, setResult] = useState<string | Error>();
@@ -350,6 +373,31 @@ export function PullFiles({
   // Files wait for their Viewed status, so a viewed one never opens first.
   const waitingForViews = !!gh && !!id && hasFiles && viewed === undefined;
   const shown = waitingForViews ? undefined : parts;
+  const [targetIndex, setTargetIndex] = useState<number>();
+  useEffect(() => {
+    if (!shown || !targetFileHash) {
+      setTargetIndex(undefined);
+      return;
+    }
+    let live = true;
+    void Promise.all(
+      shown.map((file) =>
+        file.path ? diffFileHash(file.path) : Promise.resolve(undefined),
+      ),
+    ).then(
+      (hashes) => {
+        if (!live) return;
+        const index = hashes.indexOf(targetFileHash);
+        setTargetIndex(index >= 0 ? index : undefined);
+      },
+      () => {
+        if (live) setTargetIndex(undefined);
+      },
+    );
+    return () => {
+      live = false;
+    };
+  }, [shown, targetFileHash]);
   const list = useRef<HTMLDivElement>(null);
   useHoldPlace(list, shown);
   return (
@@ -362,7 +410,7 @@ export function PullFiles({
             <p>{result.message}</p>
             <a
               className={styles.external}
-              href={`${url}/files`}
+              href={filesUrl ?? `${url}/files`}
               target="_blank"
               rel="noreferrer"
             >
@@ -430,6 +478,10 @@ export function PullFiles({
                       : undefined
                   }
                   visible={visible}
+                  focusHash={index === targetIndex ? targetFileHash : undefined}
+                  onFocused={
+                    index === targetIndex ? onTargetFocused : undefined
+                  }
                 />
               ))}
             </div>

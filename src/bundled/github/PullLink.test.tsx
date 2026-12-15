@@ -502,6 +502,17 @@ it("renames a pasted pull request link with each title the store reads, and name
   expect(container).toHaveTextContent(/^buzz-app#7$/);
 });
 
+it("names a PR diff link by repository, pull number, and line range", () => {
+  const states = fakeStates({ state: "open", title: "Fix the lab" });
+  const hash = "a".repeat(64);
+  const { container, rerender } = render(
+    <PullLink url={`${pull}/files#diff-${hash}R12-R30`} states={states} />,
+  );
+  expect(container).toHaveTextContent(/^buzz-app#7 · Files \(R12–R30\)$/);
+  rerender(<PullLink url={`${pull}/files#diff-${hash}`} states={states} />);
+  expect(container).toHaveTextContent(/^buzz-app#7 · Files$/);
+});
+
 it("renames a pasted issue link with each title the store reads, and shows what is held of it while composing, without watching it", () => {
   const states = fakeStates({ state: "open", title: "Crash on start" });
   const shown = render(<PullLink url={issue} states={states} />);

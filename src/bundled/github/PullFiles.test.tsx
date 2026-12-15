@@ -2,6 +2,7 @@
 import { act, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { PullFiles } from "./PullFiles";
+import { diffFileHash } from "./pull-diff-link";
 
 let resizeCallback: ResizeObserverCallback | undefined;
 
@@ -177,4 +178,64 @@ it("binds IntersectionObserver to the scroll parent once visible", async () => {
     );
   });
   expect(observedRoots).toEqual([scroller]);
+});
+
+it("expands and scrolls to the file matching targetFileHash", async () => {
+  const patch = `diff --git a/a.ts b/a.ts
+--- a/a.ts
++++ b/a.ts
+@@ -1 +1 @@
+-const a = 1;
++const a = 2;
+diff --git a/b.ts b/b.ts
+--- a/b.ts
++++ b/b.ts
+@@ -1 +1 @@
+-const b = 1;
++const b = 2;
+`;
+  const scrollIntoView = vi.fn();
+  const originalScrollIntoView = Element.prototype.scrollIntoView;
+  Element.prototype.scrollIntoView = scrollIntoView;
+  try {
+    const targetHash = await diffFileHash("b.ts");
+    const gh = vi.fn(async () => ({
+      node: {
+        headRefOid: "b",
+        files: {
+          nodes: [
+            { path: "a.ts", viewerViewedState: "VIEWED" },
+            { path: "b.ts", viewerViewedState: "VIEWED" },
+          ],
+          pageInfo: { hasNextPage: false, endCursor: null },
+        },
+      },
+    }));
+    render(
+      <PullFiles
+        url="https://github.com/example-org/sample/pull/1"
+        pull={{ repository: "example-org/sample", base: "a", head: "b" }}
+        diff={async () => patch}
+        review={{ gh: gh as never, id: "PR_1" }}
+        targetFileHash={targetHash}
+      />,
+    );
+    const target = await screen.findByRole("figure", { name: "b.ts" });
+    await vi.waitFor(() =>
+      expect(scrollIntoView).toHaveBeenCalledWith({ block: "start" }),
+    );
+    expect(scrollIntoView.mock.instances[0]).toBe(target);
+    expect(
+      screen
+        .getByRole("button", { name: "Collapse b.ts" })
+        .getAttribute("aria-expanded"),
+    ).toBe("true");
+    expect(
+      screen
+        .getByRole("button", { name: "Expand a.ts" })
+        .getAttribute("aria-expanded"),
+    ).toBe("false");
+  } finally {
+    Element.prototype.scrollIntoView = originalScrollIntoView;
+  }
 });

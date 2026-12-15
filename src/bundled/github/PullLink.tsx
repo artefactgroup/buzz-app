@@ -18,6 +18,7 @@ import {
   issueState,
   pullLinkIcon,
 } from "./pull-state-view";
+import { formatDiffLines, parsePullDiffLink } from "./pull-diff-link";
 import type { PullStates } from "./pull-states";
 import { parseGitHubReference } from "./references";
 import styles from "./GitHub.module.css";
@@ -38,7 +39,8 @@ export function PullLink({ url, states }: { url: string; states: PullStates }) {
   );
   const read = useSyncExternalStore(subscribe, () => states.get(identity));
   const state = typeof read === "object" ? read : undefined;
-  const reference = parseGitHubReference(url);
+  const diffLink = parsePullDiffLink(url);
+  const reference = parseGitHubReference(url) ?? diffLink?.reference;
   const issue = reference?.kind === "issue";
   // The plain pull request or issue glyph until read, and when it can't be,
   // so the icon doesn't swap when the state arrives. An issue's shows why it
@@ -64,7 +66,12 @@ export function PullLink({ url, states }: { url: string; states: PullStates }) {
   const name =
     reference &&
     `${reference.repository.slice(reference.repository.indexOf("/") + 1)}${reference.label}`;
-  const label = name && state?.title ? `${name} · ${state.title}` : name;
+  const label =
+    name && diffLink
+      ? `${name} · Files${diffLink.lines ? ` (${formatDiffLines(diffLink.lines)})` : ""}`
+      : name && state?.title
+        ? `${name} · ${state.title}`
+        : name;
   return (
     <LinkLabel
       href={url}
