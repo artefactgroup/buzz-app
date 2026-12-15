@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import type { ReadyImage } from "./useReadyImage";
+import { watchDensity } from "./watch-density";
 
 // WebKit shrinks an image to its box in one step, sampling only some of its
 // pixels. A 128px custom emoji drawn at 16px on a 1x display loses most of
@@ -105,32 +106,39 @@ function canSharpen(src: string) {
   return readable(src);
 }
 
-/** `element`'s larger drawn side in device pixels, without forcing layout. */
-function drawnSide({ contentRect }: ResizeObserverEntry) {
-  const box = Math.max(contentRect.width, contentRect.height);
-  return Math.ceil(box * (window.devicePixelRatio || 1));
+/** `element`'s larger drawn side in CSS pixels, without forcing layout. */
+function drawnBox({ contentRect }: ResizeObserverEntry) {
+  return Math.max(contentRect.width, contentRect.height);
 }
 
-/** Hands `use` a copy of `src` shrunk to `element`'s drawn size whenever
- * that size is smaller than the original, until the returned stop runs. */
+/** Hands `use` a copy of `src` shrunk to `element`'s drawn size in device
+ * pixels whenever that is smaller than the original, again after a resize or
+ * a move to a display of another density, until the returned stop runs. */
 function sharpenWhileShown(
   element: HTMLImageElement,
   src: string,
   use: (url: string) => void,
 ) {
   const natural = Math.max(element.naturalWidth, element.naturalHeight);
+  let box = 0;
   let live = true;
-  const observer = new ResizeObserver(([entry]) => {
-    const side = entry ? drawnSide(entry) : 0;
+  const refresh = () => {
+    const side = Math.ceil(box * (window.devicePixelRatio || 1));
     if (!side || side >= natural) return;
     void copyOf(src, side).then((url) => {
       if (live && url) use(url);
     });
+  };
+  const observer = new ResizeObserver(([entry]) => {
+    box = entry ? drawnBox(entry) : 0;
+    refresh();
   });
   observer.observe(element);
+  const unwatch = watchDensity(refresh);
   return () => {
     live = false;
     observer.disconnect();
+    unwatch();
   };
 }
 
