@@ -981,16 +981,14 @@
     @apply floating-surface;
     box-shadow: var(--shadow-popover);
     padding: var(--space-4);
-    /* Keep the scrollbar inside the rounded corners: transparent block
-       borders inset the scrollport and the padding keeps content in place.
-       Variants with smaller padding restore the 1px border. */
-    border-block-width: calc(var(--space-4) - var(--space-1));
-    padding-block: calc(var(--space-1) + 1px);
+    /* Keep the scrollbar inside the rounded corners. Variants with smaller
+       padding restore the 1px border. */
+    --scroll-inset: calc(var(--space-4) - var(--space-1));
+    --scroll-edge: calc(var(--space-4) + 1px);
+    @apply scroll-inset;
     pointer-events: none;
 
     @media (forced-colors: active) {
-      border-block-color: Canvas;
-
       /* Redraw the contour the Canvas bands hide; a focus ring replaces it. */
       &:not(:focus-visible) {
         outline: 1px solid CanvasText;

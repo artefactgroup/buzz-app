@@ -1,3 +1,5 @@
+@reference "../../shared/styles/globals.css";
+
 @layer components {
   .search-palette {
     --search-palette-outset: var(--space-2);
@@ -76,13 +78,9 @@
     margin-inline: calc(-1 * var(--space-1));
     padding: var(--space-1) var(--space-1) var(--space-3);
     /* Keep the scrollbar clear of the dialog's rounded bottom corner. */
-    border-bottom: calc(var(--space-3) - var(--dialog-ring-room)) solid
-      transparent;
-    padding-bottom: var(--dialog-ring-room);
-
-    @media (forced-colors: active) {
-      border-bottom-color: Canvas;
-    }
+    --scroll-inset: calc(var(--space-3) - var(--dialog-ring-room));
+    --scroll-edge: var(--space-3);
+    @apply scroll-inset-bottom;
   }
 
   .search-palette-results {
@@ -437,13 +435,9 @@
     overflow-y: auto;
     padding: var(--space-4);
     /* Keep the scrollbar inside the pane's rounded corners. */
-    border-block: calc(var(--space-4) - var(--dialog-ring-room)) solid
-      transparent;
-    padding-block: var(--dialog-ring-room);
-
-    @media (forced-colors: active) {
-      border-block-color: Canvas;
-    }
+    --scroll-inset: calc(var(--space-4) - var(--dialog-ring-room));
+    --scroll-edge: var(--space-4);
+    @apply scroll-inset;
   }
   .search-peek-card {
     display: flex;

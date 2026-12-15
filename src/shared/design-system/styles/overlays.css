@@ -23,6 +23,7 @@
       1px -
       var(--dialog-scroll-inset)
     );
+    --scroll-inset: var(--dialog-scroll-inset);
     --dialog-top: 8rem;
     --dialog-available-height: calc(100dvh - var(--dialog-top) - 1rem);
     position: fixed;
@@ -52,9 +53,8 @@
     /* Opaque modal fill keeps inset fields distinct from the dimmed page. */
     background: var(--surface-popover);
   }
-  /* A popup that scrolls itself keeps its scrollbar inside the rounded corners:
-     transparent block borders inset the scrollport, the padding keeps the
-     content box in place, and the outline draws the 1px edge. Alert, stepped
+  /* A popup that scrolls itself keeps its scrollbar inside the rounded corners;
+     the outline draws the 1px edge its transparent borders give up. Alert, stepped
      and stable-height dialogs scroll only when their chrome overflows, which
      the full padding hides, and expanded dialogs never scroll, so they keep it. */
   .buzz-dialog:not(
@@ -66,14 +66,14 @@
     [data-size="expanded"],
     [role="alertdialog"]
   ) {
-    border-color: transparent;
-    border-block-width: var(--dialog-scroll-inset);
-    padding-block: var(--dialog-scroll-padding);
+    --scroll-edge: calc(var(--dialog-padding) + 1px);
+    @apply scroll-inset;
+    border-inline-color: transparent;
     outline: 1px solid var(--border-standard);
     outline-offset: -1px;
 
     @media (forced-colors: active) {
-      border-color: Canvas;
+      border-inline-color: Canvas;
     }
   }
   /* Steps share one centered popup/backdrop; overlap only for the crossfade. */
@@ -461,24 +461,18 @@
   .buzz-dialog-navigation-detail {
     padding: var(--dialog-padding);
     /* Keep the scrollbar above the popup's rounded bottom corner. */
-    border-bottom: var(--dialog-scroll-inset) solid transparent;
-    padding-bottom: calc(var(--dialog-padding) - var(--dialog-scroll-inset));
+    --scroll-edge: var(--dialog-padding);
+    @apply scroll-inset-bottom;
     overflow-wrap: anywhere;
-
-    @media (forced-colors: active) {
-      border-bottom-color: Canvas;
-    }
   }
   @container (max-width: 36rem) {
     .buzz-dialog-navigation-layout {
       display: block;
       overflow-y: auto;
       scroll-padding-block: var(--dialog-padding);
-      border-bottom: var(--dialog-scroll-inset) solid transparent;
-
-      @media (forced-colors: active) {
-        border-bottom-color: Canvas;
-      }
+      /* No padding of its own: the detail inside keeps the reduced one. */
+      --scroll-edge: var(--scroll-inset);
+      @apply scroll-inset-bottom;
     }
     .buzz-dialog-navigation-detail {
       border-bottom-width: 0;
