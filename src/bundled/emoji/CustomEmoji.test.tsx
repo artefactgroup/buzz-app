@@ -108,3 +108,56 @@ it("loads a relay emoji's 128px variant, and other hosts' artwork as given", () 
   view.rerender(<CustomEmoji emoji={emoji} media={relay} />);
   expect(image(view)).toHaveAttribute("src", emoji.url);
 });
+
+it("draws a loaded emoji from a copy shrunk to its box, and falls back to the original if the copy fails", async () => {
+  const relayEmoji = { shortcode: "party", url: "/media/party.png" };
+  let report: ResizeObserverCallback = () => {};
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      constructor(callback: ResizeObserverCallback) {
+        report = callback;
+      }
+      observe() {}
+      disconnect() {}
+    },
+  );
+  vi.spyOn(HTMLImageElement.prototype, "naturalWidth", "get").mockReturnValue(
+    128,
+  );
+  vi.spyOn(HTMLImageElement.prototype, "naturalHeight", "get").mockReturnValue(
+    128,
+  );
+  vi.stubGlobal(
+    "fetch",
+    async () => new Response(new Blob(["png"], { type: "image/png" })),
+  );
+  vi.stubGlobal("createImageBitmap", async () => ({
+    width: 128,
+    height: 128,
+    close() {},
+  }));
+  const drawImage = vi.fn();
+  vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({
+    drawImage,
+  } as unknown as CanvasRenderingContext2D);
+  vi.spyOn(HTMLCanvasElement.prototype, "toBlob").mockImplementation((done) =>
+    done(new Blob()),
+  );
+  URL.createObjectURL = () => "blob:copy";
+  const view = render(<CustomEmoji emoji={relayEmoji} media={media} />);
+  fireEvent.load(image(view));
+  report(
+    [{ contentRect: { width: 16, height: 16 } } as ResizeObserverEntry],
+    {} as ResizeObserver,
+  );
+  await vi.waitFor(() =>
+    expect(image(view)).toHaveAttribute("src", "blob:copy"),
+  );
+  // 128 -> 64 -> 32 by halves, then the 16px copy.
+  expect(drawImage).toHaveBeenCalledTimes(3);
+  fireEvent.error(image(view));
+  expect(image(view)).toHaveAttribute("src", relayEmoji.url);
+  expect(view.container).not.toHaveTextContent(":party:");
+  vi.unstubAllGlobals();
+});

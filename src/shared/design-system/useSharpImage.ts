@@ -1,0 +1,157 @@
+import { useEffect, useState } from "react";
+import type { ReadyImage } from "./useReadyImage";
+
+// WebKit shrinks an image to its box in one step, sampling only some of its
+// pixels. A 128px custom emoji drawn at 16px on a 1x display loses most of
+// them: thin lines break up and the art looks smaller and blocky. Shrinking it
+// by halves first, then drawing it at the box's exact device pixels, keeps
+// every pixel's share, as other browsers' filtering does.
+
+// Original source and device-pixel side -> a shrunk copy's object URL, or
+// undefined when the original is better left alone. Bounded by the emoji a
+// session shows times the sizes it shows them at; each copy is a few KB.
+const copies = new Map<string, Promise<string | undefined>>();
+
+/** Relay media proxies and same-origin URLs can be read; other sites' images
+ * can't be, without CORS. */
+function readable(src: string) {
+  const url = new URL(src, location.href);
+  return url.origin === location.origin || !/^https?:$/.test(url.protocol);
+}
+
+/** Animation lives in GIFs and in animated PNG and WebP, whose animation
+ * chunk comes near the start. A copy would keep only the first frame. */
+async function animated(blob: Blob) {
+  if (blob.type === "image/gif") return true;
+  const head = new Uint8Array(await blob.slice(0, 4096).arrayBuffer());
+  const text = String.fromCharCode(...head);
+  return text.includes("acTL") || text.includes("ANIM");
+}
+
+function canvas(width: number, height: number) {
+  const step = document.createElement("canvas");
+  step.width = width;
+  step.height = height;
+  const context = step.getContext("2d");
+  if (!context) throw new Error("No 2D canvas");
+  context.imageSmoothingQuality = "high";
+  return { step, context };
+}
+
+/** Halves `bitmap` while that stays above twice its fitted size, then draws
+ * it centered in a `side` square, keeping its aspect ratio as `object-fit:
+ * contain` does. */
+function shrunk(bitmap: ImageBitmap, side: number) {
+  const fit = side / Math.max(bitmap.width, bitmap.height);
+  const width = Math.max(1, Math.round(bitmap.width * fit));
+  const height = Math.max(1, Math.round(bitmap.height * fit));
+  let source: CanvasImageSource = bitmap;
+  let w = bitmap.width;
+  let h = bitmap.height;
+  while (w / 2 > width && h / 2 > height) {
+    const { step, context } = canvas(Math.ceil(w / 2), Math.ceil(h / 2));
+    context.drawImage(source, 0, 0, step.width, step.height);
+    source = step;
+    w = step.width;
+    h = step.height;
+  }
+  const { step, context } = canvas(side, side);
+  context.drawImage(
+    source,
+    (side - width) / 2,
+    (side - height) / 2,
+    width,
+    height,
+  );
+  return step;
+}
+
+async function shrink(src: string, side: number) {
+  const response = await fetch(src);
+  if (!response.ok) throw new Error(`HTTP ${response.status}`);
+  const blob = await response.blob();
+  if (await animated(blob)) return undefined;
+  const bitmap = await createImageBitmap(blob);
+  try {
+    if (Math.max(bitmap.width, bitmap.height) <= side) return undefined;
+    const png = await new Promise<Blob | null>((resolve) =>
+      shrunk(bitmap, side).toBlob(resolve, "image/png"),
+    );
+    if (!png) throw new Error("The copy didn't encode");
+    return URL.createObjectURL(png);
+  } finally {
+    bitmap.close();
+  }
+}
+
+/** A failed read isn't kept, so the image's next load tries again. */
+function copyOf(src: string, side: number) {
+  const key = `${side}\n${src}`;
+  let copy = copies.get(key);
+  if (!copy) {
+    copy = shrink(src, side).catch(() => {
+      copies.delete(key);
+      return undefined;
+    });
+    copies.set(key, copy);
+  }
+  return copy;
+}
+
+/** Hosts without these keep drawing the original. */
+function canSharpen(src: string) {
+  if (typeof ResizeObserver === "undefined" || !window.createImageBitmap)
+    return false;
+  return readable(src);
+}
+
+/** `element`'s larger drawn side in device pixels, without forcing layout. */
+function drawnSide({ contentRect }: ResizeObserverEntry) {
+  const box = Math.max(contentRect.width, contentRect.height);
+  return Math.ceil(box * (window.devicePixelRatio || 1));
+}
+
+/** Hands `use` a copy of `src` shrunk to `element`'s drawn size whenever
+ * that size is smaller than the original, until the returned stop runs. */
+function sharpenWhileShown(
+  element: HTMLImageElement,
+  src: string,
+  use: (url: string) => void,
+) {
+  const natural = Math.max(element.naturalWidth, element.naturalHeight);
+  let live = true;
+  const observer = new ResizeObserver(([entry]) => {
+    const side = entry ? drawnSide(entry) : 0;
+    if (!side || side >= natural) return;
+    void copyOf(src, side).then((url) => {
+      if (live && url) use(url);
+    });
+  });
+  observer.observe(element);
+  return () => {
+    live = false;
+    observer.disconnect();
+  };
+}
+
+/** For small artwork such as custom emoji: once `ready` has loaded, swaps in a
+ * copy shrunk to the image's drawn size. Spread the result onto the `<img>`
+ * in place of `ready.image`. */
+export function useSharpImage(ready: ReadyImage) {
+  const { status, image } = ready;
+  const { src, ref } = image;
+  const [copy, setCopy] = useState<{ src: string; url: string }>();
+  useEffect(() => {
+    const element = ref.current;
+    if (status !== "loaded" || !element) return;
+    if (!canSharpen(src)) return;
+    return sharpenWhileShown(element, src, (url) => setCopy({ src, url }));
+  }, [status, src, ref]);
+  if (copy?.src !== src) return image;
+  return {
+    ...image,
+    src: copy.url,
+    // The original loaded; a copy that won't load gives way to it.
+    onError: () => setCopy(undefined),
+  };
+}

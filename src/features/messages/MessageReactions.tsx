@@ -12,6 +12,7 @@ import {
 } from "react";
 import { SmileyIcon } from "../../shared/design-system/icons";
 import { useReadyImage } from "../../shared/design-system/useReadyImage";
+import { useSharpImage } from "../../shared/design-system/useSharpImage";
 import { Button } from "../../shared/design-system/ui/Button";
 import { PreviewCard } from "../../shared/design-system/ui/PreviewCard";
 import { ReactionDelivery, ReactionTool } from "../conversation/ReactionTool";
@@ -149,7 +150,9 @@ function ReactionImage({
   source: string;
   reaction: MessageReaction;
 }) {
-  const { status, failing, image } = useReadyImage(source, "eager");
+  const ready = useReadyImage(source, "eager");
+  const { status, failing } = ready;
+  const image = useSharpImage(ready);
   // A source that failed keeps the placeholder until a retry loads.
   const placeholder = failing && status !== "loaded";
   return (

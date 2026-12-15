@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 import { useReadyImage } from "../../shared/design-system/useReadyImage";
+import { useSharpImage } from "../../shared/design-system/useSharpImage";
 import type { CustomEmoji as Emoji } from "../../features/relay/emoji";
 import type { MediaSize } from "../../features/relay/transport";
 import styles from "./Emoji.module.css";
@@ -33,7 +34,9 @@ function EmojiImage({
   literal: string;
   fallback: ReactNode;
 }) {
-  const { status, failing, image } = useReadyImage(src);
+  const ready = useReadyImage(src);
+  const { status, failing } = ready;
+  const image = useSharpImage(ready);
   // A source that failed keeps its text until a retry loads; the hidden retry
   // loads eagerly and copies nothing, so the text is copied once.
   const placeholder = failing && status !== "loaded";

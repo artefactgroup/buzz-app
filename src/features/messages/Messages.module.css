@@ -566,9 +566,15 @@ html[data-keyboard-navigation] .agentAvatarGroupItem:focus-visible {
 }
 /* Paint 12px artwork at 14px (10.5pt), keeping the capsule's layout box. */
 .reactionGlyph [data-reaction-artwork],
-.reactionGlyph .reactionCustomEmoji,
 .reactionGlyph .reactionPlaceholder {
   scale: calc(7 / 6);
+}
+/* Custom emoji take a real 14px box instead, so their shrunk copy (see
+   useSharpImage) is drawn pixel for pixel rather than scaled up. */
+.reactionGlyph .reactionCustomEmoji {
+  width: 0.875rem;
+  height: 0.875rem;
+  margin: calc(var(--space-half) / -2);
 }
 .reactionPreviewContent {
   display: grid;
