@@ -521,8 +521,13 @@ it("asks before Discard keeps a saved draft that differs from the send", async (
   await t.user.click(await screen.findByRole("button", { name: "Retry send" }));
   await t.user.click(await screen.findByRole("button", { name: "Discard" }));
   await screen.findByText(/A different draft to these people is saved/);
+  const writeText = vi.fn(async () => {});
+  vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText } });
+  await t.user.tab({ shift: true });
+  expect(screen.getByRole("button", { name: "Copy message" })).toHaveFocus();
+  await t.user.keyboard("{Enter}");
+  expect(writeText).toHaveBeenCalledWith("Meet at noon");
   expect(t.records().some((item) => item.recovery)).toBe(true);
-  expect(screen.getByRole("textbox")).toHaveTextContent("Meet at noon");
   await t.user.click(screen.getByRole("button", { name: "Discard" }));
   await waitFor(() =>
     expect(t.records().some((item) => item.recovery)).toBe(false),

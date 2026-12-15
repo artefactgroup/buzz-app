@@ -37,6 +37,7 @@ import {
 } from "../messages/attachment-draft";
 import { MessageComposer } from "../messages/MessageComposer";
 import { TOO_OLD_TO_RETRY, tooOldToRetry } from "../messages/delivery";
+import { writeClipboardText } from "../../shared/clipboard";
 import {
   hasDraftContent,
   mentionDraft,
@@ -859,7 +860,7 @@ export function NewMessage({
         {stale && !busy && !error && (
           <p role="status">
             {conflict === pending?.id
-              ? "A different draft to these people is saved. Copy anything you need from this message, then Discard again to keep the saved draft."
+              ? "A different draft to these people is saved. Copy this message if you need it, then Discard again to keep the saved draft."
               : TOO_OLD_TO_RETRY}
           </p>
         )}
@@ -884,6 +885,18 @@ export function NewMessage({
               </Button>
             )}
           </div>
+        )}
+        {pending && stale && !busy && conflict === pending.id && (
+          <Button
+            type="button"
+            onClick={() =>
+              void writeClipboardText(composerMarkdown(pending.draft)).catch(
+                () => setError("Couldn’t copy the message. Try again."),
+              )
+            }
+          >
+            Copy message
+          </Button>
         )}
         {stale && !busy && (
           <Button type="button" onClick={() => void discard()}>
