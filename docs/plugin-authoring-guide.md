@@ -1012,15 +1012,28 @@ scrolls inside the card.
 
 When `sidebarSections.cardMenuActions === true`, the body also gets
 `setMenuActions(actions)`. Each action (`id`, `label`, `icon?`, `onSelect`)
-shows in the card header's More actions menu, after Buzz's own Move up and
-Move down; the menu shows even on a card that can't move. Call it from an
-effect whenever the items change, and with `[]` to remove them. Ids must be
-unique; invalid items fail the card into its Retry frame. Buzz closes the
-menu before `onSelect` runs, so a dialog it opens keeps focus, and reports a
-failure in the card's header. Use it for card-level commands such as editing
-a filter or opening the card's settings, and keep header `actions` for the
-one or two you want a click away. A card without a header gets no
-`setMenuActions`.
+shows in the card header's More actions menu, in list order, after Buzz's own
+Move up and Move down; the menu shows even on a card that can't move. Ids use
+lowercase letters, digits, `.`, `_` and `-`, and must be unique; `icon` is a
+React element. Call it from an effect, and clear the items with `[]` in that
+effect's cleanup so they leave with the component that set them:
+
+```tsx
+useEffect(() => {
+  setMenuActions?.([
+    { id: "edit-filter", label: "Edit filter…", onSelect: () => setEditing(true) },
+  ]);
+  return () => setMenuActions?.([]);
+}, [setMenuActions]);
+```
+
+`setMenuActions` keeps its identity for the body's lifetime, and Buzz always
+runs an item's latest `onSelect`, so passing fresh callbacks doesn't render
+the body again. Invalid items throw and fail the card into its Retry frame,
+wherever the call comes from. Buzz closes the menu before `onSelect` runs and
+reports a failure in the card's header. Use it for card-level commands such as
+editing a filter or refreshing, and keep header `actions` for the one or two
+you want a click away. A card without a header gets no `setMenuActions`.
 
 `header: false` draws no title row, so the body is the whole card. Such a
 card can't be collapsed and takes no `actions`; its `title` still names it to

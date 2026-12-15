@@ -195,15 +195,36 @@ function CardContents({
     return targetKey(sidebarTarget(open)) === targetKey(target) ? open : target;
   });
   const [actionError, setActionError] = useState(false);
-  const [menuItems, setMenuItems] = useState<readonly SidebarCardMenuAction[]>(
-    [],
-  );
+  // The menu reads the latest items when it opens. Only a change in which
+  // items show rerenders the card, so a body that sets fresh callbacks on
+  // every render doesn't render itself again.
+  const menuItems = useRef<readonly SidebarCardMenuAction[]>([]);
+  const [menuShape, setMenuShape] = useState("[]");
+  // Bad items fail the card wherever the body passes them, even from an
+  // event handler, where a throw alone would never reach the card's boundary.
+  const [menuError, setMenuError] = useState<{ error: unknown }>();
+  if (menuError) throw menuError.error;
+  // Stable for the body's lifetime, so its effect doesn't rerun whenever the
+  // sidebar renders.
+  const isActive = useRef(active);
+  isActive.current = active;
   const setMenuActions = useCallback(
     (actions: readonly SidebarCardMenuAction[]) => {
-      checkCardMenuActions(actions);
-      if (active()) setMenuItems([...actions]);
+      try {
+        checkCardMenuActions(actions);
+      } catch (error) {
+        setMenuError({ error });
+        throw error;
+      }
+      if (!isActive.current()) return;
+      menuItems.current = [...actions];
+      setMenuShape(
+        JSON.stringify(
+          actions.map(({ id, label, icon }) => [id, label, !!icon]),
+        ),
+      );
     },
-    [active],
+    [],
   );
   const run = useCallback(
     (action: () => unknown) => {
@@ -294,27 +315,30 @@ function CardContents({
     />
   ));
   // The body's items follow Buzz's own Move up and Move down.
-  const menuActions = menuItems.length
-    ? (dismiss: () => void) => (
-        <>
-          {titled.move && <MenuSeparator />}
-          {menuItems.map((action) => (
-            <MenuItem
-              key={action.id}
-              onClick={() => {
-                dismiss();
-                // Let the menu close and return focus before the action runs,
-                // so a dialog it opens keeps focus.
-                requestAnimationFrame(() => run(() => action.onSelect()));
-              }}
-            >
-              {action.icon && <MenuIcon>{action.icon}</MenuIcon>}
-              {action.label}
-            </MenuItem>
-          ))}
-        </>
-      )
-    : undefined;
+  const menuActions =
+    menuShape !== "[]"
+      ? (dismiss: () => void) => (
+          <>
+            {titled.move && <MenuSeparator />}
+            {menuItems.current.map((action) => (
+              <MenuItem
+                key={action.id}
+                onClick={() => {
+                  dismiss();
+                  // The body's latest callback for this item.
+                  const latest = menuItems.current.find(
+                    ({ id }) => id === action.id,
+                  );
+                  if (latest) run(() => latest.onSelect());
+                }}
+              >
+                {action.icon && <MenuIcon>{action.icon}</MenuIcon>}
+                {action.label}
+              </MenuItem>
+            ))}
+          </>
+        )
+      : undefined;
   return (
     <DroppableSidebarSection
       {...titled}

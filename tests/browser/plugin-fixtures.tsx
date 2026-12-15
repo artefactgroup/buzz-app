@@ -27,8 +27,45 @@ import type { RelayData } from "../../src/features/relay/service";
 import { ModelPicker } from "../../src/features/agents/ModelPicker";
 import { PanelSubview } from "../../src/features/panels/PanelSubview";
 import { FolderOpenIcon } from "../../src/shared/design-system/icons";
+import { Dialog } from "../../src/shared/design-system/ui/Dialog";
+import { Button } from "../../src/shared/design-system/ui/Button";
+import type { SidebarCardBodyProps } from "../../src/features/channel-navigation/sidebar-sections-service";
 import type { PanelProps } from "../../src/features/panels/service";
 import type { NotificationInput } from "../../src/features/notifications/service";
+
+/** A card body that offers "Edit filter…" from its header's menu. */
+function MenuCardFixture({ setMenuActions }: SidebarCardBodyProps) {
+  const [filter, setFilter] = useState("Everything");
+  const [editing, setEditing] = useState(false);
+  useEffect(() => {
+    setMenuActions?.([
+      { id: "edit", label: "Edit filter…", onSelect: () => setEditing(true) },
+    ]);
+    return () => setMenuActions?.([]);
+  }, [setMenuActions]);
+  return (
+    <>
+      <p>Showing: {filter}</p>
+      <Dialog
+        open={editing}
+        onOpenChange={setEditing}
+        title="Edit filter"
+        actions={
+          <Button
+            onClick={() => {
+              setFilter("Unread only");
+              setEditing(false);
+            }}
+          >
+            Unread only
+          </Button>
+        }
+      >
+        <p>Choose what this card shows.</p>
+      </Dialog>
+    </>
+  );
+}
 
 function DrillInFixture({ target, context }: PanelProps) {
   const [log, setLog] = useState(false);
@@ -102,6 +139,8 @@ declare global {
     fixtureHeaderlessCard?: boolean;
     /** Adds headerless and titled sidebar cards registered with `padding: false`. */
     fixtureUnpaddedCards?: boolean;
+    /** Adds a sidebar card whose body puts an item in its header's menu. */
+    fixtureMenuCard?: boolean;
     delayFixture?: { started: boolean; release?: () => void };
     stopFixtureDependency?: () => Promise<void>;
     startFixtureDependency?: () => void;
@@ -480,6 +519,12 @@ export const fixturePlugins: readonly BundledPlugin[] = [
             title: "Agenda",
             header: false,
             component: AgendaCardFixture,
+          });
+        if (window.fixtureMenuCard)
+          ctx.reflect.get("sidebarSections")?.registerCard?.({
+            id: "filtered",
+            title: "Filtered",
+            component: MenuCardFixture,
           });
         if (window.fixtureUnpaddedCards) {
           ctx.reflect.get("sidebarSections")?.registerCard?.({

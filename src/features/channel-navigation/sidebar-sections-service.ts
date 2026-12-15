@@ -3,7 +3,12 @@ import type {
   RegisteredSidebarContext,
 } from "../sidebar/contracts";
 import { Service, type Context } from "@deepseek-ai/cordis";
-import type { ComponentType, ReactElement, ReactNode } from "react";
+import {
+  isValidElement,
+  type ComponentType,
+  type ReactElement,
+  type ReactNode,
+} from "react";
 import type { OpenTarget } from "../navigation/targets";
 import { isBundledOwner } from "../../plugins/provenance";
 import type {
@@ -199,29 +204,34 @@ function validActions(actions: unknown) {
   );
 }
 
-/** Throws unless `actions` is a list of menu items with unique ids. */
+/** Throws unless `actions` is a dense list of menu items with unique ids. */
 export function checkCardMenuActions(
   actions: unknown,
 ): asserts actions is readonly SidebarCardMenuAction[] {
   const ids = new Set<string>();
-  if (
-    !Array.isArray(actions) ||
-    !actions.every(
-      (action: SidebarCardMenuAction | undefined) =>
-        !!action &&
-        typeof action.id === "string" &&
-        idPattern.test(action.id) &&
-        !ids.has(action.id) &&
-        !!ids.add(action.id) &&
-        typeof action.label === "string" &&
-        !!action.label.trim() &&
-        typeof action.onSelect === "function",
+  if (!Array.isArray(actions)) throw invalidMenuActions();
+  // Index every slot: `every` would skip a sparse array's holes.
+  for (let index = 0; index < actions.length; index++) {
+    const action = actions[index] as SidebarCardMenuAction | undefined;
+    if (
+      !action ||
+      typeof action.id !== "string" ||
+      !idPattern.test(action.id) ||
+      ids.has(action.id) ||
+      typeof action.label !== "string" ||
+      !action.label.trim() ||
+      (action.icon !== undefined && !isValidElement(action.icon)) ||
+      typeof action.onSelect !== "function"
     )
-  )
-    throw new Error(
-      "Sidebar card menu actions need unique ids, labels and onSelect",
-    );
+      throw invalidMenuActions();
+    ids.add(action.id);
+  }
 }
+
+const invalidMenuActions = () =>
+  new Error(
+    "Sidebar card menu actions need unique ids, labels and onSelect, and an icon only as a React element",
+  );
 
 export class SidebarSectionsService extends Service implements SidebarSections {
   private readonly cards;
