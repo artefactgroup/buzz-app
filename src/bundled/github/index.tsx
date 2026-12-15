@@ -80,7 +80,7 @@ import { openGitHubLinksInBuzz } from "./link-preference";
 import { openLinksInBrowser } from "../../features/browser/link-preference";
 import { CodeRailCard, CodePanel } from "./CodePreview";
 import { createCodeReader, parseCodeLink } from "./code";
-import { parsePullDiffLink } from "./pull-diff-link";
+import { parsePullDiffLink, type DiffLines } from "./pull-diff-link";
 
 /** How often an open pull request panel reads GitHub again. */
 export const REFRESH_MS = PANEL_REFRESH_MS;
@@ -443,6 +443,7 @@ export function GitHubPanel({
       key={`${reference.url}:${attempt}`}
       reference={reference}
       targetFileHash={diffLink?.fileHash}
+      targetLines={diffLink?.lines}
       filesUrl={diffLink ? target : undefined}
       gh={gh}
       diff={diff}
@@ -482,6 +483,7 @@ function openCommandClickInBrowser(event: MouseEvent<HTMLElement>) {
 function ObjectPanel({
   reference,
   targetFileHash,
+  targetLines,
   filesUrl,
   gh,
   diff,
@@ -494,6 +496,7 @@ function ObjectPanel({
 }: {
   reference: GitHubReference;
   targetFileHash?: string | undefined;
+  targetLines?: DiffLines | undefined;
   filesUrl?: string | undefined;
   gh: GitHubCli | undefined;
   diff: GitHubDiff | undefined;
@@ -526,17 +529,14 @@ function ObjectPanel({
   const [changesShown, setChangesShown] = useState(view === "changes");
   // The conversation likewise, so going back to Summary doesn't read it again.
   const [summaryShown, setSummaryShown] = useState(view === "summary");
-  const [pendingFileHash, setPendingFileHash] = useState(targetFileHash);
+  const [focusTarget, setFocusTarget] = useState(!!targetFileHash);
   useEffect(() => {
-    if (!targetFileHash) return;
+    if (!targetFileHash || !filesUrl) return;
     setView("changes");
     setChangesShown(true);
-    setPendingFileHash(targetFileHash);
-  }, [targetFileHash]);
-  const clearPendingFileHash = useCallback(
-    () => setPendingFileHash(undefined),
-    [],
-  );
+    setFocusTarget(true);
+  }, [targetFileHash, filesUrl]);
+  const clearFocusTarget = useCallback(() => setFocusTarget(false), []);
   const other = useGitHubObject(reference, gh, !isPull);
   const loaded = isPull ? pull.loaded : other.loaded;
   // A change made here reads the conversation again too, even within the
@@ -752,8 +752,10 @@ function ObjectPanel({
             visible={showChanges}
             retry={retryChanges}
             filesUrl={filesUrl}
-            targetFileHash={pendingFileHash}
-            onTargetFocused={clearPendingFileHash}
+            targetFileHash={targetFileHash}
+            targetLines={targetLines}
+            focusTarget={focusTarget}
+            onTargetFocused={clearFocusTarget}
           />
         </div>
       )}

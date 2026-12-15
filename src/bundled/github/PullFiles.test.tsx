@@ -211,20 +211,29 @@ diff --git a/b.ts b/b.ts
         },
       },
     }));
-    render(
+    const { container } = render(
       <PullFiles
         url="https://github.com/example-org/sample/pull/1"
         pull={{ repository: "example-org/sample", base: "a", head: "b" }}
         diff={async () => patch}
         review={{ gh: gh as never, id: "PR_1" }}
         targetFileHash={targetHash}
+        targetLines={{
+          start: { side: "R", line: 1 },
+          end: { side: "R", line: 1 },
+        }}
       />,
     );
-    const target = await screen.findByRole("figure", { name: "b.ts" });
+    await screen.findByRole("figure", { name: "b.ts" });
+    await vi.waitFor(() => {
+      const selected = container
+        .querySelector("diffs-container")
+        ?.shadowRoot?.querySelectorAll("[data-selected-line]");
+      expect(selected?.length).toBeGreaterThan(0);
+    });
     await vi.waitFor(() =>
-      expect(scrollIntoView).toHaveBeenCalledWith({ block: "start" }),
+      expect(scrollIntoView).toHaveBeenCalledWith({ block: "center" }),
     );
-    expect(scrollIntoView.mock.instances[0]).toBe(target);
     expect(
       screen
         .getByRole("button", { name: "Collapse b.ts" })

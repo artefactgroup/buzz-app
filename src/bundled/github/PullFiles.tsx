@@ -1,5 +1,6 @@
 import {
   type RefObject,
+  useCallback,
   useEffect,
   useId,
   useMemo,
@@ -26,7 +27,7 @@ import {
   readPullFileViews,
   setPullFileViewed,
 } from "./file-review";
-import { diffFileHash } from "./pull-diff-link";
+import { diffFileHash, type DiffLines } from "./pull-diff-link";
 import { readable } from "./object";
 import styles from "./GitHub.module.css";
 
@@ -109,6 +110,20 @@ function describeFile(content: string, index: number) {
 
 type Review = { gh: GitHubCli; id: string };
 
+function toSelectedLines(lines: DiffLines | undefined) {
+  if (!lines) return undefined;
+  return {
+    start: lines.start.line,
+    side:
+      lines.start.side === "L"
+        ? ("deletions" as const)
+        : ("additions" as const),
+    end: lines.end.line,
+    endSide:
+      lines.end.side === "L" ? ("deletions" as const) : ("additions" as const),
+  };
+}
+
 function PullFile({
   file,
   viewed,
@@ -117,6 +132,8 @@ function PullFile({
   changeViewed,
   visible,
   focusHash,
+  selectedLines,
+  scrollToLines,
   onFocused,
 }: {
   file: ReturnType<typeof describeFile>;
@@ -126,20 +143,28 @@ function PullFile({
   changeViewed: ((viewed: boolean) => void) | undefined;
   visible: boolean;
   focusHash?: string | undefined;
+  selectedLines?: ReturnType<typeof toSelectedLines>;
+  scrollToLines?: boolean;
   onFocused?: (() => void) | undefined;
 }) {
   const bodyId = useId();
   const figure = useRef<HTMLElement>(null);
   const scrolled = useRef<string | undefined>(undefined);
+  const lineScrolled = useRef<string | undefined>(undefined);
   const [expanded, setExpanded] = useState<boolean>();
   const open = expanded ?? (!!focusHash || !viewed);
+  const handleLineScrolled = useCallback(() => {
+    lineScrolled.current = focusHash;
+    onFocused?.();
+  }, [focusHash, onFocused]);
   useEffect(() => {
     if (!focusHash || !visible || scrolled.current === focusHash) return;
     scrolled.current = focusHash;
     setExpanded(true);
-    figure.current?.scrollIntoView({ block: "start" });
-    onFocused?.();
-  }, [focusHash, visible, onFocused]);
+    if (lineScrolled.current !== focusHash)
+      figure.current?.scrollIntoView({ block: "start" });
+    if (!selectedLines) onFocused?.();
+  }, [focusHash, visible, selectedLines, onFocused]);
   const toggleLabel = `${open ? "Collapse" : "Expand"} ${file.name}`;
   return (
     <figure ref={figure} className={styles.fileChange} aria-label={file.name}>
@@ -203,6 +228,9 @@ function PullFile({
             files={file.files}
             visible={visible}
             hideFileHeader
+            selectedLines={selectedLines}
+            scrollToSelected={!!scrollToLines}
+            onSelectedScrolled={selectedLines ? handleLineScrolled : undefined}
           />
         )}
       </div>
@@ -259,6 +287,8 @@ export function PullFiles({
   retry,
   filesUrl,
   targetFileHash,
+  targetLines,
+  focusTarget = true,
   onTargetFocused,
 }: {
   url: string;
@@ -273,9 +303,13 @@ export function PullFiles({
   retry?: (() => Promise<unknown>) | undefined;
   /** External GitHub URL for the failure fallback (preserves `#diff-...` anchors). */
   filesUrl?: string | undefined;
-  /** SHA-256 of a file path from a `#diff-<hash>` link to expand and scroll to. */
+  /** SHA-256 of a file path from a `#diff-<hash>` link to highlight and scroll to. */
   targetFileHash?: string | undefined;
-  /** Called once the target file has been expanded and scrolled into view. */
+  /** Linked line range within the target file, if present in the URL hash. */
+  targetLines?: DiffLines | undefined;
+  /** Whether to expand and scroll to the target file/lines (set false after initial focus). */
+  focusTarget?: boolean;
+  /** Called once the target file or linked line has been scrolled into view. */
   onTargetFocused?: (() => void) | undefined;
 }) {
   const { repository, base, head, merged } = pull;
@@ -398,6 +432,10 @@ export function PullFiles({
       live = false;
     };
   }, [shown, targetFileHash]);
+  const selectedLines = useMemo(
+    () => toSelectedLines(targetLines),
+    [targetLines],
+  );
   const list = useRef<HTMLDivElement>(null);
   useHoldPlace(list, shown);
   return (
@@ -478,9 +516,19 @@ export function PullFiles({
                       : undefined
                   }
                   visible={visible}
-                  focusHash={index === targetIndex ? targetFileHash : undefined}
+                  focusHash={
+                    focusTarget && index === targetIndex
+                      ? targetFileHash
+                      : undefined
+                  }
+                  selectedLines={
+                    index === targetIndex ? selectedLines : undefined
+                  }
+                  scrollToLines={focusTarget && index === targetIndex}
                   onFocused={
-                    index === targetIndex ? onTargetFocused : undefined
+                    focusTarget && index === targetIndex
+                      ? onTargetFocused
+                      : undefined
                   }
                 />
               ))}
