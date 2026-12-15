@@ -815,7 +815,7 @@ function externalClipboardBody(html: string, plain?: string) {
 
 /** A clipboard that is exactly one visible HTML table, as a GFM table whose
  * first row is the header. Cells keep inline formatting and web links, never
- * Buzz identity metadata. */
+ * Buzz identity metadata, and header cells are bold. */
 export function externalTableMarkdown(
   html: string,
   plain: string,
@@ -824,6 +824,7 @@ export function externalTableMarkdown(
   const rows = table && gfmRows(table);
   if (!table || !rows) return;
   keepOnlyWebLinks(table);
+  emboldenHeaders(rows);
   const line = (cells: (Element | undefined)[]) =>
     `| ${cells.map((cell) => (cell ? tableCellMarkdown(cell) : "")).join(" | ")} |`;
   const [header = [], ...records] = rows;
@@ -832,6 +833,24 @@ export function externalTableMarkdown(
     `|${" --- |".repeat(header.length)}`,
     ...records.map(line),
   ].join("\n");
+}
+
+/** Bold the `th` cells, wherever the source put them, or else the first row
+ * that GFM makes the header. Bold already inside a header would nest. */
+function emboldenHeaders(rows: (Element | undefined)[][]) {
+  const cells = rows.flat().filter((cell) => cell !== undefined);
+  const marked = cells.filter((cell) => cell.tagName === "TH");
+  const headers = marked.length
+    ? marked
+    : cells.filter((cell) => rows[0]?.includes(cell));
+  for (const cell of headers) {
+    for (const bold of cell.querySelectorAll("b, strong"))
+      bold.replaceWith(...bold.childNodes);
+    if (!cell.textContent?.trim()) continue;
+    const strong = cell.ownerDocument.createElement("strong");
+    strong.append(...cell.childNodes);
+    cell.append(strong);
+  }
 }
 
 /** Strip every attribute but a safe web `href`, so markup the copy serializer

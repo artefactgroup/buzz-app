@@ -5329,7 +5329,7 @@ it("pastes an external table as a GFM table, and as copied text in code", () => 
   const h = mount();
   paste(h.input, plain, html);
   expect(h.markdown()).toBe(
-    "| Run | Time |\n| --- | --- |\n| **Fast** | 2:30 |",
+    "| **Run** | **Time** |\n| --- | --- |\n| **Fast** | 2:30 |",
   );
   const code = mount();
   act(() => code.input.toggleFormat("code_block"));

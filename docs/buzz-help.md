@@ -274,7 +274,7 @@ if that desktop app is up and running.
   keep all handles literal. Use Paste as plain text to keep all pasted handles literal.
 - **Pasted tables.** A table copied on its own from a web page, spreadsheet or
   chat app pastes as a Markdown table, keeping bold, italics, code and links.
-  Paste as plain text keeps the copied text instead.
+  Its header cells are bold. Paste as plain text keeps the copied text instead.
 - **Messages.** Hover or right-click a message to react, **Reply**, copy a link,
   forward it, or start a chat about it. On an agent's reply, **View activity**
   shows what it did. **Reply** on a reply copied to the channel with **Send to

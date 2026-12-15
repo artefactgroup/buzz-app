@@ -442,12 +442,12 @@ it("keeps mismatch, hidden and unsafe-scheme guards for CJK and intra-word links
   ).toBe("foobad[good](https://safe.example/)baz");
 });
 
-it("pastes a copied table as a GFM table with inline formatting and safe links", () => {
+it("pastes a copied table as a GFM table with bold headers, inline formatting and safe links", () => {
   const identity = profileTarget("a".repeat(64));
   const html = [
     '<meta charset="utf-8"><table>',
     "<tr><th></th><th>Duration</th><th>Memory</th></tr>",
-    "<tr><td>Cache on, <b>warm</b> start</td><td>1:05</td><td>2.1 GB</td></tr>",
+    "<tr><th>Cache on, <b>warm</b> start</th><td>1:05</td><td>2.1 GB</td></tr>",
     '<tr><td>Pipes | and <code>a|b</code></td><td><a href="https://example.com/run">run</a></td><td>line one<br>line two</td></tr>',
     `<tr><td><span data-profile-target="${identity}">Alice</span></td><td><a href="javascript:alert(1)">unsafe</a></td><td></td></tr>`,
     "</table>",
@@ -460,9 +460,9 @@ it("pastes a copied table as a GFM table with inline formatting and safe links",
   ].join("\n");
   expect(externalTableMarkdown(html, plain)).toBe(
     [
-      "|  | Duration | Memory |",
+      "|  | **Duration** | **Memory** |",
       "| --- | --- | --- |",
-      "| Cache on, **warm** start | 1:05 | 2.1 GB |",
+      "| **Cache on, warm start** | 1:05 | 2.1 GB |",
       "| Pipes \\| and `a\\|b` | [run](https://example.com/run) | line one line two |",
       "| Alice | unsafe |  |",
     ].join("\n"),
@@ -474,7 +474,7 @@ it("leaves the plain paste for anything but one whole, visible, unspanned table"
     "<table><tr><td>A</td><td>B</td></tr><tr><td>1</td><td>2</td></tr></table>";
   const plain = "A\tB\n1\t2";
   expect(externalTableMarkdown(table, plain)).toBe(
-    "| A | B |\n| --- | --- |\n| 1 | 2 |",
+    "| **A** | **B** |\n| --- | --- |\n| 1 | 2 |",
   );
   expect(
     externalTableMarkdown(`<p>Results</p>${table}`, `Results\n${plain}`),

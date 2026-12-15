@@ -772,7 +772,7 @@ it("pastes an external table into a document as a table", () => {
   );
   h.rerender({ source: true });
   expect(screen.getByRole("textbox", { name: "Markdown" })).toHaveValue(
-    "| Run | Time |\n| --- | --- |\n| **Fast** | 2:30 |",
+    "| **Run** | **Time** |\n| --- | --- |\n| **Fast** | 2:30 |",
   );
 });
 
