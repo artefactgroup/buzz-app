@@ -5360,6 +5360,14 @@ it("pastes an external table as its own block beside text, without the caret's m
   });
   paste(inside.input, plain, html);
   expect(inside.markdown()).toBe(`\`Results \`\n\n${table}\n\n\`after\``);
+  const replaced = mount("Results now after");
+  act(() => {
+    replaced.input.setSelectionRange(0, 17);
+    replaced.input.toggleFormat("code");
+    replaced.input.setSelectionRange(8, 11);
+  });
+  paste(replaced.input, plain, html);
+  expect(replaced.markdown()).toBe(`\`Results \`\n\n${table}\n\n\` after\``);
 });
 
 it("gives the caret back its marks when an unmarked table paste is declined", () => {
@@ -5392,6 +5400,20 @@ it("pastes a table whose spacing differs from its copied text as that text, with
   );
   expect(split.input.value).toBe(roster);
   expect(split.markdown()).not.toContain("**son**");
+  // Nor may a later @Robin in the cell stand in for the split @Robinson.
+  const chips = vi.fn();
+  const both = mount("", { onPastedMentions: chips });
+  const pair = "Owner\tTask\n@Robinson @Robin\tShip";
+  paste(
+    both.input,
+    pair,
+    "<table><tr><td>Owner</td><td>Task</td></tr><tr><td>@Robin<b>son</b> <b>@Robin</b></td><td>Ship</td></tr></table>",
+  );
+  expect(both.input.value).toBe(pair);
+  expect(chips.mock.calls.flat(2)).toEqual([
+    expect.objectContaining({ name: "Robinson" }),
+    expect.objectContaining({ name: "Robin" }),
+  ]);
 });
 
 it("keeps external linked text literal in code blocks and enforces the paste limit", () => {

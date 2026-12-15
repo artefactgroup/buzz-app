@@ -610,6 +610,15 @@ it("keeps only visible links in a pasted table, and never as images", () => {
   expect(
     pasted('Go! <a href="https://example.com/run">run</a>', "Go! run"),
   ).toBe("| Report | Go! [run](https://example.com/run) |");
+  // Each link is checked where it sits in its cell.
+  expect(
+    pasted(
+      '<a href="https://a.example/">one</a> <a href="https://evil.example/">good</a>.com <a href="https://b.example/">two</a>',
+      "one good.com two",
+    ),
+  ).toBe(
+    "| Report | [one](https://a.example/) good.com [two](https://b.example/) |",
+  );
   for (const [cell, text] of [
     ['<a href="https://evil.example/zw">\u200b</a>OK', "\u200bOK"],
     ['<a href="https://evil.example/braille">\u2800</a>OK', "\u2800OK"],
@@ -636,12 +645,29 @@ it("pastes a table as copied text when formatting splits a handle", () => {
   const html = (cell: string) =>
     `<table><tr><th>Owner</th><th>Task</th></tr><tr><td>${cell}</td><td>Ship</td></tr><tr><td>@Robin</td><td>Test</td></tr></table>`;
   const plain = (cell: string) => `Owner\tTask\n${cell}\tShip\n@Robin\tTest`;
-  expect(
-    externalTableMarkdown(html("@Robin<b>son</b>"), plain("@Robinson")),
-  ).toBeUndefined();
+  for (const [cell, text] of [
+    ["@Robin<b>son</b>", "@Robinson"],
+    ["<b>@Robin</b>son", "@Robinson"],
+    ["@Robin<b>-a</b>", "@Robin-a"],
+    // The bold @Robin would otherwise stand in for the split @Robinson.
+    ["@Robin<b>son</b> <b>@Robin</b>", "@Robinson @Robin"],
+  ] as const)
+    expect(externalTableMarkdown(html(cell), plain(text))).toBeUndefined();
   expect(
     externalTableMarkdown(html("<b>@Robinson</b>"), plain("@Robinson")),
   ).toContain("| **@Robinson** | Ship |\n| @Robin | Test |");
+  expect(
+    externalTableMarkdown(
+      html("<b>@Robinson</b>, @Casey"),
+      plain("@Robinson, @Casey"),
+    ),
+  ).toContain("| **@Robinson**, @Casey | Ship |");
+  expect(
+    externalTableMarkdown(
+      html("@Robinson<br>@Casey"),
+      plain("@Robinson @Casey"),
+    ),
+  ).toContain("| @Robinson @Casey | Ship |");
 });
 
 it("escapes pipes after an even run of backslashes in a pasted table", () => {

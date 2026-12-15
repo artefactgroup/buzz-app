@@ -687,6 +687,9 @@ export function EditableInput({
     };
     const maxPendingPastedHandles = 128;
     let separateHistory = false;
+    // A block's source, such as a table, pasted with no marks at all: the
+    // caret's or a replaced selection's would wrap each line in delimiters.
+    let pastingUnmarked = false;
     // WebKit saves the caret as a character count before a system text
     // replacement (smart quotes, autocorrect) and restores it by that count
     // afterwards. Beside an uneditable chip that restore can fail, and WebKit
@@ -1259,9 +1262,11 @@ export function EditableInput({
         ? source.position(range.end, -1)
         : editor.state.selection.to;
       const $from = editor.state.doc.resolve(from);
-      const marks = $from.parent.type
-        .allowedMarks(editor.state.storedMarks ?? $from.marks())
-        .filter((mark) => mark.type !== composerSchema.marks.recipient);
+      const marks = pastingUnmarked
+        ? []
+        : $from.parent.type
+            .allowedMarks(editor.state.storedMarks ?? $from.marks())
+            .filter((mark) => mark.type !== composerSchema.marks.recipient);
       text = text.replace(/\r\n?/g, "\n");
       const tr = closeHistory(editor.state.tr);
       if (recipient) {
@@ -1339,15 +1344,13 @@ export function EditableInput({
       text: string,
       onTooLong: (() => void) | undefined = current.current.onPasteTooLong,
     ) => insert(text, undefined, undefined, undefined, true, onTooLong);
-    /** Pastes a block's source without the caret's marks, which would wrap
-     * each of its lines in code, emphasis or link delimiters. A declined
-     * paste gives the marks back to the caret. */
     const pasteUnmarked = (paste: () => boolean) => {
-      const marks = editor.state.storedMarks;
-      editor.dispatch(editor.state.tr.setStoredMarks([]));
-      if (paste()) return true;
-      editor.dispatch(editor.state.tr.setStoredMarks(marks));
-      return false;
+      pastingUnmarked = true;
+      try {
+        return paste();
+      } finally {
+        pastingUnmarked = false;
+      }
     };
     /** Without formatting, this app's copy pastes as its Markdown source. Its
      * identity links stay source, so they become recipients as typed ones do. */

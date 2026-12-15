@@ -828,17 +828,13 @@ export function externalTableMarkdown(
   maxLength = Infinity,
 ): string | undefined {
   const copied = plain ? copiedTable(html, plain, maxLength) : undefined;
-  if (!copied) return;
-  const { table, rows, fields } = copied;
+  if (!copied || splitsHandle(copied.table)) return;
+  const { table, rows } = copied;
   keepOnlyWebLinks(table);
   emboldenHeaders(rows);
   const cells = rows.map((row) =>
     row.map((cell) => (cell ? tableCellMarkdown(cell) : "")),
   );
-  const handlesKept = cells.every((row, r) =>
-    row.every((cell, i) => keepsHandles(cell, fields[r]?.[i])),
-  );
-  if (!handlesKept) return;
   const line = (row: string[]) => `| ${row.join(" | ")} |`;
   const [header = [], ...records] = cells;
   return [
@@ -857,9 +853,8 @@ function copiedTable(html: string, plain: string, maxLength: number) {
   const rows = table && !nested.length ? gfmRows(table) : undefined;
   if (!table || !rows) return;
   if (leastSourceLength(rows, plain) > maxLength) return;
-  const fields = tsvRows(plain);
-  return showsOnlyPlainCells(body, rows, fields)
-    ? { table, rows, fields }
+  return showsOnlyPlainCells(body, rows, tsvRows(plain))
+    ? { table, rows }
     : undefined;
 }
 
@@ -975,17 +970,29 @@ function tsvRows(text: string): string[][] {
   return [];
 }
 
-/** Formatting inside a handle, as in `@Robin**son**`, would mention someone
- * other than the copied text names, so each handle must be a whole one there. */
-function keepsHandles(markdown: string, field = ""): boolean {
-  const copied = pastedHandles(field).map(({ name }) => name);
-  return pastedHandles(markdown).every(({ name }) => {
-    const index = copied.indexOf(name);
-    if (index < 0) return false;
-    copied.splice(index, 1);
-    return true;
-  });
+/** Formatting that starts or ends inside a handle, or right before a
+ * character that would extend it, as in `@Robin**son**` or `@Robin**-a**`, can
+ * make the source mention someone other than the copied text names. */
+function splitsHandle(table: Element): boolean {
+  const walker = table.ownerDocument.createTreeWalker(
+    table,
+    NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT,
+  );
+  let previous = "";
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    if (!(node instanceof Text)) {
+      if (partsWords(node)) previous = "";
+    } else if (node.data) {
+      if (endsInHandle.test(previous) && extendsHandle.test(node.data))
+        return true;
+      previous = node.data;
+    }
+  }
+  return false;
 }
+
+const endsInHandle = /(?:^|[\s([{])@[\p{L}\p{M}\p{N}_.-]*$/u;
+const extendsHandle = /^[\p{L}\p{M}\p{N}_@/[.-]/u;
 
 /** Bold the `th` cells, wherever the source put them, or else the first row
  * that GFM makes the header. Bold already inside a header would nest. */
@@ -1003,44 +1010,76 @@ function emboldenHeaders(rows: TableGrid) {
 
 /** Strip every attribute but a safe web `href`, so markup the copy serializer
  * reads as Buzz metadata (identity, spoilers, source tokens) is never trusted. */
-function keepOnlyWebLinks(root: Element) {
-  for (const element of root.querySelectorAll("*")) {
-    const href =
-      element.tagName === "A" && honestLabel(element)
-        ? safeLinkUrl(element.getAttribute("href") ?? "")
-        : undefined;
+function keepOnlyWebLinks(table: Element) {
+  const hrefs = new Map<Element, string>();
+  for (const cell of table.querySelectorAll("td, th"))
+    for (const { link, href } of honestLinks(cell)) hrefs.set(link, href);
+  for (const element of table.querySelectorAll("*")) {
     for (const attribute of [...element.attributes])
       element.removeAttribute(attribute.name);
+    const href = hrefs.get(element);
     if (href) element.setAttribute("href", href);
   }
 }
 
+type CellLink = { link: Element; href: string; label: string; start: number };
+
 /** A link keeps its target only when its label shows what it is: something
  * visible on one line, since a link label joins its words; not a URL or host,
  * alone or with the cell text around it, that could name another site; and
- * not right after `!`, which would make it Markdown image syntax. */
-function honestLabel(anchor: Element): boolean {
-  const label = anchor.textContent ?? "";
-  if (!/[^\s\p{Cf}\u2800]/u.test(label)) return false;
-  if ([...anchor.querySelectorAll("*")].some(partsWords)) return false;
-  const { before, after } = cellTextAround(anchor);
-  if (before.endsWith("!") || linkedSpans(label).length) return false;
-  const start = before.length;
-  const end = start + label.length;
-  return !linkedSpans(before + label + after).some(
-    ([from, to]) => from < end && to > start,
-  );
+ * not right after `!`, which would make it Markdown image syntax. The cell's
+ * text is scanned once, however many links it has. */
+function honestLinks(cell: Element): CellLink[] {
+  const links = safeLinks(cell).filter(({ link, label }) => {
+    if (!/[^\s\p{Cf}\u2800]/u.test(label)) return false;
+    if ([...link.querySelectorAll("*")].some(partsWords)) return false;
+    return !linkedSpans(label).length;
+  });
+  if (!links.length) return [];
+  const text = cell.textContent ?? "";
+  const linked = linkedBefore(text);
+  return links.filter(({ label, start }) => {
+    const end = start + label.length;
+    return text[start - 1] !== "!" && linked[end] === linked[start];
+  });
 }
 
-function cellTextAround(element: Element) {
-  const cell = element.closest("td, th") ?? element;
-  const range = element.ownerDocument.createRange();
-  range.selectNodeContents(cell);
-  range.setEndBefore(element);
-  const before = range.toString();
-  range.selectNodeContents(cell);
-  range.setStartAfter(element);
-  return { before, after: range.toString() };
+/** The cell's links with safe web targets, by where each label starts in the
+ * cell's text. */
+function safeLinks(cell: Element): CellLink[] {
+  const links: CellLink[] = [];
+  let offset = 0;
+  const walker = cell.ownerDocument.createTreeWalker(
+    cell,
+    NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT,
+  );
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    if (node instanceof Text) offset += node.data.length;
+    else if (node instanceof Element && node.tagName === "A") {
+      const href = safeLinkUrl(node.getAttribute("href") ?? "");
+      if (href)
+        links.push({
+          link: node,
+          href,
+          label: node.textContent ?? "",
+          start: offset,
+        });
+    }
+  }
+  return links;
+}
+
+/** How many characters before each offset of `text` read as a URL, a
+ * Markdown link or a bare host: a label overlaps one when the count changes
+ * across it. */
+function linkedBefore(text: string): Uint32Array {
+  const linked = new Uint8Array(text.length);
+  for (const [from, to] of linkedSpans(text)) linked.fill(1, from, to);
+  const before = new Uint32Array(text.length + 1);
+  linked.forEach((bit, i) => {
+    before[i + 1] = (before[i] ?? 0) + bit;
+  });
+  return before;
 }
 
 /** Where text reads as a URL, a Markdown link or a bare host. */
