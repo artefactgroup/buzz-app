@@ -279,7 +279,11 @@ exec "$hdiutil" detach "$mount""#,
             // A quote in the bundle name and a space in the mount point, as a
             // second mounted image gets: each still arrives as one argument.
             assert_eq!(
-                relaunch("/Applications/Buzz's.app", Launch::Normal, Some("/Volumes/Buzz 1")),
+                relaunch(
+                    "/Applications/Buzz's.app",
+                    Launch::Normal,
+                    Some("/Volumes/Buzz 1")
+                ),
                 "exited\nopen\n-n\n/Applications/Buzz's.app\n--args\n--flag\ntwo words\n\
                  exited\nhdiutil\ndetach\n/Volumes/Buzz 1\n"
             );
