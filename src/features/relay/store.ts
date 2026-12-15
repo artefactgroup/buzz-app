@@ -5020,7 +5020,7 @@ export function createChannelStore(
     const holds = (events: readonly RelayEvent[]) =>
       events.some((event) => event.id === id);
     for (const [channelId, state] of windows)
-      if (holds(state.events)) return channelId;
+      if (holds(state.events) || state.traffic.has(id)) return channelId;
     for (const [channelId, head] of heads.entries())
       if (holds(head.events)) return channelId;
     for (const [channelId, tail] of tails.entries())
@@ -5035,6 +5035,19 @@ export function createChannelStore(
       );
     const target = reactionTarget(event);
     return target ? [target] : [];
+  }
+  /** Whether a live event belongs in a channel's window: a row or targeting
+   * event tagged for it, or one acting on a row the window holds. */
+  function reaches(
+    event: RelayEvent,
+    channelId: string,
+    held: (id: string) => boolean,
+  ) {
+    if (!channelRowKind(event.kind) && !TARGETING_KINDS.has(event.kind))
+      return false;
+    if (event.tags.some(([name, value]) => name === "h" && value === channelId))
+      return true;
+    return targetIds(event).some(held);
   }
   /** The channel of each event that names only its target, such as a
    * deletion with no `h` tag, found from the rows held for that target. */
@@ -5103,27 +5116,18 @@ export function createChannelStore(
     for (const state of windows.values()) {
       if (disposed || generation !== epoch) return;
       if (!authorized(state.channelId)) continue;
-      const ids = new Set(state.events.map((event) => event.id));
+      const ids = new Set([
+        ...state.events.map((event) => event.id),
+        ...state.traffic.keys(),
+      ]);
       const incomingIds = new Set<string>();
+      const held = (id: string) => ids.has(id) || incomingIds.has(id);
       const incoming: RelayEvent[] = [];
       let changed = true;
       while (changed && incomingIds.size < events.length) {
         changed = false;
         for (const event of events) {
-          if (
-            ids.has(event.id) ||
-            incomingIds.has(event.id) ||
-            !(channelRowKind(event.kind) || TARGETING_KINDS.has(event.kind))
-          )
-            continue;
-          if (
-            !event.tags.some(
-              (tag) =>
-                (tag[0] === "h" && tag[1] === state.channelId) ||
-                (tag[0] === "e" &&
-                  (ids.has(tag[1] ?? "") || incomingIds.has(tag[1] ?? ""))),
-            )
-          )
+          if (held(event.id) || !reaches(event, state.channelId, held))
             continue;
           // Rows above a detached segment would show past its gap.
           if (
