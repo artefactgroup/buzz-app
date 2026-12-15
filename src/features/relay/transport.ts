@@ -24,7 +24,13 @@ import {
 import { publicationRefusal } from "../developer/traffic";
 import { migrationSource } from "./migration";
 import { avatarSource } from "../../shared/avatar-source";
-import { brokerUpload, hostUpload, type AttachmentUpload } from "./attachments";
+import {
+  brokerUpload,
+  hostUpload,
+  type AttachmentUpload,
+  type UploadProgress,
+  type UploadUsage,
+} from "./attachments";
 import type { ChannelKitHost } from "../channel-templates/host";
 import type { PrivateRecord } from "../channel-templates/model";
 import { workflowHost } from "../workflows/http";
@@ -91,7 +97,12 @@ import {
   type LiveSubscription,
 } from "./live";
 import { subscribeBrokerTraffic } from "./broker-live";
-import { PublishNotSent, PublishRejected } from "./outbox";
+import {
+  KEPT_PREFIXES,
+  NIP01_PREFIX,
+  PublishNotSent,
+  PublishRejected,
+} from "./outbox";
 import { httpReadError, ReadError } from "./errors";
 import { ARTIFACT_KIND } from "../agents/agent-config-artifacts";
 import type { EventTemplate, VerifiedEvent } from "nostr-tools";
@@ -364,7 +375,12 @@ export interface Signer {
   /** The host authenticates and sends exact bytes without exposing credentials to JS. */
   request(url: string, body: string, signal?: AbortSignal): Promise<Response>;
   /** Native hosts sign and send `PUT /upload` for these exact bytes. */
-  upload?(file: File, signal: AbortSignal): Promise<Response>;
+  upload?(
+    file: File,
+    signal: AbortSignal,
+    progress?: UploadProgress,
+    usage?: UploadUsage,
+  ): Promise<Response>;
   /** Native hosts serve relay `/media/` URLs through an authenticated proxy,
    * and save images by channel when given one. Null bypasses the cache. A
    * variant read names its `original`, which older builds saved. */
@@ -1959,11 +1975,6 @@ export async function acceptReadStatePublish(response: Response, id: string) {
 }
 
 const REFUSAL_STATUSES = [400, 401, 403, 404, 413, 422];
-/** NIP-01 machine-readable prefixes: the shape of a relay's own refusal. */
-const NIP01_PREFIX =
-  /^(invalid|blocked|restricted|error|pow|duplicate|rate-limited|conflict|auth-required):\s*/;
-/** Prefixes writers match on, so the text is shown as sent. */
-const KEPT_PREFIXES = new Set(["rate-limited", "conflict", "auth-required"]);
 /** The relay's own `{error}` text for a refused write. Admission otherwise
  * reduces every upstream body to a status summary, so a signed publish asks
  * it to keep this one, bounded by `readApiFailure`. A gateway or VPN edge

@@ -12,7 +12,7 @@ import type {
   ConversationInteractions,
 } from "./ConversationHost";
 
-/** The host owns conversation behavior; the page owns its task and placement. */
+/** The host owns conversation behavior; the page owns its subject and placement. */
 export type EmbeddedThreadProps = Pick<
   ThreadPanelProps,
   "session" | "scope" | "channelId" | "channelName" | "messageId"

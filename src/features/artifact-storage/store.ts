@@ -1,5 +1,10 @@
 import type { JsonValue } from "../navigation/targets";
 import { relayPartition } from "../relay/partition";
+import {
+  ARTIFACT_DATABASE as DB,
+  ARTIFACT_STORES as STORES,
+  openArtifactDatabase,
+} from "./database";
 import type {
   ArtifactBatch,
   ArtifactCollectionChange,
@@ -15,8 +20,6 @@ import type {
   SavedArtifact,
 } from "./types";
 
-const DB = "buzz-artifacts-v1";
-const STORES = ["records", "preferences", "entries", "metadata"];
 type Row = {
   record: SavedArtifact;
   scope: string;
@@ -153,67 +156,16 @@ export function createArtifactStore(viewer: string, relay: string) {
   function database() {
     if (closed) throw new Error("Artifact storage closed");
     if (!opening) {
-      const attempt = new Promise<IDBDatabase>((resolve, reject) => {
-        const request = indexedDB.open(DB, 3);
-        let blocked = false;
-        request.onupgradeneeded = () => {
-          const db = request.result;
-          if (db.objectStoreNames.contains("members"))
-            db.deleteObjectStore("members");
-          if (db.objectStoreNames.contains("records")) {
-            const transaction = request.transaction;
-            if (!transaction)
-              throw new Error("Artifact database upgrade has no transaction");
-            const records = transaction.objectStore("records");
-            if (!records.indexNames.contains("channel"))
-              records.createIndex("channel", [
-                "scope",
-                "collection",
-                "record.channelId",
-                "id",
-              ]);
-          }
-          for (const name of STORES) {
-            if (db.objectStoreNames.contains(name)) continue;
-            const store = db.createObjectStore(name, {
-              keyPath:
-                name === "entries"
-                  ? ["scope", "collection", "index", "value", "order", "id"]
-                  : name === "metadata"
-                    ? ["scope", "collection", "key"]
-                    : ["scope", "collection", "id"],
-            });
-            if (name === "entries")
-              store.createIndex("record", ["scope", "collection", "id"]);
-            if (name === "records")
-              store.createIndex("channel", [
-                "scope",
-                "collection",
-                "record.channelId",
-                "id",
-              ]);
-          }
+      const attempt = openArtifactDatabase(indexedDB).then((db) => {
+        if (closed) {
+          db.close();
+          throw new Error("Artifact storage closed");
+        }
+        db.onversionchange = () => {
+          db.close();
+          opening = undefined;
         };
-        request.onerror = () => reject(request.error);
-        request.onblocked = () => {
-          blocked = true;
-          reject(
-            new Error("Close other Buzz windows to open artifact storage"),
-          );
-        };
-        request.onsuccess = () => {
-          const db = request.result;
-          if (closed || blocked) {
-            db.close();
-            reject(new Error("Artifact storage closed"));
-            return;
-          }
-          db.onversionchange = () => {
-            db.close();
-            opening = undefined;
-          };
-          resolve(db);
-        };
+        return db;
       });
       opening = attempt;
       void attempt.catch(() => {

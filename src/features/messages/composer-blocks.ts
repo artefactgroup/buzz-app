@@ -819,11 +819,20 @@ function joinAcrossBoundary(
 
 const liftBlockAtStart: Command = (state, dispatch, view) => {
   const $from = atTextblockEdge(state, false, view);
-  if (!$from || $from.depth < 2 || $from.index(-1) !== 0) return false;
-  const parent = $from.node(-1).type;
-  if (parent === schema.nodes.list_item)
-    return liftListItem(schema.nodes.list_item)(state, dispatch);
-  if (parent === schema.nodes.blockquote) return lift(state, dispatch);
+  if (!$from || $from.depth < 2) return false;
+  const parent = $from.node(-1);
+  const index = $from.index(-1);
+  if (parent.type === schema.nodes.list_item)
+    return index === 0 && liftListItem(schema.nodes.list_item)(state, dispatch);
+  // A quote's first line leaves the quote. So does a new empty last line, as
+  // in other chat apps, rather than being deleted with the caret moving up.
+  // Other lines join the line above, so Backspace never toggles them.
+  if (
+    parent.type === schema.nodes.blockquote &&
+    (index === 0 ||
+      (index === parent.childCount - 1 && !$from.parent.content.size))
+  )
+    return lift(state, dispatch);
   return false;
 };
 

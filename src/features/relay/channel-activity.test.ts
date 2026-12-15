@@ -107,8 +107,172 @@ it("never lets agents-audience coordination advance recency", async () => {
   expect(activity.last("alpha")).toBe(50);
   expect(activity.known("empty")).toBe(true);
   expect(activity.last("empty")).toBeUndefined();
-  // With nothing known yet, the newest read event still places the channel.
+  // With nothing known yet, the newest read event still places the channel,
+  // and reclassifying never takes that placement back.
   expect(activity.last("fresh")).toBe(70);
+  activity.reclassify();
+  expect(activity.last("fresh")).toBe(70);
+});
+
+it("steps recency back when the agent message behind it turns quiet later", async () => {
+  const person = keypair();
+  const agent = keypair();
+  const wire = deferredReader();
+  const known = keypair();
+  const quietSenders = new Set<string>([known.pubkey]);
+  // Older activity retained evidence knows of, apart from quiet messages.
+  const retained = new Map([["gamma", message(person, "gamma", "older", 20)]]);
+  const changed = vi.fn();
+  const activity = createChannelActivity(
+    wire.read,
+    undefined,
+    (event) => quietSenders.has(event.pubkey),
+    (channelId) => retained.get(channelId),
+  );
+  activity.subscribe(changed);
+  activity.accept([message(person, "alpha", "person", 50)]);
+  // Its sender isn't known to be an agent yet, so it counts for now.
+  activity.accept([message(agent, "alpha", "agent", 60)]);
+  activity.accept([message(agent, "beta", "agent", 40)]);
+  expect(activity.last("alpha")).toBe(60);
+
+  const refresh = activity.refresh(["alpha", "beta", "gamma", "delta"]);
+  await flush();
+  take(wire.pending).resolve([
+    message(agent, "alpha", "agent", 60),
+    message(agent, "beta", "agent", 70),
+    message(agent, "gamma", "agent", 30),
+    message(known, "delta", "known agent", 90),
+  ]);
+  await refresh;
+  expect(activity.last("beta")).toBe(70);
+  // A read whose newest message is already known quiet places nothing.
+  expect(activity.last("delta")).toBeUndefined();
+  changed.mockClear();
+
+  quietSenders.add(agent.pubkey);
+  activity.reclassify();
+  expect(activity.last("alpha")).toBe(50);
+  // Live and read evidence both step back; with nothing known before, to
+  // older retained activity or nowhere.
+  expect(activity.known("beta")).toBe(false);
+  expect(activity.last("gamma")).toBe(20);
+  expect(changed).toHaveBeenCalledTimes(1);
+  activity.reclassify();
+  expect(changed).toHaveBeenCalledTimes(1);
+  // A person's later message moves it forward again as usual.
+  activity.accept([message(person, "alpha", "person", 80)]);
+  expect(activity.last("alpha")).toBe(80);
+});
+
+it("steps back past more unclassified agent messages than it keeps", () => {
+  const person = keypair();
+  const agent = keypair();
+  const quietSenders = new Set<string>();
+  const activity = createChannelActivity(
+    undefined,
+    undefined,
+    (event) => quietSenders.has(event.pubkey),
+    () => older,
+  );
+  const older = message(person, "alpha", "person", 50);
+  activity.accept([older]);
+  for (let at = 51; at <= 60; at++)
+    activity.accept([message(agent, "alpha", `agent ${at}`, at)]);
+  quietSenders.add(agent.pubkey);
+  activity.reclassify();
+  expect(activity.last("alpha")).toBe(50);
+});
+
+it("steps back to newer retained activity than the value saved, and up when a mention starts counting", () => {
+  const person = keypair();
+  const agent = keypair();
+  const quietSenders = new Set<string>();
+  // What unread retains apart from quiet messages, newest per channel.
+  const retained = new Map<string, ReturnType<typeof message>>();
+  // Agents' mentions their list counts, which are not quiet.
+  const counted = new Set<string>();
+  const activity = createChannelActivity(
+    undefined,
+    undefined,
+    (event) => quietSenders.has(event.pubkey) && !counted.has(event.id),
+    (channelId) => retained.get(channelId),
+  );
+  activity.accept([message(person, "alpha", "person", 10)]);
+  activity.accept([message(agent, "alpha", "agent", 20)]);
+  // An older reply on replay can't advance past the agent's message.
+  const replayed = message(person, "alpha", "replayed", 15);
+  activity.accept([replayed]);
+  retained.set("alpha", replayed);
+  quietSenders.add(agent.pubkey);
+  activity.reclassify();
+  expect(activity.last("alpha")).toBe(15);
+
+  // An agent's mention its list now counts moves its channel up.
+  const mention = message(agent, "alpha", "@you", 30);
+  retained.set("alpha", mention);
+  counted.add(mention.id);
+  activity.reclassify(["alpha"]);
+  expect(activity.last("alpha")).toBe(30);
+
+  // A person's message in the same second as an agent's that turns quiet
+  // keeps the channel there.
+  const other = keypair();
+  activity.accept([message(other, "beta", "agent", 20)]);
+  const sameSecond = message(person, "beta", "person", 20);
+  activity.accept([sameSecond]);
+  retained.set("beta", sameSecond);
+  quietSenders.add(other.pubkey);
+  activity.reclassify();
+  expect(activity.last("beta")).toBe(20);
+});
+
+it("classifies a refresh's newest events when it merges them, and can revisit a fallback", async () => {
+  const person = keypair();
+  const listed = keypair();
+  const late = keypair();
+  const known = keypair();
+  const wire = deferredReader();
+  const quietSenders = new Set<string>([known.pubkey]);
+  const retained = new Map([
+    ["room-0", message(person, "room-0", "older", 10)],
+    // An agent's message whose sender isn't known yet.
+    ["room-1", message(late, "room-1", "unclassified agent", 40)],
+    ["room-2", message(person, "room-2", "older", 5)],
+  ]);
+  const activity = createChannelActivity(
+    wire.read,
+    undefined,
+    (event) => quietSenders.has(event.pubkey),
+    (channelId) =>
+      [retained.get(channelId)].find(
+        (event) => event && !quietSenders.has(event.pubkey),
+      ),
+  );
+  const ids = Array.from({ length: 129 }, (_, i) => `room-${i}`);
+  const refresh = activity.refresh(ids);
+  await flush();
+  take(wire.pending).resolve([
+    message(listed, "room-0", "agent", 50),
+    message(known, "room-1", "known agent", 60),
+    // A quiet agent's agents-only post places nothing either.
+    message(known, "room-2", "coordination", 70, [["audience", "agents"]]),
+  ]);
+  await flush();
+  // A list makes room-0's agent quiet while the second batch is pending.
+  quietSenders.add(listed.pubkey);
+  activity.reclassify();
+  take(wire.pending).resolve([]);
+  await refresh;
+  expect(activity.last("room-0")).toBe(10);
+  expect(activity.last("room-2")).toBe(5);
+  // room-1 falls back to the agent's retained message, which turns quiet
+  // once its profile arrives.
+  expect(activity.last("room-1")).toBe(40);
+  quietSenders.add(late.pubkey);
+  activity.reclassify();
+  expect(activity.known("room-1")).toBe(true);
+  expect(activity.last("room-1")).toBeUndefined();
 });
 
 it("authoritative absence clears unchanged recency but cache clear rejects late settlement", async () => {

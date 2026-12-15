@@ -747,17 +747,17 @@ const HANDLERS: Readonly<Record<string, Handler>> = {
     if (!event && !soloChannelMetadata(metadata as RelayEvent))
       throw new Error("thread is required outside a Solo chat.");
     const same = channel === context.channel;
-    const task =
+    const routed =
       event &&
       ((same && !!context.sourceRoot && event.id === context.root) ||
-        client.isTaskThread?.(channel, event.id));
-    const root = event && (task ? event.id : rootOf(event));
+        client.isRoutedSubthread?.(channel, event.id));
+    const root = event && (routed ? event.id : rootOf(event));
     // A conversation with no thread is the whole channel, unless the host
     // says this channel's threads have sessions of their own.
     const rootless = same && !context.root && !context.wholeChannel;
     const apart = rootless ? client.threadsApart?.(channel) : undefined;
     const whole =
-      !task && (context.wholeChannel || (!context.root && apart !== true));
+      !routed && (context.wholeChannel || (!context.root && apart !== true));
     if (same && (whole || root === context.root))
       throw new Error(
         rootless && client.threadsApart && apart === undefined
@@ -887,7 +887,7 @@ const HANDLERS: Readonly<Record<string, Handler>> = {
       );
     const audienceTags = [...audienceOf(args), ...requestOf(args)];
     const thread = reply ? await tools.threadTags(reply, channel) : [];
-    // The thread a reply joins: its reply link, which names the task
+    // The thread a reply joins: its reply link, which names the routed
     // subthread rather than the physical root.
     const joined = thread.find(([, , , marker]) => marker === "reply")?.[1];
     return post(tools, channel, args, thread, audienceTags, joined);
@@ -919,10 +919,10 @@ const HANDLERS: Readonly<Record<string, Handler>> = {
             ["e", parent, "", "reply"],
           ],
       audienceTags,
-      // Under the task message, or any message below it, the reply is in
-      // the task's own subthread. Unsure is no.
+      // Under the routed subthread's anchor, or any message below it, the
+      // reply is in that subthread. Unsure is no.
       parent === context.root ||
-        (target && (await tools.inTaskSubthread(target, channel)))
+        (target && (await tools.inRoutedSubthread(target, channel)))
         ? context.root
         : root,
     );
@@ -963,6 +963,38 @@ const HANDLERS: Readonly<Record<string, Handler>> = {
         "This message shows an edit by someone else or structured data an edit can't keep. Nothing was edited.",
       );
     await checkCodeBlocks(content);
+    // An edit tags no one, but a mention of the owner it adds would read as
+    // an ask that never reaches them. One the message already had stays, so
+    // fixing a typo in an older message still works.
+    const editRoot = threadReference(target)?.rootId ?? target.id;
+    if (
+      tools.client.owner &&
+      tools.client.quietOwnerMentions?.(channel, editRoot)
+    ) {
+      // Who each text names, even beside an @name the send path would
+      // refuse. A failed lookup can't tell, so nothing is edited.
+      const named = (text: string) =>
+        tools
+          .mentions(channel, text, [], undefined, true)
+          .catch((error: unknown) => {
+            throw new Error(
+              `Couldn't check whether this edit mentions your owner: ${error instanceof Error ? error.message : String(error)}. Nothing was edited.`,
+            );
+          });
+      const before = new Set([
+        ...target.tags.flatMap(([name, value]) =>
+          name === "p" && value ? [value] : [],
+        ),
+        ...(await named(effective.content)),
+      ]);
+      refuseQuietOwnerMention(
+        tools,
+        channel,
+        editRoot,
+        (await named(content)).filter((mention) => !before.has(mention)),
+        "edited",
+      );
+    }
     const after = (effective.created_at + 1) * 1000;
     if (after - Date.now() > 5000)
       throw new Error(
@@ -1163,7 +1195,7 @@ const HANDLERS: Readonly<Record<string, Handler>> = {
       if (!channel) throw new Error("channel is required here.");
       const sourceRoot = root === context.root ? context.sourceRoot : undefined;
       if (sourceRoot && channel !== context.channel)
-        throw new Error("The task thread is in a different channel.");
+        throw new Error("The routed subthread is in a different channel.");
       max = bound(limit, 100, 500);
       // The root comes on the first page only, apart from the replies' limit
       // and cursor.
@@ -1172,7 +1204,7 @@ const HANDLERS: Readonly<Record<string, Handler>> = {
           kinds: THREAD,
           "#h": [channel],
           "#e": [sourceRoot ?? root],
-          // The task anchor may also be returned by the physical reply query.
+          // The subthread anchor may also be returned by the physical reply query.
           limit: max + (sourceRoot ? 2 : 1),
           ...cursor,
         },
@@ -1235,7 +1267,7 @@ const HANDLERS: Readonly<Record<string, Handler>> = {
       scope.root ? `thread ${scope.root} in ${channel}` : `channel ${channel}`,
       ...lines,
       ...(branch?.incomplete
-        ? ["Some replies could not be verified as part of this task."]
+        ? ["Some replies could not be verified as part of this subthread."]
         : []),
       last && found.length > max
         ? `Older ${noun} remain; continue with ${JSON.stringify({ ...more, before: last.created_at, before_id: last.id })}`
@@ -2318,6 +2350,36 @@ function ownConversation(
   );
 }
 
+/** The thread a reply's e-tags put it in, by the rule relay ingest and
+ * unread use: the last valid marked root, else the last valid reply marker.
+ * The host resolves it further through the ancestry it holds. */
+const threadRootOf = (thread: readonly string[][]) =>
+  threadReference({ tags: thread })?.rootId;
+
+/** A mention of the agent's owner that would stay quiet, because a plugin
+ * made agents quiet in this conversation and keeps their mentions quiet, is
+ * refused rather than silently notifying no one. Other people's mentions
+ * pass: their own devices decide. */
+function refuseQuietOwnerMention(
+  tools: Tools,
+  channel: string,
+  root: string | undefined,
+  mentions: readonly string[],
+  verb: "posted" | "edited",
+) {
+  const owner = tools.client.owner && pubkey(tools.client.owner);
+  if (!owner || !mentions.includes(owner)) return;
+  const quiet = tools.client.quietOwnerMentions?.(channel, root);
+  if (!quiet) return;
+  throw new Error(
+    [
+      `Mentioning your owner here would not notify them: agents' mentions of them in this conversation stay quiet. Nothing was ${verb}.`,
+      "If you need their answer or approval, ask through a tool that notifies them instead. Otherwise send again without the mention, and decide whether to tell your owner about this.",
+      ...(quiet.hint ? [quiet.hint] : []),
+    ].join(" "),
+  );
+}
+
 function messageWithAttachmentLinks(
   body: string,
   links: readonly string[],
@@ -2399,6 +2461,13 @@ async function post(
     throw new Error(
       "Self-mentions do not wake your other sessions. Nothing was posted. Use self_handoff with channel, text, and thread outside a Solo chat.",
     );
+  refuseQuietOwnerMention(
+    tools,
+    channel,
+    threadRootOf(thread),
+    mentions,
+    "posted",
+  );
   const warning = await tools.unarchived(
     mentions,
     "Nothing was posted.",
@@ -2492,35 +2561,37 @@ class Tools {
   /** The e-tag of a `send` reply to `parent`: a reply to any message in a
    * thread is a reply to the thread's root. */
   async threadTags(parent: string, channel: string) {
-    const { channel: taskChannel, root: anchor, sourceRoot } = this.context;
+    const { channel: routedChannel, root: anchor, sourceRoot } = this.context;
     const target = parent === anchor ? undefined : await this.event(parent);
     if (anchor && sourceRoot) {
-      const taskTags = [
+      const subthreadTags = [
         ["e", sourceRoot, "", "root"],
         ["e", anchor, "", "reply"],
       ];
       if (!target) {
-        if (channel !== taskChannel)
-          throw new Error("The task thread is in a different channel.");
-        return taskTags;
+        if (channel !== routedChannel)
+          throw new Error("The routed subthread is in a different channel.");
+        return subthreadTags;
       }
-      const inTask = await this.inTaskSubthread(target, channel);
-      if (inTask) return taskTags;
-      if (inTask === undefined)
-        throw new Error("Could not verify the task reply's parent thread.");
+      const inSubthread = await this.inRoutedSubthread(target, channel);
+      if (inSubthread) return subthreadTags;
+      if (inSubthread === undefined)
+        throw new Error(
+          "Could not verify that the reply's parent is in the routed subthread.",
+        );
     }
     return [["e", target ? rootOf(target) : parent, "", "reply"]];
   }
 
-  /** Whether `target`, in `channel`, sits in the session's task subthread:
+  /** Whether `target`, in `channel`, sits in the session's routed subthread:
    * under its anchor message rather than elsewhere in the physical thread.
    * Undefined when the relay could not show the whole branch. */
-  async inTaskSubthread(target: BuzzEvent, channel: string) {
-    const { channel: taskChannel, root: anchor, sourceRoot } = this.context;
+  async inRoutedSubthread(target: BuzzEvent, channel: string) {
+    const { channel: routedChannel, root: anchor, sourceRoot } = this.context;
     if (
       !anchor ||
       !sourceRoot ||
-      channel !== taskChannel ||
+      channel !== routedChannel ||
       tag(target, "h") !== channel ||
       threadReference(target)?.rootId !== sourceRoot
     )
@@ -3525,6 +3596,10 @@ class Tools {
     content: string,
     explicit: readonly string[],
     deadline = archiveDeadline(),
+    /** Only who the text names, all of them, with no recipient limit: names
+     * that would be refused are skipped rather than thrown. A failed member
+     * or directory read still throws. */
+    lenient = false,
   ) {
     const keys = new Set(explicit.map(pubkey));
     for (const match of content.matchAll(/nostr:(npub1[02-9ac-hj-np-z]{58})/g))
@@ -3537,7 +3612,7 @@ class Tools {
     const outside = [...keys].filter(
       (key) => !members.some((member) => member.pubkey === key),
     );
-    if (outside.length)
+    if (outside.length && !lenient)
       throw new Error(`Not in this channel: ${outside.join(", ")}`);
     if (tags.length) {
       const directory = await this.directory(
@@ -3617,6 +3692,7 @@ class Tools {
         const { name, found, captured } = resolve(rest);
         // A non-member key refuses only when it qualifies this one name.
         if (
+          !lenient &&
           qualified &&
           key &&
           !members.some((member) => member.pubkey === key) &&
@@ -3624,7 +3700,7 @@ class Tools {
           rest.slice(name.length).startsWith(` (${key})`)
         )
           throw new Error(`Not in this channel: ${key}`);
-        if (captured) {
+        if (captured && !lenient) {
           const written = prose.slice(at, at + captured.length);
           throw new Error(
             `${quoted(`@${prose.slice(at, at + (name ?? "").length)}`)} would tag a name someone gave themselves, not the verified ${quoted(written)}. ${bestNamed(
@@ -3646,6 +3722,7 @@ class Tools {
           if (token) unknown.push({ token, ambiguous: found.length > 1 });
         }
       }
+      if (lenient) return [...keys];
       if (unknown.length && !explicit.length)
         throw new Error(
           `No single channel member is ${unknownText()}. Pass their pubkeys in mentions, or drop the @.`,
@@ -3692,7 +3769,8 @@ class Tools {
           `No single channel member is ${unknownText()}, and ${untagged.length > 1 ? "these recipients don't" : "this recipient doesn't"} show as a tag: ${untagged.map(who).join("; ")}. Write that instead, or drop the @. Nothing was posted.`,
         );
     }
-    return [...keys].slice(0, 50);
+    // Tags notify at most 50 recipients.
+    return lenient ? [...keys] : [...keys].slice(0, 50);
   }
 
   /** Uploads each file and returns its `imeta` tags and the links to append.

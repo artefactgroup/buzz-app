@@ -135,7 +135,7 @@ it("retains the selected reply beyond traversal limits without using it as a cur
 
 it("admits passive label lookups in the background, so an opened thread's read starts at once", async () => {
   const h = setup();
-  const linked = [1, 2, 3].map((n) =>
+  const linked = [1, 2, 3, 4, 5].map((n) =>
     message(alice, "a", `Linked ${n}`, n + 1),
   );
   const labels = linked.map((target) =>
@@ -144,13 +144,12 @@ it("admits passive label lookups in the background, so an opened thread's read s
   const held = labels.map((label) => label.refresh());
   await flush();
   const ids = () => h.pending.map((wire) => wire.filters[0]?.ids);
-  // Background reads run one at a time; the other two wait their turn.
-  expect(ids()).toEqual([[linked[0]?.id]]);
-  expect(labels.map((label) => label.snapshot().status)).toEqual([
-    "loading",
-    "loading",
-    "loading",
-  ]);
+  // Background reads run four at a time; the labels' other reads wait.
+  const sent = ids();
+  expect(sent).toHaveLength(4);
+  expect(labels.every((label) => label.snapshot().status === "loading")).toBe(
+    true,
+  );
   // The opened thread's reads are never queued behind the held label reads.
   const take = (match: (filter: ReadFilter) => boolean) => {
     const at = h.pending.findIndex(({ filters: [filter] }) =>
@@ -163,7 +162,7 @@ it("admits passive label lookups in the background, so an opened thread's read s
   const opened = h.view.refresh();
   await flush();
   // The overlay read starts with the target read.
-  expect(ids()).toEqual([[linked[0]?.id], [reply.id], undefined]);
+  expect(ids()).toEqual([...sent, [reply.id], undefined]);
   take((filter) => filter.ids?.[0] === reply.id).respond([reply]);
   await flush();
   take((filter) => filter["#e"]?.[0] === reply.id).respond([]);
@@ -178,7 +177,7 @@ it("admits passive label lookups in the background, so an opened thread's read s
     targetStatus: "ready",
     target: { id: reply.id },
   });
-  expect(ids()).toEqual([[linked[0]?.id]]);
+  expect(ids()).toEqual(sent);
   for (const label of labels) label.dispose();
   await Promise.all(held);
 });

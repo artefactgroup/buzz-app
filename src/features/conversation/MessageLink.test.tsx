@@ -291,25 +291,36 @@ it("preserves ordinary pane interception and modified or middle-click fallback",
   expect(onOpenLink).not.toHaveBeenCalled();
 });
 
-function desktopOpener() {
+function desktopOpener(platform = "MacIntel") {
   const invoke = vi.fn().mockResolvedValue(undefined);
   vi.stubGlobal("isTauri", true);
   vi.stubGlobal("__TAURI_INTERNALS__", { invoke });
+  vi.spyOn(navigator, "platform", "get").mockReturnValue(platform);
   return invoke;
 }
 
 it.each([
-  "https://github.com/block/buzz-app/pull/1?view=all#discussion_r1",
-  "http://example.com/path?query=yes#section",
-])(
-  "opens desktop Command-click in the browser with the exact URL: %s",
-  (target) => {
-    const invoke = desktopOpener();
+  [
+    "MacIntel",
+    { metaKey: true },
+    "https://github.com/block/buzz-app/pull/1?view=all#discussion_r1",
+  ],
+  ["MacIntel", { metaKey: true }, "http://example.com/path?query=yes#section"],
+  [
+    "Linux x86_64",
+    { ctrlKey: true },
+    "https://github.com/block/buzz-app/pull/1?view=all#discussion_r1",
+  ],
+  ["Win32", { ctrlKey: true }, "http://example.com/path?query=yes#section"],
+] as const)(
+  "opens desktop primary-modified click (%s) in the browser with the exact URL: %s",
+  (platform, modifier, target) => {
+    const invoke = desktopOpener(platform);
     const { anchor, onOpenLink } = mount(target);
     const event = new MouseEvent("click", {
       bubbles: true,
       cancelable: true,
-      metaKey: true,
+      ...modifier,
     });
     fireEvent(anchor, event);
     expect(event.defaultPrevented).toBe(true);
@@ -323,6 +334,29 @@ it.each([
     expect(onOpenLink).not.toHaveBeenCalled();
   },
 );
+
+it("does not invoke the desktop browser opener for the wrong platform modifier", () => {
+  const invoke = desktopOpener("MacIntel");
+  const { anchor, onOpenLink } = mount();
+  const ctrlOnMac = new MouseEvent("click", {
+    bubbles: true,
+    cancelable: true,
+    ctrlKey: true,
+  });
+  let prevented: boolean | undefined;
+  document.addEventListener(
+    "click",
+    (click) => {
+      prevented = click.defaultPrevented;
+      click.preventDefault();
+    },
+    { once: true },
+  );
+  fireEvent(anchor, ctrlOnMac);
+  expect(prevented).toBe(false);
+  expect(invoke).not.toHaveBeenCalled();
+  expect(onOpenLink).not.toHaveBeenCalled();
+});
 
 it("keeps ordinary desktop clicks in the pane", () => {
   const invoke = desktopOpener();

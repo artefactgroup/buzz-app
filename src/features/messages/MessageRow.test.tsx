@@ -2648,7 +2648,6 @@ it.each(["peer", "own"] as const)(
               ["Send to channel", "Copy message", "Copy link"],
               ["Delete message"],
               ["Follow thread", "Pin to channel"],
-              ["Report"],
             ]
           : [
               ["Mark as unread"],
@@ -3535,6 +3534,7 @@ it("rejects attachment URLs outside the shared safe-link policy", () => {
     expect(media.mock.calls).toEqual([
       ["https://safe.test/a.png", undefined, "channel"],
       ["https://safe.test/a.png", "small", "channel"],
+      ["https://safe.test/a.png", "medium", "channel"],
     ]);
     expect(links).toHaveLength(1);
     expect(links[0]).toHaveAttribute("href", "https://safe.test/a.png");

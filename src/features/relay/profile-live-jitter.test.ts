@@ -92,11 +92,11 @@ it.each(["mounted", "retained"])(
     expect(reads()).toEqual([]);
     await vi.advanceTimersByTimeAsync(1);
     const both = [alice.pubkey, joiner.pubkey].sort();
-    // The reader runs one background read at a time: the status read follows.
-    expect(reads()).toEqual([{ kind: 0, authors: both }]);
+    expect(reads()).toEqual([
+      { kind: 0, authors: both },
+      { kind: 30315, authors: both },
+    ]);
     scripted.next().respond([]);
-    await vi.advanceTimersByTimeAsync(0);
-    expect(reads()).toEqual([{ kind: 30315, authors: both }]);
     scripted.next().respond([]);
     // Later events for the same people join the read that is done: none more.
     receive([joined("c", 1002)]);
@@ -115,10 +115,8 @@ it("a user-driven read of an identity waiting out the jitter starts at once, and
   // A profile card opens for the joiner.
   const opening = store.session.profiles.ensure([joiner.pubkey], "foreground");
   await vi.advanceTimersByTimeAsync(0);
-  expect(reads().map((read) => read.kind)).toEqual([0]);
+  expect(reads().map((read) => read.kind)).toEqual([0, 30315]);
   scripted.next().respond([]);
-  await vi.advanceTimersByTimeAsync(0);
-  expect(reads().map((read) => read.kind)).toEqual([30315]);
   scripted.next().respond([]);
   await vi.advanceTimersByTimeAsync(2000);
   expect(reads()).toEqual([]);
@@ -270,7 +268,10 @@ it("starts an uncached author's profile read immediately after a finite query", 
     scripted.next().respond([event]);
     await result;
     await vi.advanceTimersByTimeAsync(0);
-    expect(reads()).toEqual([{ kind: 0, authors: [alice.pubkey] }]);
+    expect(reads()).toEqual([
+      { kind: 0, authors: [alice.pubkey] },
+      { kind: 30315, authors: [alice.pubkey] },
+    ]);
   } finally {
     store.dispose();
   }

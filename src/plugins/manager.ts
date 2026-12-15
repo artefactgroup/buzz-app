@@ -7,6 +7,7 @@ import { createModuleLoader } from "./modules";
 import { withTimeout } from "./timeout";
 import { createPluginRequests } from "./requests";
 import { providePluginManagement } from "./review-access";
+import { bindPluginInstallation } from "./installation-status";
 import type {
   StorageResult,
   ConfigurationState,
@@ -141,6 +142,7 @@ export function createPluginManager(
     refreshError,
   });
   let snapshot = read();
+  const unbindInstallation = bindPluginInstallation(ctx, () => snapshot);
   const publish = () => {
     if (closed) return;
     snapshot = read();
@@ -404,6 +406,7 @@ export function createPluginManager(
     },
     async dispose() {
       closed = true;
+      unbindInstallation();
       clearTimeout(timer);
       unsubscribe();
       listeners.clear();

@@ -53,7 +53,7 @@ export function apply(ctx) {
 - **Plugin id:** lowercase letters, digits, `.` and `-`, starting with a letter, at most 80 bytes, no empty segments, no underscores. Bundled plugins’ IDs are reserved. Use `buzz.*` for new Buzz-owned bundled plugins and a publisher-specific namespace for external plugins. Before bundling an existing plugin under its published ID, verify an upgrade from an installed copy. Updates match on `id`.
 - **Contribution ids** (pages, panels, shortcuts and so on) match `/^[a-z0-9][a-z0-9._-]*$/` and are unique within the plugin.
 - **No work at module top level.** Do everything in `apply`. Enabled plugins activate even when their page is never opened.
-- **Declare every service in `inject`.** `apply` runs only once all are available, so a missing one means it never runs; check `plugin_status` after installing. Optional services (`sidebarSections`, `sidebarRows`, `subjectLift`, `notices`, `pluginInstaller`, `seen`, `tours`, `ui`, `communityJoin`) aren't listed in `inject`: read them with `ctx.reflect.get("name")`, which returns `undefined` on hosts without them.
+- **Declare every service in `inject`.** `apply` runs only once all are available, so a missing one means it never runs; check `plugin_status` after installing. Optional services (`sidebarSections`, `sidebarRows`, `subjectLift`, `notices`, `pluginInstaller`, `seen`, `tours`, `ui`, `communityJoin`, `unread`) aren't listed in `inject`: read them with `ctx.reflect.get("name")`, which returns `undefined` on hosts without them.
 - **Own everything you start** with `ctx.effect(() => { start(); return () => stop(); })`. Everything you register through `ctx` is removed when the plugin is disabled or replaced.
 - **State:** React state resets on reload. The module is evaluated once per revision per app session. Use the `seen` service to remember a one-time experience. A tour or other introduction that opens on its own is declared to the `tours` service in `apply`, then asks it for a turn before opening.
 - **Errors:** an invalid `register` call fails activation, and the error shows in Settings and `plugin_status`. Pages and panels render in error boundaries, but loops and global side effects aren't contained.
@@ -95,6 +95,7 @@ Each line is the main call. Read the types for every field.
 | `uiContext` | Read-only UI state (`modalOpen`, `menuOpen`, `suggestionOpen`, `activePane`) | `ctx.uiContext.snapshot()`, `ctx.uiContext.subscribe(fn)` |
 | `navigation` | Open a destination | `await ctx.navigation.open({ version: 1, kind: "plugin", pluginId, pageId? })` |
 | `notifications` | OS notifications or a macOS Dock count | `ctx.notifications.register({ id, label }).submit({ sourceKey, target, title?, body? })`; `ctx.notifications.dockBadge({ id, count, subscribe, order? })` lets one plugin owner contribute a positive count; competing external owners leave the host dot in place. |
+| `unread` (optional) | Conversations where agents' messages are quiet, below | `ctx.reflect.get("unread")?.quietAgentConversations({ id, conversations(scope), mentionsOfMe?, mentionRefusalHint?, subscribe })` returns a remover. |
 | `decisions` | Typed judgments about text | `await ctx.decisions.decide({ state, questions, community })`. It never rejects. |
 | `speech` | Speech to text | `ctx.speech.listen({ community, delay?, onText, onPause?, onEnd, onError? })` returns `{ stop, cancel }`; failures arrive on `onError`. `delay` (`minimal`, `low`, `medium`, `high` or `xhigh`) lets the model wait longer for more speech before it writes a word, for more accurate dictation. To be a provider, `ctx.speech.registerProvider(...)`, below. |
 | `browser` | An embedded website (macOS) | `ctx.browser.View` inside a panel |
@@ -150,6 +151,57 @@ prompt to the agent, and drops the wake when either says stop. The promise
 resolves `{ status: "delivered" }`, which means handed to the agent, not
 finished, or `{ status: "dropped", reason }`. Older hosts omit the marker and
 deliver the wake without the guard; never send a wake to probe for support.
+
+### Queued agent messages
+
+For a quiet stream or forum post from an added tool, check both
+`client.queueMessage` and `ctx.agents.messageDelivery`. Older hosts and
+unsupported callers omit the capability. For example, a release plugin can
+queue a status post under the agent that ran its tool, even while the relay
+is slow.
+
+Call `queueMessage({ operationId, channel, root?, replyTo?, text, wake? })`.
+The caller must have locally verified posting permission. Use `root` for a
+thread and `replyTo` for a nested reply within that thread. Text can be up to
+32 KiB in UTF-8. The host saves that route and the optional recipient's
+agent key. It limits pending messages per account and community. When
+the queue is full, admission fails and the tool can try again later.
+The host rechecks posting permission at dispatch, backs off after
+temporary failures, and reuses the same signed event on recovery.
+The host returns after the local journal commits. Reuse the same ID for a
+retry. It belongs to this plugin, community, account and calling agent.
+Changing any part of the intent under the same ID fails.
+
+In background work, use `messageDelivery.status(caller, operationId)` to get
+`queued`, `confirmed`, `refused` or `unknown`. A queued post can already
+have reached the relay. After an uncertain attempt, the host checks the
+exact event ID before replay. An unknown receipt with an event ID means
+replay stopped and delivery is unresolved. An unknown receipt with no event ID
+means no receipt was found. A saved wake is dropped when the post is
+refused or ends in terminal uncertainty. Keep the operation ID to recover
+the result.
+
+For a post with a saved wake recipient, store your wake policy context
+before admission so you can rebuild the guard after a restart. Call
+`messageDelivery.wake(caller, operationId, recipient, wake, { current, signal? })`
+in the background. The wake must match the saved recipient, channel and
+`replyTo ?? root`. Use `topLevel: true` for a channel post. The host checks the
+post's confirmation, commits a single wake claim and applies the guarded
+wake rules above. Read the separate `wakeStatus` from the receipt. A crash
+during wake handoff can leave it `unknown`. Further calls leave that claim
+in place.
+
+If `messageDelivery.supportsPendingGuard === true`, `current()` may return
+`"pending"` while the plugin refreshes the proof it needs for this route.
+When the guard stops the wake before handoff, the host restores the receipt's
+`wakeStatus` to `pending`. The plugin can then refresh the proof and request
+the wake with the same operation ID. The host can also retry when its route
+proof is pending, the same session reconnects with the same authority, or
+the recipient has no room for the wake. Return `false` if the saved route or
+recipient is no longer valid. A guard failure or an unknown handoff does not
+release the claim. Serialize wake attempts for the same operation across
+plugin instances so one attempt cannot read another's in-flight receipt as
+a final result.
 
 Three markers on `ctx.agents` describe session routing, where a router from
 `registerSessionRouter` decides which conversation session answers a mention
@@ -507,6 +559,79 @@ wire body), for a withdrawal that would drop `message-data`, for a message that
 shows its agent owner's edit, and when the read fails. It resolves to the
 edit's event ID; delivery follows the outbox like any edit.
 
+### Send a message that waits for the relay
+
+`session.outbox.send` fails a message when the relay does not answer within
+the attempt's deadline, and a person then presses Retry. A send that no one is
+watching, such as a prompt a plugin queues for an agent from a background job,
+can use `session.outbox.sendWaiting` on hosts that have it:
+
+```ts
+const { outbox } = ctx.relay.snapshot().session;
+const id = outbox?.sendWaiting
+  ? outbox.sendWaiting(input, recovery, active)
+  : outbox?.send(input, recovery, active);
+```
+
+The arguments are those of `send`. The host saves the message on the device
+and returns its event ID without a relay call. Before publishing, it runs the
+same checks as `send`: for a message that addresses people, the channel must
+be writable here and everyone addressed must be a member, both in what this
+device knows and in a membership list read from the relay for this attempt.
+While the relay cannot answer, the message stays `sending`, the host asks
+again with backoff, and nothing is published. It becomes `failed` only on a
+definite answer, such as: someone addressed is not a member, this device
+cannot tell that the channel is writable, the relay denies the read or
+refuses the event, or `active()` returns false. `dismiss` removes a message
+that is still waiting, and it is never published after that; pass the
+message's `recovery` when it has one. Once the checks pass, the message is
+published once and follows the outbox like any send.
+
+The event keeps the time it was queued, and a relay refuses an event older
+than 15 minutes. A message that waits that long becomes `failed` without being
+published; queue a new one if it still matters. After a reload the entry is
+restored like any unconfirmed send and does not publish by itself; `retry`
+makes it wait again, inside the same 15 minutes. A restored entry that
+reaches the limit stays unconfirmed, because its earlier attempt may have
+arrived; after the limit, `retry` is an ordinary send. Older hosts omit
+`sendWaiting`.
+
+Check `outbox.turnFolderFallback === true` before passing a fourth argument
+to `sendWaiting` for a one-off owner message whose conversation may have lost
+its assigned folder:
+
+```ts
+const { outbox } = ctx.relay.snapshot().session;
+if (outbox?.turnFolderFallback === true && outbox.sendWaiting) {
+  const id = outbox.sendWaiting(input, recovery, active, {
+    missingFolderFallback: { agent, conversation: { channelId, root } },
+  });
+}
+```
+
+Pass the exact local agent membership key and the harness's conversation.
+Omit `root` for a session that works in the whole channel. The message must
+be from the agent's owner, name the agent in its recipients and have access
+to the channel. The host checks those rules on local admission and applies
+the ordinary publication and runner checks. The option follows the message
+ID through device-local outbox retry and turn resume. Use a new opted-in send
+for a new message ID. Other devices and older hosts use ordinary execution.
+
+With an existing assigned folder, Codex uses the usual conversation session.
+Only confirmed absence lets the opted-in message start a fresh Codex session
+in the agent's verified workspace. The original folder assignment and session
+stay available. An opted-in message starts its own turn, so the workspace
+choice cannot apply to a message that steers it. For example, an incident
+plugin can collect evidence after a checkout expires.
+
+Read `errorCode` on the message's local work row for path-free startup
+failures. `assigned-folder-unavailable` means the host could not verify the
+assigned folder. `fallback-workspace-unavailable` means it could not verify
+the agent workspace. `folder-fallback-target-changed` means admission selected
+a different session. `fallback-session-unavailable` means the opted-in turn
+could not start. When the marker is absent, leave actions that require this
+option pending or show the operator how to restore the assigned folder.
+
 ### Customize a thread-title gutter mark
 
 On hosts with `ctx.conversation.registerGutterMark`, a plugin can supply a kind
@@ -574,6 +699,42 @@ visit stay the same. Back and Forward recheck
 access and resolve the link again. Settings resumes an ordinary Channels visit.
 If Settings covered a contributed page, Buzz rechecks the link and preserves the
 page's local state when the same page and route return.
+
+## Quiet agent conversations
+
+A plugin whose conversations are mostly agent output, such as a run channel
+or a review thread, can name them so agents' messages there ask for no
+attention. `ctx.reflect.get("unread")?.quietAgentConversations(contribution)` registers a
+list and returns a remover; disabling the plugin removes it too.
+
+- `conversations({ viewer, communityOrigin })` returns `{ channelId,
+  rootId? }` items: a whole channel, or one thread (its root, replies and
+  subthreads). The host asks once per relay session and again after
+  `subscribe(listener)` calls the listener. The host ignores DMs: agents'
+  messages in a DM always count, even when a list names it.
+- In those conversations, a message written by an agent doesn't count as
+  unread, doesn't show in Activity, doesn't move the channel up in Recent
+  and doesn't notify. People's messages there count and notify as usual,
+  and every row still draws normally.
+- The host decides who is an agent: a sender whose profile says so, or the
+  viewer relaying a message their verified agent wrote (a `relayed-from`
+  tag). An unknown sender counts as a person.
+- `mentionsOfMe()` returns `"quiet"` (default) or `"count"`. With `"count"`,
+  an agent's mention of the viewer still counts as a mention, and its alert
+  still passes **Messages from your agents**. When lists overlap, `"count"`
+  wins.
+- While mentions stay quiet, the viewer's own agents can't mention the viewer
+  there: `send` and `edit` refuse and post nothing. `mentionRefusalHint`
+  (plain text) is added to that refusal, for example to name the setting
+  that makes such mentions count.
+- A message classified as quiet stays quiet after its conversation leaves
+  the list, and a mention that counted keeps counting. **Mark unread** still
+  works on it. The host remembers this per relay session for the messages it
+  still holds: after a restart, or once it drops an old message, an unlisted
+  conversation's messages count like anyone's.
+
+Read `unread` with `ctx.reflect.get`, not `inject`. Older hosts don't provide
+it, and agents' messages there count like anyone's.
 
 ## Speech providers
 
@@ -811,6 +972,21 @@ gives its card the slot and passes `size: "small"` there, and the rules above
 apply. Photos and videos stay out of the rail, above it. Like `SmallCard`,
 this needs Buzz 1.0.16, so set `"minBuzzVersion": "1.0.16"`.
 
+A renderer that draws the host's `FileCard` and passes `onPreview` can add one
+button before Download with `action`, such as Copy for a text file or Show
+files for an archive. The host draws it like Download, and both show on hover
+or keyboard focus. `label` is the button's name and tooltip. For a copy, pass
+`copy` returning the text, and the host writes it and confirms it as every
+copy button does. Otherwise pass `onClick`:
+
+```tsx
+<FileCard {...props} action={{ label: "Copy text", icon: <CopyIcon />, copy: () => text }} />
+<FileCard {...props} action={{ label: "Show files", icon: <FolderIcon />, onClick: showFiles }} />
+```
+
+Check `FileCard.supportsAction` first; a host without it ignores `action`, so
+leave whatever it would replace in your panel.
+
 `ctx.conversation.ui.SmallCard` follows all of these, so drawing it is the
 simplest way to opt in. Pass it `url`, `open` and `dismiss` from your props,
 then `title`, and optionally `caption`, `image` or `icon` for the tile,
@@ -992,6 +1168,31 @@ holds, such as "docs". The host names the workspace's disclosure "Show docs in
 composes the workspace with its chats. Older hosts lack the flag and call the
 content "tasks", and so does this host when `contentLabel` is missing; that
 fallback is deprecated.
+
+## Sidebar row menu items
+
+Use `sidebarRows.register({ version: 1, id, menuItems })` to add actions to
+the sidebar row and channel header `⋯` menus. Buzz calls `menuItems(row)` on
+each render. Return actions with `id`, `label`, `icon` and `onSelect`.
+
+Give related actions a `group` path (outermost first), such as
+`[{ id: "example.export", label: "Export" }]` or
+`[{ id: "example.export", label: "Export" }, { id: "formats", label: "Formats" }]`
+for nested submenus of arbitrary depth. At each level, two or more actions
+sharing a group (directly or in nested groups) form a submenu at the first
+member’s position and use its label. Buzz uses the first descendant icon that
+renders and omits the trigger if all icons fail. Buzz lists Mute first when
+available, then contributions by key, preserving each array's order. Mute uses
+`[{ id: "notifications", label: "Notifications" }]`.
+
+Groups are keyed by parent path and shared across plugins at each level, so
+the same ID under two different parents creates two separate submenus. Prefix
+top-level IDs with your plugin ID unless you want to join another group. Use
+the same ID format as actions and a nonblank label. A group with a single
+action flattens into its enclosing menu, and items with an invalid group path
+stay flat at the top level. Hosts with this feature set
+`sidebarRows.menuGroups === true`. Older hosts ignore `group` and show every
+action flat.
 
 ## Solo drafts
 

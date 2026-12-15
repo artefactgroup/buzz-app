@@ -1,4 +1,5 @@
 import { isTauri } from "@tauri-apps/api/core";
+import { writeClipboardText } from "../../shared/clipboard";
 import type { Context } from "@deepseek-ai/cordis";
 import { Dialog as SharedDialog } from "../../shared/design-system/ui/Dialog";
 import { SearchField } from "../../shared/design-system/ui/SearchField";
@@ -510,7 +511,7 @@ export function createViews(
           data-variant="quiet"
           data-size="sm"
           onClick={() => {
-            void navigator.clipboard?.writeText(value).then(() => {
+            void writeClipboardText(value).then(() => {
               setCopied(true);
               setTimeout(() => setCopied(false), 1500);
             });
@@ -529,7 +530,7 @@ export function createViews(
         type="button"
         className="bm-link-button"
         onClick={() => {
-          void navigator.clipboard?.writeText(listingLink(slug)).then(() => {
+          void writeClipboardText(listingLink(slug)).then(() => {
             setCopied(true);
             setTimeout(() => setCopied(false), 1500);
           });

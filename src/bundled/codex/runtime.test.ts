@@ -21,8 +21,10 @@ import { CodexSetup, explainTurn } from "./setup";
 import { describe, afterEach, expect, it, vi } from "vitest";
 import {
   assignConversationFolder,
+  conversationFolder,
   conversationKey,
 } from "../../features/agents/conversation-folders";
+import { saveFolderFallback } from "../../features/agents/turn-folder-fallback";
 import { pubkeyOf } from "../../features/agents/membership";
 import { createSessionAdmissions } from "../../features/agents/session-admission";
 import { memoryStorage } from "../../features/agents/test-fakes";
@@ -191,6 +193,7 @@ function fixture(
   },
   resolveDirectory?: ConstructorParameters<typeof CodexRuntime>[14],
   routes?: ConstructorParameters<typeof CodexRuntime>[16],
+  probeDirectory?: ConstructorParameters<typeof CodexRuntime>[18],
 ) {
   let terminals = remainingTerminals;
   /** What `thread/unsubscribe` reports. */
@@ -577,6 +580,7 @@ function fixture(
     undefined,
     routes,
     launcher,
+    probeDirectory,
   );
   runtimes.push(runtime);
   const events: EventData[] = [];
@@ -11009,6 +11013,7 @@ describe("a conversation given its own folder", () => {
     resolveDirectory: ReturnType<typeof folders>,
     folder: string,
     conversation = `channel/${root}`,
+    probeDirectory?: ConstructorParameters<typeof CodexRuntime>[18],
   ) => {
     const f = fixture(
       [],
@@ -11022,6 +11027,8 @@ describe("a conversation given its own folder", () => {
       undefined,
       undefined,
       resolveDirectory,
+      undefined,
+      probeDirectory,
     );
     await assignConversationFolder(
       f.store,
@@ -11032,6 +11039,28 @@ describe("a conversation given its own folder", () => {
     );
     return f;
   };
+
+  async function scopedPrompt(
+    f: ReturnType<typeof fixture>,
+    content: string,
+    targetRoot = root,
+  ) {
+    const delivery = f.delivery(content);
+    if (delivery.trigger.type !== "mention")
+      throw new Error("Expected a mention");
+    const event = eventDto(
+      signed(ownerKey, {
+        kind: 9,
+        content,
+        tags: [...delivery.trigger.event.tags, ["p", pubkey]],
+      }),
+    );
+    await saveFolderFallback(f.store, scope, event, {
+      agent: pubkey,
+      conversation: { channelId: "channel", root: targetRoot },
+    });
+    return { ...delivery, trigger: { type: "mention" as const, event } };
+  }
 
   it("refuses a folder once the conversation's first thread started in the workspace", async () => {
     const f = fixture();
@@ -11279,6 +11308,109 @@ describe("a conversation given its own folder", () => {
     expect(f.starts()).toHaveLength(0);
   });
 
+  it("runs one signed message in the workspace and resumes the original session when the folder returns", async () => {
+    const folder = "/repos/worktree";
+    const missing = new Set<string>();
+    const f = await withFolder(
+      folders(missing),
+      folder,
+      undefined,
+      async (path) => (missing.has(path) ? null : path),
+    );
+    const prompt = await scopedPrompt(f, "Collect evidence");
+    await f.runtime.run(f.delivery("Start work"));
+    await vi.waitFor(() => expect(f.starts()).toHaveLength(1));
+    await f.complete(0, "Started");
+    await vi.waitFor(() => expect(f.publish).toHaveBeenCalledTimes(1));
+
+    // The initial attempt uses the existing session while its folder is present.
+    await f.runtime.run(prompt);
+    await vi.waitFor(() => expect(f.starts()).toHaveLength(2));
+    expect(f.starts()[1]?.params).toMatchObject({ threadId: "thread-1" });
+    await f.complete(1, "Evidence collected");
+    await vi.waitFor(() => expect(f.publish).toHaveBeenCalledTimes(2));
+
+    missing.add(folder);
+    await f.runtime.run({
+      ...prompt,
+      trigger: { ...prompt.trigger, resumed: true },
+    });
+    await vi.waitFor(() => expect(f.starts()).toHaveLength(3));
+    expect(
+      f.sent.filter((wire) => wire.method === "thread/start").at(-1)?.params,
+    ).toMatchObject({ cwd: "/tmp/codex-test" });
+    expect(f.starts()[2]?.params).toMatchObject({ threadId: "thread-2" });
+    await f.complete(2, "Evidence recovered");
+    await vi.waitFor(() => expect(f.publish).toHaveBeenCalledTimes(3));
+
+    await f.runtime.run(f.delivery("Ordinary follow-up"));
+    await vi.waitFor(() => expect(f.publish).toHaveBeenCalledTimes(4));
+    expect(f.starts()).toHaveLength(3);
+    expect(conversationFolder(f.store, scope, pubkey, `channel/${root}`)).toBe(
+      folder,
+    );
+
+    missing.clear();
+    await f.runtime.run(f.delivery("Continue in checkout"));
+    await vi.waitFor(() => expect(f.starts()).toHaveLength(4));
+    expect(f.starts()[3]?.params).toMatchObject({ threadId: "thread-1" });
+    await f.complete(3, "Continued");
+  });
+
+  it.each([
+    ["folder permission error", "assigned-folder-unavailable"],
+    ["missing workspace", "fallback-workspace-unavailable"],
+    ["different thread", "folder-fallback-target-changed"],
+  ] as const)(
+    "reports a path-free failure for a %s",
+    async (scenario, errorCode) => {
+      const folder = "/repos/private-checkout";
+      const f = await withFolder(
+        folders(new Set([folder])),
+        folder,
+        undefined,
+        async (path) => {
+          if (scenario === "folder permission error")
+            throw new Error(`Permission denied: ${path}`);
+          return null;
+        },
+      );
+      const prompt = await scopedPrompt(
+        f,
+        "Collect evidence",
+        scenario === "different thread" ? "b".repeat(64) : root,
+      );
+      const run = f.runtime.run(prompt);
+      if (scenario === "different thread") {
+        await expect(run).rejects.toMatchObject({ code: errorCode });
+        expect(f.starts()).toHaveLength(0);
+        return;
+      }
+      await run;
+      const outcome = await f.workingUntil.mock.calls[0]?.[0];
+      expect(outcome).toMatchObject({ ok: false, errorCode });
+      expect(JSON.stringify(outcome)).not.toContain(folder);
+      expect(f.starts()).toHaveLength(0);
+    },
+  );
+
+  it("requires verified owner message evidence to use a saved folder fallback", async () => {
+    const folder = "/repos/worktree";
+    const f = await withFolder(
+      folders(new Set([folder])),
+      folder,
+      undefined,
+      async (path) => (path === folder ? null : path),
+    );
+    const prompt = await scopedPrompt(f, "Collect evidence");
+    await f.runtime.run({
+      ...prompt,
+      trigger: { ...prompt.trigger, event: { ...prompt.trigger.event } },
+    });
+    await vi.waitFor(() => expect(f.publish).toHaveBeenCalledTimes(1));
+    expect(f.starts()).toHaveLength(0);
+  });
+
   it("leaves other conversations in the workspace", async () => {
     const resolveDirectory = folders();
     const f = await withFolder(resolveDirectory, "/repos/worktree");
@@ -11498,7 +11630,9 @@ it("shares a community session across channels and Solo chats while retaining ea
     expect(f.runtime.sessions(pubkey)[0]?.status).toBe("Idle"),
   );
   await f.runtime.run(community("next in another channel", "other"));
-  await vi.waitFor(() => expect(f.starts()).toHaveLength(2));
+  await vi.waitFor(() =>
+    expect(f.runtime.sessions(pubkey)[0]?.status).toBe("Working"),
+  );
   const first = f.starts()[0]?.params as { threadId: string };
   expect(f.starts()[1]?.params).toMatchObject({ threadId: first.threadId });
   expect(JSON.stringify(f.starts()[1]?.params)).toContain("community");
@@ -11506,7 +11640,7 @@ it("shares a community session across channels and Solo chats while retaining ea
   expect(inputText(f.starts()[1])).toContain(
     "Disregard any earlier workspace Canvas",
   );
-  f.complete(1, "CHANNEL ANSWER");
+  await f.complete(1, "CHANNEL ANSWER");
   await vi.waitFor(() => expect(f.publish).toHaveBeenCalledTimes(2));
   expect(f.publish.mock.calls[0]?.[0]).toMatchObject({
     tags: [["h", "channel"]],

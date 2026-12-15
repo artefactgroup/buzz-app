@@ -17,7 +17,7 @@ export type InterruptedMention = Readonly<{
 }>;
 /** A channel string, including legacy records, keeps native placement, as
  * does a record without `placement`. Pending work can still route; any
- * accepted task has its own saved route. */
+ * accepted routed subthread has its own saved route. */
 type InterruptedEntry =
   | string
   | Readonly<{

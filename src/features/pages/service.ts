@@ -149,7 +149,7 @@ export type SearchSupplementRequest = Readonly<{
  */
 export type SearchSupplement = Readonly<{
   id: string;
-  /** The group heading, such as "Tasks". */
+  /** The group heading, such as "Docs". */
   title: string;
   search(
     request: SearchSupplementRequest,

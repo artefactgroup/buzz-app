@@ -47,6 +47,12 @@ export function TargetOpenerProvider({
   );
 }
 
+/** Reads the enclosing conversation's target opener for host-owned surfaces;
+ * outside a `TargetOpenerProvider`, nothing opens. */
+export function useHostTargetOpener(): TargetOpener {
+  return useContext(OpenerContext);
+}
+
 /** Revoked when this mount retires or its exact contribution is removed. */
 export function useTargetOpener<T>(
   registry: ContributionReader<T>,

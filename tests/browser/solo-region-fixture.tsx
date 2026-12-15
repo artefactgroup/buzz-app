@@ -210,8 +210,8 @@ export const soloRegionFixture: BundledPlugin = {
             >
               <button type="button">
                 {independentWorkspaces
-                  ? `${workspace.name} task`
-                  : "Workspace task"}
+                  ? `${workspace.name} item`
+                  : "Workspace item"}
               </button>
             </ui.Workspace>
           ) : null,
@@ -307,7 +307,7 @@ export const soloRegionFixture: BundledPlugin = {
                 : {})}
               {...(nonExpandable ? { expandable: false } : {})}
               {...(teamRowTiles && id === "alpha"
-                ? { tileAttention: "2 tasks need you" }
+                ? { tileAttention: "2 items to review" }
                 : {})}
               selected={selected}
               onSelect={() => {
@@ -322,7 +322,7 @@ export const soloRegionFixture: BundledPlugin = {
                   ? `Toggle ${id} docs`
                   : teamRowNonExpandable
                     ? `Toggle ${id} cases`
-                    : `Toggle ${id} tasks`
+                    : `Toggle ${id} items`
               }
               onToggle={() => setExpanded(!expanded)}
               {...(teamRowReadOnly
@@ -387,7 +387,7 @@ export const soloRegionFixture: BundledPlugin = {
                   ? "Linked doc"
                   : teamRowNonExpandable
                     ? "Open case"
-                    : "Channel task"}
+                    : "Channel item"}
               </button>
               {loggingCall && <input aria-label="Call summary" />}
             </ui.ChannelGroup>

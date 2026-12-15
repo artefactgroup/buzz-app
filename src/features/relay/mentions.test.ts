@@ -145,8 +145,8 @@ function setup(
       assert(live, "setup(_, true) subscribes a live stream");
       return live;
     },
-    setRoster: (keys: readonly string[]) => {
-      currentRoster = roster(relay, "c", keys, 1700000001);
+    setRoster: (keys: readonly string[], time = 1700000001) => {
+      currentRoster = roster(relay, "c", keys, time);
     },
     lagReplica: () => {
       replicaRoster = currentRoster;
@@ -682,6 +682,67 @@ it("publishes roster changes even when channel names/previews are unchanged and 
   ).toThrow(/no longer/);
   expect(h.sign).not.toHaveBeenCalled();
 });
+it.each(["stream", "system"])(
+  "addresses members in a %s without navigation discovery and fences revocation at publication and retry",
+  async (channelType) => {
+    const h = setup(false, true);
+    h.live().state({ status: "connected", routes: [] });
+    const meta = metadata(relay, "c", "Work", undefined, [
+      ["t", channelType],
+      ["private"],
+    ]);
+    const members = (keys: string[], time: number) => {
+      h.setRoster(keys, time);
+      h.live().receive([roster(relay, "c", keys, time)]);
+    };
+    const everyone = [viewer.pubkey, honey.pubkey];
+    await h.members(everyone, 1700000000, relay, meta);
+    expect(h.session.channels.get?.("c")?.members).toEqual(
+      [...everyone].sort(),
+    );
+    expect(
+      h.session.channels.list().channels.some(({ id }) => id === "c"),
+    ).toBe(channelType !== "system");
+    const id = h.session.messages.send("c", "@Honey help", [honey.pubkey]);
+    await vi.waitFor(() => expect(h.publish).toHaveBeenCalledOnce());
+    expect(h.publish.mock.calls[0]?.[0]).toMatchObject({
+      id,
+      kind: 9,
+      tags: expect.arrayContaining([
+        ["h", "c"],
+        ["p", honey.pubkey],
+      ]),
+    });
+
+    // Both viewer and recipient revocation must still fence an admitted send.
+    for (const [index, removed] of [honey.pubkey, viewer.pubkey].entries()) {
+      const remaining = everyone.filter((key) => key !== removed);
+      h.hold();
+      const pending = h.session.messages.send("c", "@Honey follow up", [
+        honey.pubkey,
+      ]);
+      await vi.waitFor(() => expect(h.sign).toHaveBeenCalledTimes(2 + index));
+      try {
+        members(remaining, 1700000001 + index * 2);
+      } finally {
+        h.release();
+      }
+      const delivery = () =>
+        h.session.outbox?.snapshot().find((item) => item.event.id === pending);
+      await vi.waitFor(() => expect(delivery()?.delivery).toBe("failed"));
+      expect(h.publish).toHaveBeenCalledOnce();
+      expect(() =>
+        h.session.messages.send("c", "@Honey", [honey.pubkey]),
+      ).toThrow();
+      h.session.messages.retry(pending);
+      await flush();
+      expect(delivery()?.delivery).toBe("failed");
+      expect(h.publish).toHaveBeenCalledOnce();
+      members(everyone, 1700000002 + index * 2);
+    }
+  },
+);
+
 it("membership loss while signing blocks publication; retry checks again without silently replacing the recipient", async () => {
   const h = setup();
   await h.members();

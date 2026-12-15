@@ -199,6 +199,49 @@ for (const variant of variants) {
   });
 }
 
+// Browsers have no caret position between a line break and an uneditable
+// node. Without the editor's separator, the caret before a mention that starts
+// a line sits on the line above in WebKit and after the mention in Chromium.
+test("the caret moves, types and deletes before a mention that starts a line", async ({
+  page,
+}) => {
+  await page.goto("/tests/fixtures/mentions.html");
+  await page.evaluate(() => window.mentionFixture.releaseProfiles());
+  const key = await page.evaluate(() => window.mentionFixture.first);
+  const input = page.getByRole("textbox", { name: "Message #General" });
+  await input.click();
+  await page.keyboard.type("line one");
+  await page.keyboard.press("Shift+Enter");
+  await page
+    .getByRole("button", { name: "Mention a member", exact: true })
+    .click();
+  await page
+    .getByRole("button")
+    .and(page.locator(`[data-mention-choice="${key}"]`))
+    .click();
+  await page.evaluate(() => new Promise(requestAnimationFrame));
+  await expect(input).toHaveJSProperty("value", "line one\n@Honey ");
+
+  const caret = (offset) =>
+    input.evaluate((el, at) => el.setSelectionRange(at, at), offset);
+  await caret(8);
+  await input.press("ArrowRight");
+  await expect(input).toHaveJSProperty("selectionStart", 9);
+  await input.press("ArrowLeft");
+  await expect(input).toHaveJSProperty("selectionStart", 8);
+
+  await caret(15);
+  await input.press("ArrowLeft");
+  await expect(input).toHaveJSProperty("selectionStart", 9);
+  await page.keyboard.type("X");
+  await expect(input).toHaveJSProperty("value", "line one\nX@Honey ");
+  await input.press("Backspace");
+  await expect(input).toHaveJSProperty("value", "line one\n@Honey ");
+  await expect(input).toHaveJSProperty("selectionStart", 9);
+  await input.press("Backspace");
+  await expect(input).toHaveJSProperty("value", "line one@Honey ");
+});
+
 // Only browser paint can prove nested fills remain visible on the real composer.
 // WebKit paints list markers and their indent apart from the selected text.
 test("selecting a list paints its text, not boxes around its markers", async ({

@@ -774,6 +774,25 @@ it("an accepted but unconfirmed request fails instead of presenting the new stat
   expect(fixture.published).toHaveLength(1);
   expect(archives.state(target.pubkey)).toBe("not-archived");
 });
+it("confirms from its own read even when another read starts right after it settles", async () => {
+  const fixture = archiveRelay(viewer, relay, [attested(target, viewer)]);
+  const archives = writable(fixture);
+  const outcome = archives.request("archive", target.pubkey);
+  // A consumer that rereads on every ready snapshot, as a notice does after a
+  // reconnect: its read starts after the confirmation read, before the check.
+  let started = 0;
+  const unsubscribe = archives.subscribe(() => {
+    if (archives.snapshot().status === "ready" && !started++)
+      queueMicrotask(() => void archives.refresh());
+  });
+  try {
+    await expect(outcome).resolves.toBeUndefined();
+  } finally {
+    unsubscribe();
+  }
+  expect(started).toBeGreaterThan(0);
+  expect(fixture.published).toHaveLength(1);
+});
 it("offers no writer without an archive authority", () => {
   const fixture = archiveRelay(viewer, relay);
   const { archiveAuthority: _, ...transport } = fixture.transport;

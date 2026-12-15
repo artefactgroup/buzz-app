@@ -261,6 +261,7 @@ function renderers() {
     },
     relay: {},
     agents: { addTool: () => {} },
+    effect: () => () => {},
     inject: () => {},
     provide: () => {},
   } as never);

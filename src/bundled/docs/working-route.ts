@@ -1,6 +1,8 @@
 import type { Context } from "../../plugins/author";
 import { UUID, PUBKEY, docAddress } from "./model";
 import { communityOrigin } from "./links";
+export const MAX_QUERY_LENGTH = 512;
+
 export type DocumentView = {
   edit?: boolean;
   dialog?: "share" | "history" | "link" | "delete";
@@ -56,7 +58,7 @@ export function workingRoute(value: unknown): WorkingRoute | undefined {
     return;
   if (
     row.query !== undefined &&
-    (typeof row.query !== "string" || row.query.length > 512)
+    (typeof row.query !== "string" || row.query.length > MAX_QUERY_LENGTH)
   )
     return;
   for (const key of ["edit", "trash", "shared"]) {

@@ -594,6 +594,25 @@ it("offers the handle's settings, checking the turn before each call", () => {
   expect(settings.get).not.toHaveBeenCalled();
 });
 
+it("answers routed-subthread checks under the current and deprecated names", () => {
+  const memories = async () => ({ entries: [], partial: false });
+  for (const agent of [
+    {
+      pubkey: "agent",
+      isRoutedSubthread: (_c: string, r: string) => r === "a",
+    },
+    { pubkey: "agent", isTaskThread: (_c: string, r: string) => r === "a" },
+  ]) {
+    const client = appClient(agent as unknown as AgentHandle, {
+      read: vi.fn(),
+      memories,
+    });
+    expect(client.isRoutedSubthread?.("c", "a")).toBe(true);
+    expect(client.isTaskThread?.("c", "a")).toBe(true);
+    expect(client.isRoutedSubthread?.("c", "b")).toBe(false);
+  }
+});
+
 it("forwards workspace discovery and one-use filing only while the app client is live", async () => {
   let live = true;
   const file = vi.fn(async () => {});

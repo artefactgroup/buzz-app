@@ -22,8 +22,8 @@ const scope = { viewer: "a".repeat(64), communityOrigin: "wss://relay.test" };
 const target = (overrides: object = {}) => ({
   version: 1 as const,
   kind: "page" as const,
-  pluginId: "example.tasks",
-  pageId: "task",
+  pluginId: "example.docs",
+  pageId: "doc",
   scope,
   ...overrides,
 });
@@ -31,15 +31,15 @@ const supplement = (
   search: RegisteredSearchSupplement["search"],
   subscribe?: RegisteredSearchSupplement["subscribe"],
 ): RegisteredSearchSupplement => ({
-  key: "example.tasks/tasks",
-  pluginId: "example.tasks",
+  key: "example.docs/docs",
+  pluginId: "example.docs",
   revision: "one",
-  id: "tasks",
-  title: "Tasks",
+  id: "docs",
+  title: "Docs",
   search,
   ...(subscribe ? { subscribe } : {}),
 });
-const hasPage = (page: PageTarget) => page.pageId === "task";
+const hasPage = (page: PageTarget) => page.pageId === "doc";
 
 it("keeps only rows that open the plugin's own page in this scope", async () => {
   expect(SUPPLEMENT_LIMIT).toBe(8);
@@ -94,7 +94,7 @@ it("keeps only rows that open the plugin's own page in this scope", async () => 
     ["Release", "Second"],
   ]);
   expect(read).toBe(false);
-  expect(answer?.rows[0]?.key).toBe("example.tasks/tasks/one");
+  expect(answer?.rows[0]?.key).toBe("example.docs/docs/one");
   expect(answer?.status).toBe("Keep typing to narrow it.");
   expect(warn).toHaveBeenCalledOnce();
 });
@@ -222,7 +222,7 @@ it("counts an answer that never comes as failed, and leaves a prompt one alone",
         requests.push(request);
         return new Promise<SearchSupplementResult>(() => {});
       }),
-      key: "example.tasks/silent",
+      key: "example.docs/silent",
       id: "silent",
     };
     const prompt = supplement(() => ({ items: [] }));
@@ -481,7 +481,7 @@ it("keeps rows in place but stops them opening as soon as the data changes", asy
   const entry = supplement(
     () =>
       ++calls === 1
-        ? { items: [{ id: "task", label: "Release", target: target() }] }
+        ? { items: [{ id: "doc", label: "Release", target: target() }] }
         : new Promise((resolve) => (answer = resolve)),
     (listener) => {
       changed = listener;
@@ -495,7 +495,7 @@ it("keeps rows in place but stops them opening as soon as the data changes", asy
   await waitFor(() => expect(result.current[0]?.rows).toHaveLength(1));
   const before = result.current[0];
   expect(before?.current()).toBe(true);
-  // The task was archived: the notice alone retires the answer shown.
+  // The doc was archived: the notice alone retires the answer shown.
   changed();
   expect(before?.current()).toBe(false);
   await waitFor(() => expect(calls).toBe(2));
@@ -529,7 +529,7 @@ it.each([
           else {
             answers.push(() => {});
             resolve({
-              items: [{ id: "task", label: "Release", target: target() }],
+              items: [{ id: "doc", label: "Release", target: target() }],
             });
           }
         }),

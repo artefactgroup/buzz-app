@@ -406,10 +406,10 @@ it("retires pending profile reads before reconnect and fences cache clear/dispos
 
 it("promotes a queued background profile read when foreground demand joins it", async () => {
   const wire = scriptedTransport(user.pubkey, keypair().pubkey);
-  const reader = createRelayReader(wire.transport);
+  const reader = createRelayReader(wire.transport, { backgroundReads: 1 });
   const directory = createProfileDirectory(reader.reader);
   try {
-    // Unrelated background work holds the reader's only background slot.
+    // Unrelated background work holds this reader's only background slot.
     const held = reader.reader.read([{ kinds: [3], limit: 1 }], {
       priority: "background",
     });

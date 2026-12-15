@@ -122,15 +122,15 @@ if that desktop app is up and running.
   to the main sidebar.
 - **Threads and tabs**: threads, Canvas, profiles and link panels open by default
   as a sheet over the conversation's message box; Back or **X** closes it (on a
-  page such as a task page, only **X** does: Back leaves the page). **Move to
+  plugin page with its own conversation, only **X** does: Back leaves the page). **Move to
   side panel** on the sheet moves its content into a tab on the right. To open them as tabs
   instead, set **Settings → Appearance → Open threads in** to **Side pane** or
   **Main pane**. A thread opened from the side pane, as from a link in a thread
   or canvas there or from **Pinned messages**, opens as a tab in its channel's
   side pane, not as a sheet, and a sheet already open stays. A link in a
   conversation to a thread in another channel opens that thread over the
-  conversation you are in. A page with a conversation of its own, such as a
-  task's, shows its threads, and messages it opens, in a sheet over its own
+  conversation you are in. A page with a conversation of its own, such as one a
+  plugin adds, shows its threads, and messages it opens, in a sheet over its own
   message box, so you stay on the page. A thread another page opens, such as
   a plugin's link to a message, returns you to that page when you close it.
   The channel's name at the top of a thread shown
@@ -181,7 +181,8 @@ if that desktop app is up and running.
   groups:
   - **Community**: **Profile**, **Local settings** (community address,
     repositories folder, cache, **New Solo chats** lifetime), **Mobile app**
-    (or **Pair mobile**) and **Leave or remove**.
+    (or **Pair mobile**) and **Leave or remove**. Mobile pairing is built into
+    Settings and also available in **Personal space**.
   - **Community admin**: **Membership** for owners and admins.
   - **Buzz**: **Identity**, **Security** (desktop only), **Appearance**,
     **Notifications**, **Shortcuts**, **Agent setup**, **Decisions API**,
@@ -301,6 +302,13 @@ if that desktop app is up and running.
   Click the mark to show its title rows inline. Click the mark again or press
   Escape to close the rows.
   Command- or Control-click a single mark to open it directly.
+  With **Gutter marks**, newly arriving messages briefly pop out beside their
+  mark (in full when short, or as a two-line preview when longer or with
+  attachments) before tucking back into the mark. Hover or focus the card or
+  mark to pause dismissal silently, click an item to open it, click the mark to
+  show its rows inline, or press Escape to dismiss it. Arrivals settle straight
+  into their mark when you are scrolled up, the window is unfocused, or history
+  is loading.
   Messages with screenshots or files can also be shown as compact rows; open
   the thread to view the message and its attachments.
   Ask an agent, in a request or a standing instruction, to post a message as
@@ -316,6 +324,9 @@ if that desktop app is up and running.
   renders inline inside that community.
 - **Web links.** Right-click a link in a message to open or copy it. When a
   plugin offers a panel action, it appears below **Copy link**.
+  Some web links, such as GitHub pages and apps, open in a Buzz panel. Turn on
+  **Settings → Appearance → Open links in your browser** to open them in your
+  default browser instead; Buzz message links still open in Buzz.
 - **Pins.** **Pin to channel** (**Pin to DM** in a DM) in a message's More
   menu adds it to the pin list, up to 250. Open **Channel actions → View
   pinned messages** to see the Pinned tab. The header pin appears when the
@@ -329,7 +340,8 @@ if that desktop app is up and running.
   plugin offers a panel action, it appears below **Copy link**. Attach files by
   pasting or dragging them in. Audio files (WAV, MP3, FLAC, M4A and others)
   convert to AAC `.m4a` and play inline; the original file isn't kept.
-  Markdown formats as you type.
+  Markdown formats as you type. Backspace on an empty last line of a quote
+  makes it a plain line.
   **Settings → Appearance → Disable formatting while typing** leaves the
   Markdown as plain characters until you send and hides the formatting toolbar.
   An emoticon typed as its own word, such as `:D`, `;)` or `<3`, becomes its
@@ -396,7 +408,9 @@ if that desktop app is up and running.
   action, such as a **+** button, to a workspace or Solo channel heading,
   **⋯** offers it too, even when the button is hidden.
   Plugins can add actions after **View channel details** in a Solo channel’s
-  **⋯** menu.
+  **⋯** menu. In a conversation’s sidebar and header menus, plugins can group
+  related actions into submenus; when a plugin adds actions to the notifications
+  group, **Mute** appears inside a **Notifications** submenu with them.
 - **Draft titles.** A plugin can show a workspace and parent in its draft title.
   These labels describe the draft. They do not set its destination.
   Open **Chat settings and draft location** to read the full path.
@@ -440,7 +454,9 @@ if that desktop app is up and running.
 - **GitHub code links.** A link to a file on github.com shows the file's name,
   and opening it shows the whole file highlighted in a side panel. A line or
   range link (`#L42-L60`) also gets a card with those lines under the message.
-  Private files need the `gh` CLI signed in (desktop only).
+  Private files need the `gh` CLI signed in (desktop only). Turn off
+  **Settings → Plugins → GitHub → Links → Show GitHub cards** to hide those
+  preview cards on this device; links stay clickable.
 
 - **Video speed.** The speed control opens a menu of playback speeds.
   Option-click (Alt-click) it to toggle the speed instead of picking from the
@@ -733,6 +749,15 @@ one only if you trust its author with your account and your computer. An optiona
 publishers and can include plugins you sign with your own Buzz identity. Manage
 the policy with `buzzodz plugin trust`. Blocked plugins stay listed with the reason.
 
+A plugin can make agents' messages quiet in the conversations it names, such
+as task threads. There, an agent's message doesn't count as unread, doesn't
+show in Activity, doesn't move the channel up in Recent and doesn't notify.
+People's messages count as usual, and DMs are never quiet. The plugin decides
+whether an agent's mention of you there still counts. While such mentions stay
+quiet, your own agents can't mention you there, and they are told to ask
+another way. A message that went quiet stays quiet if its conversation leaves
+the list, until Buzz restarts. **Mark unread** still works on it.
+
 ## Docs
 
 Docs is a bundled plugin for live Markdown documents shared with people and
@@ -741,6 +766,11 @@ plugins**, then open it from the dock. Auto-save waits until you pause typing.
 You can keep editing while a save is in progress. If a save fails, use Retry save.
 Unsaved drafts survive browsing within the connected session and are cleared
 when you restart the app.
+
+Beside Search, choose **Grid view** for previews or **List view** for compact
+rows. Docs remembers your choice on this device. In narrow panes, select the
+magnifying glass to search. Clear the query and press Escape or click outside
+the field to bring back the view controls.
 
 Docs supports up to 256 KiB of Markdown per save, subject to the community's
 relay limit. The Doc's top bar warns at 90% and autosave continues. Open the
@@ -868,11 +898,12 @@ the decision; agents can read recent decisions with `smart_routing_log`.
   **Acknowledge** and **Resolve** on a PagerDuty incident, which run as you
   through the community's sign-in server. Where a community runs a webhook
   gateway, the **Webhooks** page lists them, and its **Create a webhook**
-  keyboard shortcut creates one and shows its URL. Open a webhook you own to
-  edit its expressions, reset its signing secret or delete it. The **Webhooks**
-  button in a channel's header chooses which integrations post there and
-  filters them. Both need Buzz desktop, and creating a webhook needs the
-  community to have a sign-in server.
+  keyboard shortcut creates one and shows its URL. In **Advanced formatting**,
+  preview a **Message data expression** with a sample payload before creating
+  the webhook. Open a webhook you own to edit its expressions, reset its
+  signing secret or delete it. The **Webhooks** button in a channel's header
+  chooses which integrations post there and filters them. Both need Buzz
+  desktop, and creating a webhook needs the community to have a sign-in server.
 
 ## Troubleshooting
 

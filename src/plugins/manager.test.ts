@@ -10,8 +10,12 @@ import {
 import { PagesService } from "../features/pages/service";
 import type { PluginStorage } from "./storage";
 import type { StorageResult } from "./types";
+import { pluginInstalled } from "./installation-status";
 
-const ready = (enabled = true, paused = false): StorageResult => ({
+const ready = (
+  enabled = true,
+  paused = false,
+): Extract<StorageResult, { status: "ready" }> => ({
   status: "ready",
   externalPluginsPaused: paused,
   catalog: {
@@ -279,6 +283,31 @@ it("deletes a plugin only once what it protects has been released", async () => 
   stop();
   await plugins.change("remove", "example");
   expect(release).toHaveBeenCalledTimes(2);
+});
+
+it("distinguishes a disabled installation from a confirmed uninstall", async () => {
+  const enabled = { ...ready(true, true), externalPluginsPaused: false };
+  const { plugins, root, installation } = harness({
+    getCatalog: vi.fn(async () => enabled),
+    changePlugin: vi.fn(async () => ready(false, true)),
+  });
+  expect(pluginInstalled(root, "example")).toBeUndefined();
+  await vi.advanceTimersByTimeAsync(0);
+  await plugins.change("disable", "example");
+  expect(pluginInstalled(root, "example")).toBe(true);
+
+  vi.mocked(installation.changePlugin).mockRejectedValueOnce(
+    new Error("Write failed"),
+  );
+  expect(await plugins.change("remove", "example")).toBe(false);
+  expect(pluginInstalled(root, "example")).toBe(true);
+
+  vi.mocked(installation.changePlugin).mockResolvedValueOnce({
+    ...enabled,
+    catalog: { ...enabled.catalog, plugins: [] },
+  });
+  expect(await plugins.change("remove", "example")).toBe(true);
+  expect(pluginInstalled(root, "example")).toBe(false);
 });
 
 it("holds other plugin edits until a delete's release and delete finish", async () => {

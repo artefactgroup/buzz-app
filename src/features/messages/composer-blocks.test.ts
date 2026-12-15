@@ -287,6 +287,30 @@ it("lifts out of a list item or blockquote when Backspace starts at offset 0", (
   expect(unquoted?.doc.toJSON()).toEqual(
     doc.create(null, prose("hi")).toJSON(),
   );
+
+  // A new empty last line leaves the quote as a plain line.
+  const withBlank = doc.create(
+    null,
+    blockquote.create(null, [prose("one"), paragraph.create()]),
+  );
+  const secondLine = 2 + prose("one").nodeSize;
+  const exited = run(at(withBlank, secondLine), composerJoinBackward);
+  expect(exited?.doc.toJSON()).toEqual(
+    doc
+      .create(null, [blockquote.create(null, prose("one")), paragraph.create()])
+      .toJSON(),
+  );
+
+  // A later line with text joins the line above instead of leaving the quote,
+  // so repeated Backspace never toggles it in and out.
+  const twoLines = doc.create(
+    null,
+    blockquote.create(null, [prose("one"), prose("two")]),
+  );
+  const joined = run(at(twoLines, secondLine), composerJoinBackward);
+  expect(joined?.doc.toJSON()).toEqual(
+    doc.create(null, blockquote.create(null, prose("onetwo"))).toJSON(),
+  );
 });
 
 it("deletes a blank line above a heading or code block without stripping its format", () => {

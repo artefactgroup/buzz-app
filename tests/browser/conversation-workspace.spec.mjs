@@ -891,7 +891,7 @@ test.describe("reply hold", () => {
     await select(page, { channelId: "alpha" });
     await expect(alpha).toHaveJSProperty("value", "Alpha saved");
 
-    // A denied target shows no composer; another task never sees the text.
+    // A denied target shows no composer; another item never sees the text.
     await hold(page, true);
     await alpha.fill("Unconfirmed");
     await select(page, { channelId: "revoked" });
@@ -901,12 +901,12 @@ test.describe("reply hold", () => {
     await expect(
       page.locator("form[data-message-composer]:visible"),
     ).toHaveCount(0);
-    await select(page, { channelId: "alpha", task: "other" });
+    await select(page, { channelId: "alpha", item: "other" });
     await expect(alpha).toHaveJSProperty("value", "");
     await expect(sendButton(page)).toBeDisabled();
     await hold(page, false);
     await expect(alpha).toHaveJSProperty("value", "Alpha saved");
-    // The original task gets it back when it holds again.
+    // The original item gets it back when it holds again.
     await hold(page, true);
     await select(page, { channelId: "alpha" });
     await expect(alpha).toHaveJSProperty("value", "Unconfirmed");

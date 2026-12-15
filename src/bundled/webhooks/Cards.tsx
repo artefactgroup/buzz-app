@@ -1,4 +1,10 @@
-import { useId, useState, type ReactNode } from "react";
+import {
+  createContext,
+  useContext,
+  useId,
+  useState,
+  type ReactNode,
+} from "react";
 import { Badge } from "../../shared/design-system/ui/Badge";
 import { ActionButton } from "./ActionButton";
 import {
@@ -44,10 +50,13 @@ const cardIcons: Record<
   datadog: { light: datadogIcon, dark: datadogDarkIcon },
 };
 
+const PreviewMode = createContext(false);
+
 function LinkedText({ text, url }: { text: string; url?: string | undefined }) {
+  const preview = useContext(PreviewMode);
   return url ? (
     <a
-      href={url}
+      href={preview ? undefined : url}
       title={new URL(url).hostname}
       target="_blank"
       rel="noopener noreferrer"
@@ -276,6 +285,7 @@ function LayoutBlock({
   message: Message;
   run?: RunUserAction | undefined;
 }) {
+  const preview = useContext(PreviewMode);
   switch (block.type) {
     case "header":
       return (
@@ -306,7 +316,7 @@ function LayoutBlock({
                 // biome-ignore lint/suspicious/noArrayIndexKey: Actions have no identity beyond position.
                 key={index}
                 className={styles.action}
-                href={item.url}
+                href={preview ? undefined : item.url}
                 title={new URL(item.url).hostname}
                 target="_blank"
                 rel="noopener noreferrer"
@@ -319,6 +329,7 @@ function LayoutBlock({
                 key={index + JSON.stringify(item.action)}
                 id={`${message.id}:${JSON.stringify(item.action)}`}
                 revision={message.editId ?? message.id}
+                preview={preview}
                 label={item.label}
                 name={`${item.label} ${item.target}`}
                 run={run && (() => run(message, item.action))}
@@ -355,4 +366,41 @@ export function layoutMessage(run?: RunUserAction) {
       </CardFrame>
     );
   };
+}
+
+const PreviewLayout = layoutMessage();
+
+export function CardPreview({ messageData }: { messageData: string }) {
+  const message: Message = {
+    id: "preview",
+    channelId: "",
+    authorId: "",
+    content: "",
+    createdAt: 0,
+    attachments: [],
+    mentions: [],
+    reactions: [],
+    replyCount: 0,
+    participants: [],
+    messageData,
+  };
+  const Card = parseCardLayout(message)
+    ? PreviewLayout
+    : parseIncidentMessage(message)
+      ? PagerDutyMessage
+      : parseMonitorMessage(message)
+        ? DatadogMessage
+        : undefined;
+  if (!Card)
+    return (
+      <p className={styles.help}>
+        This sample didn’t produce a supported card. Check the schema, version
+        and payload.
+      </p>
+    );
+  return (
+    <PreviewMode value={true}>
+      <Card message={message} />
+    </PreviewMode>
+  );
 }

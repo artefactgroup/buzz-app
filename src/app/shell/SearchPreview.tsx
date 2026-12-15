@@ -14,6 +14,7 @@ import {
   withMentionedIds,
 } from "../../features/messages/PreviewText";
 import { termMatches } from "../../features/search/snippet";
+import { threadReference } from "../../features/relay/thread-reference";
 import { SEARCH_DEBOUNCE_MS } from "../../shared/search-debounce";
 import { formatItemTimestamp } from "../../shared/datetime";
 import { Avatar } from "../../shared/design-system/ui/Avatar";
@@ -31,6 +32,7 @@ export type PeekTarget =
       authorId: string;
       text: string;
       mentioned: PreviewMentions;
+      threadRootId?: string | undefined;
     }
   | { kind: "channel"; channelId: string; about?: string | undefined }
   | { kind: "person"; pubkey: string };
@@ -46,6 +48,7 @@ type Line = {
   createdAt: number;
   text: string;
   mentioned: PreviewMentions;
+  threadRootId?: string | undefined;
 };
 
 /** The pause on a row before its preview reads anything, so moving through
@@ -87,6 +90,7 @@ function linesOf(events: readonly { [key: string]: unknown }[]): Line[] {
     };
     const channelId = event.tags.find(([name]) => name === "h")?.[1];
     if (!channelId || !SEARCH_KINDS.includes(event.kind)) return [];
+    const root = threadReference(event)?.rootId;
     return [
       {
         id: event.id,
@@ -95,6 +99,7 @@ function linesOf(events: readonly { [key: string]: unknown }[]): Line[] {
         createdAt: event.created_at,
         text: searchText(event) || "Attachment",
         mentioned: eventMentions(event),
+        ...(root ? { threadRootId: root } : {}),
       },
     ];
   });
@@ -154,6 +159,7 @@ async function readLines(
         createdAt: target.createdAt,
         text: target.text,
         mentioned: target.mentioned,
+        threadRootId: target.threadRootId,
       },
       ...later,
     ];
@@ -298,6 +304,7 @@ export function SearchPreview({
             createdAt: message.createdAt,
             text: message.text,
             mentioned: message.mentioned,
+            threadRootId: message.threadRootId,
           },
         ].filter(readable)
       : []);
@@ -316,6 +323,7 @@ export function SearchPreview({
           reactions: [],
           replyCount: 0,
           participants: [],
+          ...(line.threadRootId ? { threadRootId: line.threadRootId } : {}),
         }}
         bodyContent={
           <div className="search-peek-text text-message">
@@ -334,6 +342,7 @@ export function SearchPreview({
           name: nameOf(line.authorId, line.channelId),
         }}
         references={session}
+        scope={session.scope}
         viewer={session.viewer}
         media={session.media}
         onOpenLink={() => false}

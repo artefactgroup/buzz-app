@@ -1,5 +1,4 @@
 import type { Context } from "@deepseek-ai/cordis";
-
 // Contribution services observe readiness without access to plugin management.
 declare module "@deepseek-ai/cordis" {
   interface Context {

@@ -21,6 +21,7 @@ import {
 } from "./destination";
 import { purgeCommunityDeviceState, type PurgeFailure } from "./device-state";
 import { fetchCommunityPresentation } from "./community-icon";
+import type { QuietAgentRegistry } from "../relay/quiet-agents";
 import {
   emptySync,
   enqueue,
@@ -110,6 +111,7 @@ export function createCommunities(
   localAgents?: LocalAgentSource,
   verifyStored?: ReadTransport["verifyStored"],
   askAgain?: (relay: string) => Promise<void>,
+  quietAgents?: QuietAgentRegistry,
 ) {
   const connect = live
     ? (id: string, signal: AbortSignal) =>
@@ -244,6 +246,7 @@ export function createCommunities(
         localAgents,
         verifyStored,
         askAgain,
+        quietAgents,
       );
       sessions.set(id, session);
       sessionScopes.set(id, scope);

@@ -809,8 +809,6 @@ fn bundled_manifests_for(gateway: Option<&gateway::Native>) -> Vec<Manifest> {
         serde_json::from_str(include_str!("../../../src/bundled/huddles/manifest.json"))
             .expect("huddles manifest"),
         builderlab,
-        serde_json::from_str(include_str!("../../../src/bundled/pairing/manifest.json"))
-            .expect("valid pairing manifest"),
         serde_json::from_str(include_str!("../../../src/bundled/diffs/manifest.json"))
             .expect("bundled diffs manifest"),
         webhooks,
@@ -946,7 +944,6 @@ fn enabled_by_default(id: &str) -> bool {
             | "buzz.github"
             | "buzz.bestie"
             | "buzz.watching"
-            | "buzz.pairing"
             | "buzz.inbox"
             | "buzz.scheduled"
             | "buzz.repos"
@@ -977,7 +974,9 @@ fn is_bundled(id: &str) -> bool {
     bundled_manifests().iter().any(|manifest| manifest.id == id)
 }
 fn is_reserved(id: &str) -> bool {
-    BUILT_IN.contains(&id)
+    // Settings owns this ID now, and older releases still bundle it.
+    id == "buzz.pairing"
+        || BUILT_IN.contains(&id)
         || is_bundled(id)
         || RETIRED_INSTALLS.iter().any(|(old_id, _)| *old_id == id)
         || is_org_bundled(id)
@@ -2585,9 +2584,12 @@ mod tests {
     }
 
     #[test]
-    fn retired_install_ids_are_reserved_so_they_cannot_be_installed_again() {
-        for (old_id, _) in super::RETIRED_INSTALLS {
-            assert!(super::is_reserved(old_id));
+    fn retired_plugin_ids_cannot_be_installed_from_folders_or_artifacts() {
+        for old_id in super::RETIRED_INSTALLS
+            .iter()
+            .map(|&(id, _)| id)
+            .chain(["buzz.pairing"])
+        {
             let release = Release {
                 bytes: serde_json::to_vec(&serde_json::json!({
                     "manifest": { "id": old_id, "name": "Retired", "apiVersion": 1 },
@@ -2620,7 +2622,7 @@ mod tests {
                 .unwrap()
                 .plugins
                 .iter()
-                .all(|plugin| plugin.manifest.id != *old_id));
+                .all(|plugin| plugin.manifest.id != old_id));
             assert!(
                 !manager.storage_root().join("registry.json").exists()
                     || !fs::read_to_string(manager.storage_root().join("registry.json"))

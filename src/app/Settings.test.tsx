@@ -1483,7 +1483,6 @@ it("keeps grouped cards available without a selected community", () => {
   const { cards } = registry([
     card("hosted", "Hosted communities", "Communities"),
     card("groups", "Personal groups"),
-    { ...card("mobile", "Pair mobile"), personal: true },
   ]);
   const noCommunityState = { ...communityState, selected: null };
   render(
@@ -1514,7 +1513,7 @@ it("keeps grouped cards available without a selected community", () => {
   expect(screen.queryByRole("button", { name: "Personal groups" })).toBeNull();
   // Personal-space pairing collects its own address and has no community.
   fireEvent.click(screen.getByRole("button", { name: "Pair mobile" }));
-  expect(screen.getByText("Pair mobile body")).toBeVisible();
+  expect(screen.getByRole("heading", { name: "Pair mobile" })).toBeVisible();
 });
 
 it("shows administration only within a selected community", () => {

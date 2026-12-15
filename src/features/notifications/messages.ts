@@ -168,6 +168,9 @@ export function bindMessageNotifications(
           message.channelId,
           message.messageId,
         );
+        // Nor does an agent where a plugin made agents quiet, apart from a
+        // mention of the viewer it still counts.
+        if (owned.quietAgentIncoming(message, !!attention.mentioned)) continue;
         // A reply whose conversation lookup is pending may become thread
         // attention; admission waits until the lookup decides it.
         const category =
@@ -186,12 +189,28 @@ export function bindMessageNotifications(
           soloReply === "reply"
         )
           continue;
+        // Where a plugin made agents quiet, a relayed message is the verified
+        // agent's: the viewer's own relay reaches here only as that agent's
+        // counted mention. Elsewhere it stays the signer's, as before. An
+        // attestation can verify while the alert waits, so each check asks
+        // again.
+        const author = () =>
+          owned.quietRelayedAgent(message) ?? message.authorId;
+        const senders = new Map<string, () => MessageSender | "wait">();
+        const check = (id: string) => {
+          let read = senders.get(id);
+          if (!read) {
+            read = messageSender(owned.profiles, id, viewer, () =>
+              notifications.revalidate(),
+            );
+            senders.set(id, read);
+          }
+          return read();
+        };
         // Workflow output is the community's, not an agent's.
         const sender = message.workflowOwnerId
           ? () => "person" as const
-          : messageSender(owned.profiles, message.authorId, viewer, () =>
-              notifications.revalidate(),
-            );
+          : () => check(author());
         void notifications.admit(
           category,
           labels[category],
@@ -221,6 +240,18 @@ export function bindMessageNotifications(
           () => {
             if (!valid() || Date.now() - message.createdAt * 1000 > 120000)
               return false;
+            // Before any wait: a plugin quieting the conversation, or its
+            // mentions, meanwhile cancels the alert for good, as does
+            // anything else that leaves the message ineligible.
+            const attention = owned.unread.attention(
+              message.channelId,
+              message.messageId,
+            );
+            if (
+              attention.status === "ineligible" ||
+              owned.quietAgentIncoming(message, !!attention.mentioned)
+            )
+              return false;
             if (category === "mention") {
               const current = localSoloAgentReply(
                 localActivity,
@@ -229,6 +260,21 @@ export function bindMessageNotifications(
               );
               if (current === "reply") return false;
               if (current === "pending") return "wait";
+            }
+            // The viewer's relay kept as its agent's mention is never the
+            // viewer's own: it waits on the agent's ownership and is dropped
+            // once that no longer verifies.
+            const relay = owned.quietRelayUnverified(message);
+            if (relay === "lost") return false;
+            if (relay === "wait") {
+              // An agent profile the cache dropped is read again once; still
+              // absent after that read, nothing can verify the relay.
+              const agent = message.relayedFrom;
+              return agent &&
+                !owned.profiles.snapshot().get(agent) &&
+                check(agent) === "person"
+                ? false
+                : "wait";
             }
             // Other people's agents never alert; the viewer's own agents
             // alert unless "Messages from your agents" is off.
@@ -242,10 +288,6 @@ export function bindMessageNotifications(
                 ] === false)
             )
               return false;
-            const attention = owned.unread.attention(
-              message.channelId,
-              message.messageId,
-            );
             const sync = owned.unread.sync();
             // Explicit mentions bypass channel mute, as in the legacy policy —
             // including p-tagged messages in DM channels, whose category is
@@ -267,7 +309,6 @@ export function bindMessageNotifications(
             const whileViewing =
               notifications.snapshot().preferences.notifyWhileViewing;
             if (
-              attention.status === "ineligible" ||
               (!attention.pending && attention.category !== category) ||
               (!whileViewing && attention.viewing)
             )
@@ -294,9 +335,9 @@ export function bindMessageNotifications(
                 .channels.find((item) => item.id === message.channelId),
               owned.profiles
                 .snapshot()
-                .get(message.workflowOwnerId ?? message.authorId),
+                .get(message.workflowOwnerId ?? author()),
               owned.names.resolve(
-                message.workflowOwnerId ?? message.authorId,
+                message.workflowOwnerId ?? author(),
                 undefined,
                 owned.channels
                   .list()
@@ -322,6 +363,11 @@ export function bindMessageNotifications(
     const stopProfiles = owned.profiles.subscribe(() =>
       notifications.revalidate(),
     );
+    // A plugin quieting a conversation, or its mentions, drops alerts
+    // waiting there; restoring the setting doesn't bring them back.
+    const stopQuietAgents = owned.subscribeQuietAgentPolicy(() =>
+      notifications.revalidate(),
+    );
     // App-global ownership: Channels may not be mounted, and a session opened
     // for an agent has no badge observer. Start the shared observation only
     // after discovery, so an empty startup roster cannot consume the unread
@@ -343,6 +389,7 @@ export function bindMessageNotifications(
       stopSync();
       stopSidebar();
       stopProfiles();
+      stopQuietAgents();
       stopAccess();
     };
     // Both run only now, so anything they reach can already stop this entry.

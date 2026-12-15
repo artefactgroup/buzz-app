@@ -1,5 +1,5 @@
 import { setThreadTitlePresentation } from "./thread-title-preference";
-import { cloneElement, type ReactNode } from "react";
+import { cloneElement, useState, type ReactNode } from "react";
 // @vitest-environment jsdom
 import "@testing-library/jest-dom/vitest";
 import {
@@ -13,13 +13,27 @@ import {
 import { afterEach, expect, it, vi } from "vitest";
 import { stubAvatarBrowserApis } from "../agents/avatar-testing";
 stubAvatarBrowserApis();
+import { Context } from "@deepseek-ai/cordis";
+import { PluginRuntime } from "../../plugins/runtime";
 import { ChannelTimeline } from "./ChannelTimeline";
+import type { MessageLinkOrigin } from "./MessageRow";
+import { PluginMarkdown } from "./PluginMarkdown";
 import { TypingIndicator } from "./TypingIndicator";
+import {
+  ConversationHost,
+  type ConversationHostServices,
+} from "../conversation/ConversationHost";
+import { ComposerScopeProvider } from "./composer-overlay";
+import {
+  panelOpening,
+  PanelsService,
+  type PanelOpening,
+} from "../panels/service";
 import styles from "./Messages.module.css";
 import { createRelaySession } from "../relay/session";
 import { writeView } from "../../shared/view-state";
 import { foldMessages } from "../relay/fold";
-import { keypair, message } from "../relay/testing";
+import { flush, keypair, message } from "../relay/testing";
 import type { ChannelMessage, ChannelWindow } from "../relay/contracts";
 import {
   ActivityIndicatorPresentation,
@@ -614,6 +628,134 @@ it("wakes reading when the trailing card's layer scrolls", () => {
     .closest(`.${styles.trailingSheet}`);
   fireEvent.scroll(layer as Element);
   expect(positioned).toHaveBeenCalled();
+});
+
+it("opens matching PluginMarkdown links from the trailing slot in the conversation view panel and opens desktop modified clicks in the browser", async () => {
+  const { owner, updates, content } = activityFixture();
+  const root = new Context();
+  const runtime = new PluginRuntime(root, async () => ({
+    apply(ctx: Context) {
+      ctx.panels.register({
+        id: "issues",
+        title: "Issue",
+        matches: (url) => url.startsWith("https://example.org/issues/"),
+        component: ({ target }) => <p>Issue panel: {target}</p>,
+      });
+    },
+  }));
+  const panels = new PanelsService(root);
+  runtime.reconcile([
+    {
+      manifest: { id: "example.issues", name: "Issues", apiVersion: 1 },
+      enabled: true,
+      source: "bundled",
+      revision: "1",
+      previous: null,
+      reloadable: false,
+      error: null,
+    },
+  ]);
+  await flush();
+  const invoke = vi.fn().mockResolvedValue(undefined);
+  vi.stubGlobal("isTauri", true);
+  vi.stubGlobal("__TAURI_INTERNALS__", { invoke });
+  vi.spyOn(navigator, "platform", "get").mockReturnValue("Linux x86_64");
+  const scope = `https://community.example:${owner.session.viewer}`;
+  const host: ConversationHostServices = {
+    panels,
+    relay: {
+      snapshot: () => ({ status: "ready", session: owner.session, scope }),
+    } as unknown as ConversationHostServices["relay"],
+    navigation: {
+      open: async () => ({ status: "opened" as const }),
+    } as unknown as ConversationHostServices["navigation"],
+  };
+  function ChannelViewHarness() {
+    const [viewPanel, setViewPanel] = useState<PanelOpening>();
+    const PanelComponent = viewPanel?.panel.component;
+    return (
+      <ConversationHost
+        host={host}
+        session={owner.session}
+        scope={scope}
+        channelId="alpha"
+        channelName="Alpha"
+      >
+        {({ onOpenLink, canOpenLink }) => (
+          <ComposerScopeProvider local shown>
+            {cloneElement(content(updates(2)), {
+              scope,
+              onOpenLink: (url: string, origin?: MessageLinkOrigin) => {
+                const next = panelOpening(panels, "alpha", url, origin?.rootId);
+                if (next && origin?.view && origin.view.rootId === undefined) {
+                  setViewPanel(next);
+                  return true;
+                }
+                return onOpenLink(url, origin);
+              },
+              canOpenLink,
+              trailing: {
+                restHeight: 124,
+                content: () => (
+                  <PluginMarkdown content="[Issue #7](https://example.org/issues/7) [Issue #8](https://example.org/issues/8)" />
+                ),
+              },
+            })}
+            {viewPanel && PanelComponent && (
+              <section role="dialog" aria-label="Conversation view panel">
+                <PanelComponent
+                  target={viewPanel.target}
+                  close={() => setViewPanel(undefined)}
+                />
+                <button type="button" onClick={() => setViewPanel(undefined)}>
+                  Close
+                </button>
+              </section>
+            )}
+          </ComposerScopeProvider>
+        )}
+      </ConversationHost>
+    );
+  }
+  try {
+    render(<ChannelViewHarness />);
+    fireEvent.click(screen.getByRole("link", { name: "Issue #7" }));
+    const dialog = await screen.findByRole("dialog", {
+      name: "Conversation view panel",
+    });
+    expect(
+      within(dialog).getByText("Issue panel: https://example.org/issues/7"),
+    ).toBeVisible();
+    expect(
+      invoke.mock.calls.filter(([cmd]) => cmd === "plugin:opener|open_url"),
+    ).toEqual([]);
+    fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));
+
+    const modified = new MouseEvent("click", {
+      bubbles: true,
+      cancelable: true,
+      ctrlKey: true,
+    });
+    fireEvent(screen.getByRole("link", { name: "Issue #8" }), modified);
+    expect(modified.defaultPrevented).toBe(true);
+    expect(
+      screen.queryByText("Issue panel: https://example.org/issues/8"),
+    ).not.toBeInTheDocument();
+    expect(
+      invoke.mock.calls.filter(([cmd]) => cmd === "plugin:opener|open_url"),
+    ).toEqual([
+      [
+        "plugin:opener|open_url",
+        { url: "https://example.org/issues/8" },
+        undefined,
+      ],
+    ]);
+  } finally {
+    cleanup();
+    await runtime.dispose();
+    await root.fiber.dispose();
+    owner.dispose();
+  }
 });
 
 it("starts visible and retained steps with author artwork after a hidden predecessor", () => {

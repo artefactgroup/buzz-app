@@ -1665,9 +1665,24 @@ html[data-keyboard-navigation] .fileAttachment:focus-visible {
   flex: 1;
   min-width: 0;
 }
-.fileDownloadAction {
+.filePreviewActions {
   display: flex;
-  align-self: stretch;
+  flex: none;
+  align-items: center;
+  gap: var(--space-1);
+  padding-inline-end: var(--space-2);
+}
+/* Shown on hover, keyboard focus or a copy in progress where a pointer can
+   hover; always on touch screens, which can't. */
+@media (hover: hover) and (pointer: fine) {
+  .filePreviewAttachment:not(
+      :hover,
+      :has(:focus-visible),
+      :has([data-copy-holding])
+    )
+    .filePreviewActions {
+    opacity: 0;
+  }
 }
 .audioAttachment {
   flex-wrap: wrap;
@@ -5311,9 +5326,20 @@ html[data-keyboard-navigation]
 }
 
 /* Virtua's layout containment gives every item its own stacking context.
-   A seam's overflowing mark must paint and hit-test above adjacent messages. */
+   A seam's overflowing mark must paint and hit-test above adjacent messages.
+   Keep the item wrapper transparent to pointers so a divider-led gutter item
+   below cannot intercept events over an earlier seam mark, and restore
+   hit-testing on the mark and its expanded tray unless Virtua suppresses list
+   pointers while scrolling. */
 .feed ol > li:has([data-gutter-run]) {
   z-index: 2;
+  pointer-events: none;
+}
+.feed
+  ol:not([style*="pointer-events: none"])
+  [data-gutter-run]
+  > :is([data-gutter-side], [data-gutter-tray]) {
+  pointer-events: auto;
 }
 
 /* A message's photos and videos in rows of the rail's large height, which

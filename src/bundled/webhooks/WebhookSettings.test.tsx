@@ -20,6 +20,11 @@ import {
 import { createTrigger } from "./create-trigger";
 import { type GatewayIntegration, PAGERDUTY_CARD_LAYOUT } from "./gateway";
 import { INTEGRATION_SOURCE_TAG } from "./message-data";
+import {
+  evaluatePreview,
+  type PreviewInput,
+  type PreviewResult,
+} from "./preview";
 import { webhookSettings } from "./WebhookSettings";
 
 const VIEWER = "1".repeat(64);
@@ -388,7 +393,10 @@ const channelExpr = () =>
     name: "Channel expression",
   }) as HTMLTextAreaElement | null;
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
 
 it("lists the supported providers and delivery modes and asks for a channel expression only when the provider selects the channel", async () => {
   await setup();
@@ -490,6 +498,54 @@ it("pre-fills PagerDuty's card layout, clears it for a provider without a preset
   expect(webhookGateway.createIntegration.mock.calls[0]?.[1]).toMatchObject({
     message_data_expr: PAGERDUTY_CARD_LAYOUT.trim(),
   });
+});
+
+it("previews the draft card with local sample data and only sends the expression", async () => {
+  // jsdom has no Web Workers. Run the same CEL evaluator on this thread.
+  vi.stubGlobal(
+    "Worker",
+    class {
+      onmessage?: (event: { data: PreviewResult }) => void;
+      postMessage(input: PreviewInput) {
+        this.onmessage?.({ data: evaluatePreview(input) });
+      }
+      terminate() {}
+    },
+  );
+  const { webhookGateway } = await setup();
+  await ready();
+  fireEvent.click(within(advanced()).getByText("Advanced formatting"));
+  const preview = within(
+    await screen.findByRole("region", { name: "Card preview" }),
+  );
+  expect(
+    disabled(await preview.findByRole("button", { name: /Acknowledge/ })),
+  ).toBe(true);
+  expect(preview.queryByRole("link")).toBeNull();
+
+  fireEvent.click(preview.getByRole("button", { name: "Edit sample payload" }));
+  const sample = preview.getByRole<HTMLTextAreaElement>("textbox");
+  const payload = JSON.parse(sample.value);
+  payload.event.event_type = "incident.acknowledged";
+  payload.event.data.title = "Sample only";
+  fireEvent.change(sample, { target: { value: JSON.stringify(payload) } });
+  await preview.findByText("Sample only");
+
+  const expression = `{
+    "schema": "card-layout",
+    "version": "1",
+    "payload": {"blocks": [{"type": "title", "text": event.type + " - " + payload.event.data.title}]}
+  }`;
+  fireEvent.change(screen.getByLabelText("Message data expression"), {
+    target: { value: expression },
+  });
+  await preview.findByText("incident.acknowledged - Sample only");
+  expect(webhookGateway.createIntegration).not.toHaveBeenCalled();
+  create();
+  await screen.findByText("Webhook created");
+  const body = webhookGateway.createIntegration.mock.calls[0]?.[1];
+  expect(body?.message_data_expr).toBe(expression);
+  expect(JSON.stringify(body)).not.toContain("Sample only");
 });
 
 it("registers a custom provider with the message preset and offers to save its secret afterward", async () => {

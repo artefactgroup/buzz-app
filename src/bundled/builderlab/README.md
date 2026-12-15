@@ -192,7 +192,7 @@ agents are not migrated into this type.
   (`bundledFederatedIdentity`). That grant exists only while this plugin is
   enabled, so with it turned off that sign-in refuses before opening the
   browser. Only app-owned code calls as that installation. Settings' Identity
-  page reads the backed-up key that way, and the pairing plugin's mobile card
+  page reads the backed-up key that way, and the Mobile app section
   gets only the app's yes-or-no `builderlabPhone.restoresOnPhone`, never the
   session itself.
   A successful first-run sign-in continues into the app-owned setup steps: the app reads the key

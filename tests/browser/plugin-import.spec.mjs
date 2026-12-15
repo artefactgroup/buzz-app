@@ -1090,7 +1090,9 @@ test("resizing over the catalog keeps focus in visible plugin details", async ({
   await page.setViewportSize({ width: 1440, height: 950 });
   await button(page, "View github details").click();
   await button(page, "Add").click();
-  await expect(page.getByRole("dialog")).toBeVisible();
+  await expect(
+    page.getByRole("dialog", { name: "Add a plugin" }),
+  ).toBeVisible();
   await page.setViewportSize({ width: 390, height: 844 });
   await page.keyboard.press("Escape");
   await expectOnlySettings(page);

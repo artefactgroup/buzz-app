@@ -495,9 +495,7 @@ export async function backedUpLinkedKey(
 
 /**
  * What the mobile card may ask of the Builderlab account: only whether a
- * phone signed in with Builderlab restores this device's key. The account
- * read stays app-owned, so the pairing plugin never holds the Builderlab
- * plugin's session.
+ * phone signed in with Builderlab restores this device's key.
  */
 export type BuilderlabPhone = Readonly<{
   /** True when `viewer` is the account's linked, backed-up key
@@ -509,12 +507,6 @@ export type BuilderlabPhone = Readonly<{
   /** Whether this device's latest key backup finished. */
   backupComplete(): boolean;
 }>;
-
-declare module "@deepseek-ai/cordis" {
-  interface Context {
-    builderlabPhone: BuilderlabPhone;
-  }
-}
 
 /** `BuilderlabPhone` read through first run's Builderlab session
  * (`federatedBuilderlabAccount`), fenced to the session current at each ask. */

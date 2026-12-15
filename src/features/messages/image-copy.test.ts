@@ -30,6 +30,24 @@ function loadedImage() {
   return image;
 }
 
+/** A loader for the full image; `reads` records the URLs it loads. */
+function stubFullImage() {
+  const reads: string[] = [];
+  class FullImage {
+    complete = true;
+    naturalWidth = 40;
+    naturalHeight = 30;
+    set src(url: string) {
+      reads.push(url);
+    }
+    decode() {
+      return Promise.resolve();
+    }
+  }
+  vi.stubGlobal("Image", FullImage);
+  return { reads, FullImage };
+}
+
 function stubCanvas(toBlob: HTMLCanvasElement["toBlob"]) {
   const drawImage = vi.fn();
   const createElement = document.createElement.bind(document);
@@ -139,4 +157,43 @@ it("propagates unloaded image failures", async () => {
   );
   const item = firstClipboardItem(write);
   await expect(pngPromise(item)).rejects.toThrow("Image is not loaded");
+});
+
+const original = "https://app.test/media?size=original";
+
+it.each([
+  ["shows a smaller copy of it", "https://app.test/media?size=medium", true],
+  ["is still loading it", original, false],
+])("copies the full image when the element %s", async (_, src, complete) => {
+  stubClipboardItem();
+  const { drawImage } = stubCanvas((callback) =>
+    callback(new Blob(["png"], { type: "image/png" })),
+  );
+  stubClipboard();
+  const { reads, FullImage } = stubFullImage();
+  const shown = loadedImage();
+  shown.src = src;
+  Object.defineProperty(shown, "complete", {
+    configurable: true,
+    value: complete,
+  });
+
+  await copyImageToClipboard(shown, original);
+  expect(reads).toEqual([original]);
+  expect(drawImage).toHaveBeenCalledWith(expect.any(FullImage), 0, 0, 40, 30);
+});
+
+it("copies the element itself once it has loaded the full image", async () => {
+  stubClipboardItem();
+  const { drawImage } = stubCanvas((callback) =>
+    callback(new Blob(["png"], { type: "image/png" })),
+  );
+  stubClipboard();
+  const { reads } = stubFullImage();
+  const shown = loadedImage();
+  shown.src = original;
+
+  await copyImageToClipboard(shown, original);
+  expect(reads).toEqual([]);
+  expect(drawImage).toHaveBeenCalledWith(shown, 0, 0, 12, 8);
 });

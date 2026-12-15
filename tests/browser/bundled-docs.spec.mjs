@@ -203,6 +203,35 @@ recordedTest(
   },
 );
 
+recordedTest(
+  "creates and revisits a doc after a long search paste",
+  async ({ page }) => {
+    const errors = watchPageErrors(page);
+    await page.goto("/tests/fixtures/bundled-docs.html");
+    const field = page.getByRole("searchbox", { name: "Search docs" });
+    await field.focus();
+    await page.keyboard.insertText("x".repeat(513));
+    await expect(
+      page.getByText("No matching docs.", { exact: true }),
+    ).toBeVisible();
+    await page.getByRole("button", { name: "New doc" }).click();
+    const title = page.getByRole("textbox", { name: "Title" });
+    await expect(title).toBeFocused();
+    await title.fill("Long search draft");
+    const saved = page.getByRole("article", { name: "Long search draft" });
+    await expect(saved.getByRole("status")).toHaveText(/^Saved /);
+    await page.evaluate(() =>
+      window.dispatchEvent(new Event("buzz:history-back")),
+    );
+    await expect(field).toHaveValue("x".repeat(512));
+    await page.evaluate(() =>
+      window.dispatchEvent(new Event("buzz:history-forward")),
+    );
+    await expect(saved).toBeVisible();
+    expect(errors.unexplained()).toEqual([]);
+  },
+);
+
 test("continues editing through creation and a background save", async ({
   page,
 }) => {
@@ -968,3 +997,83 @@ test.describe("Inline docs", () => {
     ).toBeVisible();
   });
 });
+
+recordedTest(
+  "compact search temporarily replaces the Docs actions",
+  async ({ page }) => {
+    // The field must take focus even while the toolbar is transitioning.
+    await page.emulateMedia({ reducedMotion: "no-preference" });
+    await page.setViewportSize({ width: 390, height: 680 });
+    await page.goto("/tests/fixtures/bundled-docs.html");
+    const trigger = page.getByRole("button", {
+      name: "Search docs",
+      exact: true,
+    });
+    const field = page.getByRole("searchbox", {
+      name: "Search docs",
+      exact: true,
+    });
+    const views = page.getByRole("tablist", { name: "Docs view" });
+    const create = page.getByRole("button", { name: "New doc" });
+    const heading = page.getByRole("heading", { name: "Docs", exact: true });
+
+    await page.getByRole("link", { name: "Connected docs plan" }).click();
+    await expect(
+      page.getByRole("article", { name: "Connected docs plan" }),
+    ).toBeVisible();
+    await backCrumb(page).click();
+    await expect(trigger).toBeFocused();
+
+    await trigger.click();
+    await expect(field).toBeFocused();
+    await expect(views).toBeHidden();
+    await expect(create).toBeHidden();
+    await field.press("Escape");
+    await expect(trigger).toBeFocused();
+    await expect(views).toBeVisible();
+    await expect(create).toBeVisible();
+
+    await page.setViewportSize({ width: 940, height: 680 });
+    await expect(field).toBeFocused();
+    await page.setViewportSize({ width: 390, height: 680 });
+    await expect(create).toBeHidden();
+    await field.press("Escape");
+    await expect(trigger).toBeFocused();
+    await trigger.press("Enter");
+    await expect(field).toBeFocused();
+    await heading.click();
+    await expect(trigger).toBeVisible();
+    await trigger.click();
+    await field.fill("Connected");
+    const outside = page.getByRole("button", { name: "Docs browser" });
+    await outside.focus();
+    await expect(field).toBeVisible();
+    await expect(create).toBeHidden();
+
+    await page.setViewportSize({ width: 940, height: 680 });
+    await expect(field).toHaveValue("Connected");
+    await expect(create).toBeVisible();
+    await expect(outside).toBeFocused();
+    await expect(views).toBeVisible();
+    for (const action of [
+      create,
+      views.getByRole("tab", { name: "Grid view" }),
+    ]) {
+      await action.focus();
+      await page.setViewportSize({ width: 390, height: 680 });
+      await expect(create).toBeHidden();
+      await expect(field).toBeFocused();
+      if (action === create) {
+        await page.emulateMedia({ reducedMotion: "reduce" });
+        await page.setViewportSize({ width: 940, height: 680 });
+      }
+    }
+    await page.getByRole("button", { name: "Clear search docs" }).click();
+    await expect(field).toBeFocused();
+    await page.getByRole("button", { name: "Shared", exact: true }).click();
+    await expect(
+      page.getByRole("button", { name: "Search shared docs" }),
+    ).toBeFocused();
+    await expect(views).toBeVisible();
+  },
+);

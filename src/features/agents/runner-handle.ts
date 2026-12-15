@@ -123,7 +123,14 @@ export type RunnerHandleHost = {
   handoff(agent: Agent, handoff: AgentHandoff): void;
   /** Whether the agent's threads in the channel have sessions of their own. */
   threadsApart?(agent: Agent, channelId: string): boolean | undefined;
-  isTaskThread?(agent: Agent, channelId: string, root: string): boolean;
+  /** Whether the thread is a saved routed-subthread anchor for the agent. */
+  isRoutedSubthread?(agent: Agent, channelId: string, root: string): boolean;
+  /** As `AgentHandle.quietOwnerMentions`, for this agent's owner. */
+  quietOwnerMentions?(
+    agent: Agent,
+    channelId: string,
+    root?: string,
+  ): Readonly<{ hint?: string }> | undefined;
   /** The instructions plugins give the agent's turns now. */
   instructions?(
     agent: Agent,
@@ -418,6 +425,10 @@ export function createRunnerHandle(
   const settings = run ? host.settings?.() : undefined;
   const workspaces = run ? host.workspaces?.(agent) : undefined;
   const creations = new Map<string, (event: RelayEvent) => void>();
+  const isRoutedSubthread = (channelId: string, root: string) => {
+    lifetime.throwIfAborted();
+    return host.isRoutedSubthread?.(agent, channelId, root) ?? false;
+  };
   const handle = guarded(
     {
       protection: protection && {
@@ -585,9 +596,12 @@ export function createRunnerHandle(
           lifetime.throwIfAborted();
           return host.threadsApart?.(agent, channelId);
         },
-        isTaskThread: (channelId: string, root: string) => {
+        isRoutedSubthread,
+        // Deprecated name, kept for plugins written against older hosts.
+        isTaskThread: isRoutedSubthread,
+        quietOwnerMentions: (channelId: string, root?: string) => {
           lifetime.throwIfAborted();
-          return host.isTaskThread?.(agent, channelId, root) ?? false;
+          return host.quietOwnerMentions?.(agent, channelId, root);
         },
         // The control outlives this call, so each of its calls checks the
         // run's lifetime, and set again once it has read the agents.

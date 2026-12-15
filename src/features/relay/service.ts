@@ -5,6 +5,7 @@ import type { IdentityNames } from "../identity-names/service";
 import type { PresenceActivity } from "../presence/activity";
 import type { Context } from "@deepseek-ai/cordis";
 import { createRelaySession, type RelaySession } from "./session";
+import type { QuietAgentRegistry } from "./quiet-agents";
 import { createHeadPersistence } from "./persistence";
 import { nativeChannelMedia, nativeMediaUrl } from "./native";
 import { purgeRelayCache } from "./partition-purge";
@@ -116,6 +117,8 @@ export function provideRelay(
   verifyStored?: ReadTransport["verifyStored"],
   /** Forgets the sign-in server's cached refusals for a community. */
   askAgain?: (relay: string) => Promise<void>,
+  /** Conversations plugins made quiet for agents, read per session. */
+  quietAgents?: QuietAgentRegistry,
 ) {
   let disposed = false;
   let generation = 0;
@@ -232,6 +235,7 @@ export function provideRelay(
         },
         {
           identityNames,
+          ...(quietAgents ? { quietAgents } : {}),
           prepared: true,
           cachedOnly: true,
           persistence,
@@ -423,6 +427,7 @@ export function provideRelay(
           }
           const successor = createRelaySession(transport, {
             identityNames,
+            ...(quietAgents ? { quietAgents } : {}),
             agentChoices,
             localAgents,
             ...(ownerMentionStore ? { ownerMentionStore } : {}),

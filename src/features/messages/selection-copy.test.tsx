@@ -12,6 +12,7 @@ import { copyEmoji } from "../../bundled/emoji/copy-emoji";
 import { setClockPreference } from "../../shared/clock-preference";
 import { formatItemTimestamp } from "../../shared/datetime";
 import { profileTarget } from "../profiles/target";
+import type { FileCardAction } from "../conversation/contracts";
 import { FileAttachment } from "./FileAttachment";
 import { MessageMarkdown } from "./MessageMarkdown";
 import { MessageRow } from "./MessageRow";
@@ -884,7 +885,12 @@ describe("serializeNode", () => {
 
     // The card in a message row's markup, and what the selections a drag
     // leaves there copy as.
-    function card(source?: string, size?: number, onPreview?: () => void) {
+    function card(
+      source?: string,
+      size?: number,
+      onPreview?: () => void,
+      action?: FileCardAction,
+    ) {
       const view = render(
         <div data-message-id="m1">
           <p>{caption}</p>
@@ -899,6 +905,7 @@ describe("serializeNode", () => {
               source={source}
               onOpenLink={() => false}
               onPreview={onPreview}
+              action={action}
             />
           </div>
           <p>Next</p>
@@ -993,6 +1000,9 @@ describe("serializeNode", () => {
     // `user-select` for the card's unselectable row.
     it("copies nothing for a preview card whose style is not computed", () => {
       expect(card(link, 2516582, () => {}).past()).toEqual(preview);
+      // Nor the text of a renderer's action icon.
+      const action = { label: "Copy", icon: <span>✓</span>, onClick() {} };
+      expect(card(link, 2516582, () => {}, action).past()).toEqual(preview);
     });
 
     // Each desktop card announces its download in text that is not shown.
