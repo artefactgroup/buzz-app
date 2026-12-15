@@ -75,7 +75,8 @@ test("the Add your plugin dialog keeps its actions in view in a short window", a
       )?.className,
   );
   expect(scroller).toBeTruthy();
+  // Chromium 160 can leave the sticky footer a subpixel past the scrollport.
   await expect(dialog.locator(".buzz-dialog-actions")).toBeInViewport({
-    ratio: 1,
+    ratio: 0.99,
   });
 });

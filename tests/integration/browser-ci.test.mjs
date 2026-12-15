@@ -122,16 +122,22 @@ test("Linux shards and macOS recording discover every CI functional test/project
       ]);
     return collect(report.suites);
   };
-  const expected = await discover([
-    "test:browser",
-    "--project",
-    "chromium",
-    "--project",
-    "webkit",
-    "--no-deps",
-    "--grep-invert",
-    "@classic-scrollbars|@local-only",
-  ]);
+  // List each project alone, as the jobs do: a combined JSON listing merges
+  // same-titled specs across projects under the first project's spec ID.
+  const expected = (
+    await Promise.all(
+      ["chromium", "webkit"].map((project) =>
+        discover([
+          "test:browser",
+          "--project",
+          project,
+          "--no-deps",
+          "--grep-invert",
+          "@classic-scrollbars|@local-only",
+        ]),
+      ),
+    )
+  ).flat();
   assert.ok(expected.length > 0);
   const actual = [];
   // Node owns the bounded scheduling and subtest failure reporting.

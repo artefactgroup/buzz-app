@@ -719,7 +719,11 @@ test("current custom catalog drives typeahead and signed tags across community r
       ({ content, option }) => Math.abs(content - option) < 1,
     ),
   ).toBe(true);
-  await expect(selectedParty).toHaveCSS("justify-content", "flex-start");
+  // Chromium 160 serializes flex-start as flow-start.
+  await expect(selectedParty).toHaveCSS(
+    "justify-content",
+    /^(flex|flow)-start$/,
+  );
   await hoveredParty.hover();
   await expect(hoveredParty).toHaveAttribute("aria-selected", "true");
   await expect(selectedParty).not.toHaveAttribute("aria-selected", "true");
