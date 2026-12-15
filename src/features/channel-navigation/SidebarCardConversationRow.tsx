@@ -24,6 +24,7 @@ import {
   ordinaryUnread,
 } from "../../bundled/channels/UnreadBadge";
 import { WorkingAgentsBadge } from "../../bundled/channels/WorkingAgentsBadge";
+import { useChannelReadAction } from "../../bundled/channels/useChannelReadAction";
 import { useWorkingAgents } from "../../bundled/channels/useWorkingAgents";
 import { channelIcon } from "../channels/channel-icon";
 import { ContributionBoundary } from "../conversation/ContributionBoundary";
@@ -53,6 +54,7 @@ import {
   MenuGroupLabel,
   MenuIcon,
   MenuItem,
+  MenuNote,
   MenuPopup,
   MenuRadioGroup,
   MenuRadioItem,
@@ -190,7 +192,8 @@ export function SidebarCardConversationRow({
   const [contextAnchor, setContextAnchor] = useState<HTMLElement>();
   const [overflowOpen, setOverflowOpen] = useState(false);
   const [openActionMenus, setOpenActionMenus] = useState(0);
-  const [readPending, setReadPending] = useState(false);
+  const readAction = useChannelReadAction();
+  const readWrite = readAction.state;
   const contextFinalFocus = useRef<(() => HTMLElement | false) | undefined>(
     undefined,
   );
@@ -263,18 +266,18 @@ export function SidebarCardConversationRow({
     return wholeChannelTarget;
   })();
 
-  const sameScope =
+  const selected =
     current.kind === "conversation" &&
     (scope === undefined ||
       relayPartition(current.scope.communityOrigin, current.scope.viewer) ===
-        scope);
-  const selected =
-    sameScope &&
-    current.channelId === channel.id &&
-    (!isThreadRow ||
-      current.threadRootId === conversation.threadRootId ||
-      current.inline === conversation.threadRootId ||
-      current.messageId === conversation.threadRootId);
+        scope) &&
+    (isThreadRow
+      ? (current.inline === conversation.threadRootId &&
+          (current.inlineChannel ?? current.channelId) === channel.id) ||
+        (current.channelId === channel.id &&
+          (current.threadRootId === conversation.threadRootId ||
+            current.messageId === conversation.threadRootId))
+      : current.channelId === channel.id);
 
   const rowIdentity = useMemo(
     () =>
@@ -368,17 +371,12 @@ export function SidebarCardConversationRow({
     focus: () => {
       (focusRow() || undefined)?.focus({ preventScroll: true });
     },
-    pending: readPending,
-    runRead: async (action) => {
-      setReadPending(true);
-      try {
-        await action();
+    pending: readWrite?.pending ?? false,
+    runRead: (action) =>
+      readAction.run(action, () => {
         close();
         (focusRow() || undefined)?.focus({ preventScroll: true });
-      } finally {
-        setReadPending(false);
-      }
-    },
+      }),
   });
 
   const buildMenuItems = (
@@ -395,7 +393,24 @@ export function SidebarCardConversationRow({
           : undefined,
         surface,
       }) ?? [];
-    if (!deepLink || !wholeChannelTarget) return nativeItems;
+    const statusItems = [
+      ...(readWrite?.pending
+        ? [
+            <MenuNote key="read-pending" role="status">
+              Saving…
+            </MenuNote>,
+          ]
+        : []),
+      ...(readWrite?.error
+        ? [
+            <MenuNote key="read-error" role="alert">
+              {readWrite.error}
+            </MenuNote>,
+          ]
+        : []),
+    ];
+    if (!deepLink || !wholeChannelTarget)
+      return [...nativeItems, ...statusItems];
     return [
       <MenuItem key="open-channel" onClick={() => open(wholeChannelTarget)}>
         <MenuIcon>
@@ -406,15 +421,18 @@ export function SidebarCardConversationRow({
       ...(nativeItems.length > 0
         ? [<MenuSeparator key="open-channel-sep" />, ...nativeItems]
         : []),
+      ...statusItems,
     ];
   };
 
   const closeContextMenu = (finalFocus?: () => HTMLElement | false) => {
+    readAction.reset();
     contextFinalFocus.current = finalFocus;
     setContextOpen(false);
     setContextAnchor(undefined);
   };
   const closeOverflowMenu = (finalFocus?: () => HTMLElement | false) => {
+    readAction.reset();
     overflowFinalFocus.current = finalFocus;
     setOverflowOpen(false);
   };
@@ -433,6 +451,7 @@ export function SidebarCardConversationRow({
         <MenuRoot
           open={overflowOpen}
           onOpenChange={(next) => {
+            readAction.reset();
             if (next) overflowFinalFocus.current = undefined;
             setOverflowOpen(next);
           }}
@@ -659,6 +678,7 @@ export function SidebarCardConversationRow({
             <ContextMenuRoot
               open={contextOpen}
               onOpenChange={(next) => {
+                readAction.reset();
                 if (next) contextFinalFocus.current = undefined;
                 setContextOpen(next);
                 if (!next) setContextAnchor(undefined);
@@ -678,6 +698,7 @@ export function SidebarCardConversationRow({
                   ) {
                     event.preventDefault();
                     event.stopPropagation();
+                    readAction.reset();
                     contextFinalFocus.current = undefined;
                     setContextAnchor(event.currentTarget);
                     setContextOpen(true);

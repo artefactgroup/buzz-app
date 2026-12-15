@@ -5,6 +5,7 @@ import {
   fireEvent,
   render,
   screen,
+  within,
 } from "@testing-library/react";
 import "@testing-library/jest-dom/vitest";
 import userEvent from "@testing-library/user-event";
@@ -1465,4 +1466,150 @@ it("supports in-place Solo chat rename inside a sidebar card conversation row", 
   expect(
     screen.getByRole("form", { name: "Rename Scratch notes" }),
   ).toBeVisible();
+});
+
+it("selects a thread-only card row when opened inline over another channel", () => {
+  const viewer = "a".repeat(64);
+  const communityOrigin = "https://relay.example";
+  const scope = relayPartition(communityOrigin, viewer);
+  const rootId = "c".repeat(64);
+  const host = conversationHostFixture([
+    { id: "alpha", name: "alpha", channelType: "stream" },
+    { id: "beta", name: "beta", channelType: "stream" },
+  ]);
+  const entry: RegisteredSidebarCard = {
+    id: "threads",
+    title: "Threads",
+    component: ({ Row }) => (
+      <>
+        <Row
+          conversation={{ channelId: "alpha", threadRootId: rootId }}
+          label="Alpha thread"
+        />
+        <Row
+          conversation={{ channelId: "beta", threadRootId: rootId }}
+          label="Beta thread"
+        />
+      </>
+    ),
+    key: "fixture/threads",
+    pluginId: "fixture",
+    revision: "one",
+  };
+  const inlineTarget: OpenTarget = {
+    version: 1,
+    kind: "conversation",
+    channelId: "alpha",
+    inlineChannel: "beta",
+    inline: rootId,
+    scope: { communityOrigin, viewer },
+  };
+  render(
+    <ChannelSidebarDnd
+      writable={false}
+      onMove={() => {}}
+      onReorder={() => {}}
+      overlay={() => null}
+    >
+      <SidebarCard
+        entry={entry}
+        registry={{ snapshot: () => [entry] }}
+        scope={scope}
+        navigator={navigatorAt(inlineTarget)}
+        target={inlineTarget}
+        open
+        onToggle={() => {}}
+        groupIndex={0}
+        reorderable={false}
+        move={{}}
+        conversationHost={host}
+      />
+    </ChannelSidebarDnd>,
+  );
+
+  expect(screen.getByRole("button", { name: "Beta thread" })).toHaveAttribute(
+    "aria-current",
+    "page",
+  );
+  expect(
+    screen.getByRole("button", { name: "Alpha thread" }),
+  ).not.toHaveAttribute("aria-current");
+});
+
+it("surfaces read-action pending and failure states inside the card row menu", async () => {
+  const viewer = "a".repeat(64);
+  const communityOrigin = "https://relay.example";
+  const scope = relayPartition(communityOrigin, viewer);
+  let rejectRead!: (error: Error) => void;
+  const baseHost = conversationHostFixture([
+    { id: "alpha", name: "alpha", channelType: "stream" },
+  ]);
+  const host: SidebarCardConversationHost = {
+    ...baseHost,
+    menuItems: (_channel, { surface }) => [
+      <MenuItem
+        key="mark-read"
+        closeOnClick={false}
+        disabled={surface.pending}
+        onClick={() =>
+          void surface.runRead(
+            () =>
+              new Promise((_resolve, reject) => {
+                rejectRead = reject;
+              }),
+          )
+        }
+      >
+        Mark as read
+      </MenuItem>,
+    ],
+  };
+  const entry: RegisteredSidebarCard = {
+    id: "queue",
+    title: "Queue",
+    component: ({ Row }) => <Row conversation={{ channelId: "alpha" }} />,
+    key: "fixture/queue",
+    pluginId: "fixture",
+    revision: "one",
+  };
+  render(
+    <ChannelSidebarDnd
+      writable={false}
+      onMove={() => {}}
+      onReorder={() => {}}
+      overlay={() => null}
+    >
+      <SidebarCard
+        entry={entry}
+        registry={{ snapshot: () => [entry] }}
+        scope={scope}
+        navigator={navigatorAt(target)}
+        target={target}
+        open
+        onToggle={() => {}}
+        groupIndex={0}
+        reorderable={false}
+        move={{}}
+        conversationHost={host}
+      />
+    </ChannelSidebarDnd>,
+  );
+
+  const user = userEvent.setup();
+  await user.click(screen.getByRole("button", { name: "Actions for alpha" }));
+  await user.click(
+    await screen.findByRole("menuitem", { name: "Mark as read" }),
+  );
+  const menu = screen.getByRole("menu", { name: "Actions for alpha" });
+  expect(within(menu).getByRole("status")).toHaveTextContent("Saving…");
+  expect(
+    within(menu).getByRole("menuitem", { name: "Mark as read" }),
+  ).toHaveAttribute("aria-disabled", "true");
+  await act(async () => rejectRead(new Error("Read journal failed")));
+  expect(await within(menu).findByRole("alert")).toHaveTextContent(
+    "Read journal failed",
+  );
+  await user.keyboard("{Escape}");
+  await user.click(screen.getByRole("button", { name: "Actions for alpha" }));
+  expect(screen.queryByRole("alert")).toBeNull();
 });
