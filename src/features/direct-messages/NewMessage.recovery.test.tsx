@@ -495,6 +495,43 @@ it("offers Discard once an unconfirmed first send is too old to retry", async ()
   );
 });
 
+it("asks before Discard keeps a saved draft that differs from the send", async () => {
+  const t = setup();
+  t.publish.mockRejectedValueOnce(new Error("Receipt lost"));
+  const first = t.create();
+  const page = t.mount(first);
+  await t.user.click(await screen.findByRole("option", { name: "Avery" }));
+  await t.user.type(screen.getByRole("textbox"), "Meet");
+  // Later draft saves fail, so the outbox alone holds the whole message.
+  const write = vi
+    .spyOn(Storage.prototype, "setItem")
+    .mockImplementation(() => {
+      throw new Error("Quota exceeded");
+    });
+  await t.user.type(screen.getByRole("textbox"), " at noon");
+  await t.user.click(send());
+  await waitFor(() =>
+    expect(t.records().find((item) => item.recovery)?.delivery).toBe("unknown"),
+  );
+  page.unmount();
+  first.dispose();
+  write.mockRestore();
+  t.publish.mockRejectedValue(new PublishRejected(OLD_EVENT_NOT_FOUND));
+  t.mount(t.create());
+  await t.user.click(await screen.findByRole("button", { name: "Retry send" }));
+  await t.user.click(await screen.findByRole("button", { name: "Discard" }));
+  await screen.findByText(/A different draft to these people is saved/);
+  expect(t.records().some((item) => item.recovery)).toBe(true);
+  expect(screen.getByRole("textbox")).toHaveTextContent("Meet at noon");
+  await t.user.click(screen.getByRole("button", { name: "Discard" }));
+  await waitFor(() =>
+    expect(t.records().some((item) => item.recovery)).toBe(false),
+  );
+  await waitFor(() =>
+    expect(screen.getByRole("textbox")).toHaveTextContent(/^Meet$/),
+  );
+});
+
 it("removing a failed operation in Diagnostics unlocks the preserved draft on reopening", async () => {
   const t = setup();
   t.publish.mockRejectedValueOnce(new PublishRejected("Not sent"));

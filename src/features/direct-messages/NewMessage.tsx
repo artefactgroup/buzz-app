@@ -299,6 +299,8 @@ export function NewMessage({
   const retiring = useRef<string | undefined>(undefined);
   const [busy, setBusy] = useState<"uploading" | "sending" | undefined>();
   const [error, setError] = useState("");
+  // The send whose Discard keeps a different saved draft once asked again.
+  const [conflict, setConflict] = useState<string>();
   const [uploadFailed, setUploadFailed] = useState(false);
   const [draftChannel] = useState(() => crypto.randomUUID());
   // Mentions follow the DM this message starts, from its first render.
@@ -695,14 +697,23 @@ export function NewMessage({
   }
   async function discard() {
     if (!pending || !record?.recovery) return;
-    // Only the send goes. Its text becomes the draft to these people, unless
-    // a draft to them was saved since, so the outbox never holds its only copy.
+    // Only the send goes, never the only copy of its text: it becomes the
+    // draft to these people, and a different saved draft replaces it only
+    // once asked again.
     const own = draftKeyFor(pending.people);
-    if (
-      readView<unknown>(scope, own, null) === null &&
-      !writeView(scope, own, pending.draft)
+    const saved = mentionDraft(readView<unknown>(scope, own, null) ?? "");
+    if (!hasDraftContent(saved)) {
+      if (!writeView(scope, own, pending.draft)) {
+        setError("Your draft couldn’t be kept. Try again.");
+        return;
+      }
+    } else if (
+      conflict !== pending.id &&
+      JSON.stringify(mentionDraft(restoreChatLinks(saved))) !==
+        JSON.stringify(mentionDraft(restoreChatLinks(pending.draft)))
     ) {
-      setError("Your draft couldn’t be kept. Try again.");
+      setError("");
+      setConflict(pending.id);
       return;
     }
     try {
@@ -845,7 +856,13 @@ export function NewMessage({
             Starting direct messages is unavailable on this connection.
           </p>
         )}
-        {stale && !busy && !error && <p role="status">{TOO_OLD_TO_RETRY}</p>}
+        {stale && !busy && !error && (
+          <p role="status">
+            {conflict === pending?.id
+              ? "A different draft to these people is saved. Copy anything you need from this message, then Discard again to keep the saved draft."
+              : TOO_OLD_TO_RETRY}
+          </p>
+        )}
         {pending && !failed && !stale && !busy && !error && (
           <Button
             type="button"
