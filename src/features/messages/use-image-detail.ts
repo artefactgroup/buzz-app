@@ -130,6 +130,9 @@ function usePreload(url: string | undefined, loaded: () => void) {
     );
     return () => {
       active = false;
+      // Stops a download still in flight, such as large once zoom has moved
+      // the stage on to the original.
+      loading.src = "";
     };
   }, [url]);
 }

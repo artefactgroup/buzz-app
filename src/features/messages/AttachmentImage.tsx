@@ -77,19 +77,20 @@ export function AttachmentImage({
   }>({ source, session });
   if (decoded.source !== source || decoded.session !== session)
     setDecoded({ source, session });
-  const onDecoded = useCallback(
-    (dimensions: NonNullable<Attachment["dimensions"]>) => {
-      if (source) {
-        rememberImageDimensions(session, source, dimensions);
-        setDecoded({ source, session, dimensions });
-      }
-    },
-    [source, session],
-  );
   // A timeline copy that fails to load falls back to the original.
   const [failedPreview, setFailedPreview] = useState<string>();
   const pixels = preview && preview !== failedPreview ? preview : source;
   const previewFailed = useCallback(() => setFailedPreview(preview), [preview]);
+  const onDecoded = useCallback(
+    (dimensions: NonNullable<Attachment["dimensions"]>) => {
+      if (!source) return;
+      // The cache holds the original's size, which a timeline copy doesn't.
+      if (pixels === source)
+        rememberImageDimensions(session, source, dimensions);
+      setDecoded({ source, session, dimensions });
+    },
+    [source, session, pixels],
+  );
   const decodedDimensions =
     decoded.source === source && decoded.session === session
       ? decoded.dimensions

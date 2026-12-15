@@ -1095,7 +1095,8 @@ function stubVariants(
       decoding = "";
       referrerPolicy = "";
       set src(url: string) {
-        reads.push(url);
+        // An empty src cancels a load rather than starting one.
+        if (url) reads.push(url);
       }
       decode() {
         return Promise.resolve();
@@ -1293,12 +1294,16 @@ it("ignores a step up that finishes loading after browsing away", async () => {
     large: [2560, 2048],
   });
   const decodes = new Map<string, () => void>();
+  const loaders: { src: string }[] = [];
   vi.stubGlobal(
     "Image",
     class {
       decoding = "";
       referrerPolicy = "";
       src = "";
+      constructor() {
+        loaders.push(this);
+      }
       decode() {
         return new Promise<void>((resolve) => decodes.set(this.src, resolve));
       }
@@ -1313,6 +1318,9 @@ it("ignores a step up that finishes loading after browsing away", async () => {
   showNext();
   fireEvent.load(screen.getByRole("img"));
   await act(async () => {});
+  // The first photo's step up stops downloading.
+  const downloading = loaders.map((loader) => loader.src);
+  expect(downloading.filter((src) => src.includes("photo.png"))).toEqual([]);
   await settle("photo.png");
   expect(shown()).toBe("medium");
   await settle("next.png");

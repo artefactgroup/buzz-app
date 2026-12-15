@@ -274,10 +274,11 @@ it("requests no thumbnail for a re-adopted original", async () => {
   expect(thumbnailOf(next)).toBeNull();
 });
 
-it("draws the timeline copy while its link keeps the full image", () => {
+it("draws the timeline copy while its link keeps the full image", async () => {
+  const owner = session();
   const view = render(
     <AttachmentImage
-      session={session()}
+      session={owner}
       attachment={{ url: source, kind: "image" }}
       source={source}
       preview="https://image.test/one.medium.webp"
@@ -288,6 +289,9 @@ it("draws the timeline copy while its link keeps the full image", () => {
     "https://image.test/one.medium.webp",
   );
   expect(view.container.querySelector("a")).toHaveAttribute("href", source);
+  // The copy's size isn't remembered as the original's.
+  await decode(view).release();
+  expect(imageDimensions(owner, source)).toBeUndefined();
 });
 
 it.each([
