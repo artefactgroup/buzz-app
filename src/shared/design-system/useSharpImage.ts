@@ -160,10 +160,7 @@ export function useSharpImage(ready: ReadyImage) {
     );
   }, [status, src, ref]);
   if (copy?.src !== src) return image;
-  return {
-    ...image,
-    src: copy.url,
-    // The original loaded; a copy that won't load gives way to it.
-    onError: () => setCopy(undefined),
-  };
+  // Paint the copy over the original instead of loading it as the source:
+  // the source stays the relay URL that the native Download Image saves.
+  return { ...image, style: { content: `url("${copy.url}")` } };
 }

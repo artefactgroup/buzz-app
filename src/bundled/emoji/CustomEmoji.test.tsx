@@ -109,7 +109,7 @@ it("loads a relay emoji's 128px variant, and other hosts' artwork as given", () 
   expect(image(view)).toHaveAttribute("src", emoji.url);
 });
 
-it("draws a loaded emoji from a copy shrunk to its box, and falls back to the original if the copy fails", async () => {
+it("paints a loaded emoji from a copy shrunk to its box, keeping the original as its source", async () => {
   const relayEmoji = { shortcode: "party", url: "/media/party.png" };
   let report: ResizeObserverCallback = () => {};
   vi.stubGlobal(
@@ -151,9 +151,8 @@ it("draws a loaded emoji from a copy shrunk to its box, and falls back to the or
     {} as ResizeObserver,
   );
   await vi.waitFor(() =>
-    expect(image(view)).toHaveAttribute("src", "blob:copy"),
+    expect(image(view).style.content).toBe('url("blob:copy")'),
   );
-  fireEvent.error(image(view));
   expect(image(view)).toHaveAttribute("src", relayEmoji.url);
   expect(view.container).not.toHaveTextContent(":party:");
   vi.unstubAllGlobals();
