@@ -575,8 +575,9 @@ it("pastes a table only when each cell shows its field of the copied text", () =
       "A\tB\none\t2",
     ),
   ).toBe("| **A** | **B** |\n| --- | --- |\n| one | 2 |");
-  // A one-line cell would collapse spacing that is part of code's value.
-  for (const code of ['"a  b"', "a\tb", "a\nb"])
+  // A one-line cell would collapse code's spacing, and GFM would drop the
+  // backslash of its `\|`.
+  for (const code of ['"a  b"', "a\tb", "a\nb", "a\\|b"])
     expect(
       externalTableMarkdown(
         table(`<td><code>${code}</code></td><td>2</td>`),
