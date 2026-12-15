@@ -87,3 +87,10 @@ export function communitySwitcherLabels(
   }
   return new Map(rows.map(({ id, label }) => [id, label]));
 }
+
+/** TEMPORARY: Stable still saves a device-only name under this key. Nothing
+ * here reads it; leaving a community still deletes it until Stable retires
+ * the setting. */
+export function localCommunityNameKey(id: string, viewer: string) {
+  return `buzz-community-name.v1:${JSON.stringify([communityDestination(id).url, viewer])}`;
+}

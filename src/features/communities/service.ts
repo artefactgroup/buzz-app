@@ -29,7 +29,6 @@ import {
   type PendingOp,
   type SyncState,
 } from "./known-communities";
-import { forgetLocalCommunityNames } from "./forget-local-names";
 
 export const PROFILE_ABOUT_MAX_LENGTH = 500;
 /** Native relay sockets the app may hold at once, one per session; mirrors
@@ -435,7 +434,6 @@ export function createCommunities(
         }
         presenceActivity.setViewer(viewer);
         if (saved.selected) acquire(saved.selected, viewer);
-        forgetLocalCommunityNames();
         // A seeded record is saved once so later configuration changes cannot revoke it.
         update({ ...saved, viewer, status: "ready" }, seeded);
         refreshPresentation();

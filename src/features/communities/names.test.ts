@@ -6,6 +6,7 @@ import {
   communityActionLabel,
   communityName,
   communitySwitcherLabels,
+  localCommunityNameKey,
   publishedCommunityName,
 } from "./names";
 import { flush } from "../relay/testing";
@@ -97,19 +98,20 @@ it("keeps the saved label until the community publishes a name, without saving t
   expect(reads.filter((url) => url.endsWith("/session"))).toEqual([]);
 });
 
-it("clears device-only names saved by earlier builds, for every account, and shows the community's own name", async () => {
-  const legacy = (account: string) =>
-    `buzz-community-name.v1:${JSON.stringify([origin, account])}`;
-  localStorage.setItem(legacy(viewer), "Old nickname");
-  localStorage.setItem(legacy(other), "Other account's nickname");
-  localStorage.setItem("buzz-unrelated", "kept");
+it("ignores device-only names saved by earlier builds and keeps them for both accounts", async () => {
+  // Stable still reads these, so this build neither shows nor deletes them.
+  localStorage.setItem(localCommunityNameKey(origin, viewer), "Old nickname");
+  localStorage.setItem(localCommunityNameKey(origin, other), "Other account");
   const { client, resolve } = setup();
   resolve(Response.json({}));
   await flush();
   expect(communityName(membership(client))).toBe("Saved label");
-  expect(localStorage.getItem(legacy(viewer))).toBeNull();
-  expect(localStorage.getItem(legacy(other))).toBeNull();
-  expect(localStorage.getItem("buzz-unrelated")).toBe("kept");
+  expect(localStorage.getItem(localCommunityNameKey(origin, viewer))).toBe(
+    "Old nickname",
+  );
+  expect(localStorage.getItem(localCommunityNameKey(origin, other))).toBe(
+    "Other account",
+  );
 });
 
 it("does not apply a discovery response after its consumers are released", async () => {

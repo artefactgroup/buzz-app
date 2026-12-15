@@ -5,6 +5,7 @@ import type { RelaySession } from "../relay/session";
 import { useChannelTabState } from "../../bundled/channels/useChannelTabState";
 import { readView, writeView } from "../../shared/view-state";
 import { purgeCommunityDeviceState } from "./device-state";
+import { localCommunityNameKey } from "./names";
 import { repositoriesKey } from "./repositories";
 
 // The relay's stores record what they are asked to forget, in order.
@@ -85,6 +86,8 @@ it("forgets every store partitioned to the left community and viewer, and nothin
   const scope = `${origin}:${viewer}`;
   localStorage.setItem(repositoriesKey(origin, viewer), "/code");
   localStorage.setItem(repositoriesKey(origin, other), "/other-account");
+  localStorage.setItem(localCommunityNameKey(origin, viewer), "Local nickname");
+  localStorage.setItem(localCommunityNameKey(origin, other), "Other account");
   writeView(scope, "draft:general", "unsent");
   writeView(scope, "channel", "general");
   writeView(`${kept}:${viewer}`, "draft:general", "another community");
@@ -106,6 +109,12 @@ it("forgets every store partitioned to the left community and viewer, and nothin
   expect(localStorage.getItem(timeZoneAnswer(scope))).toBeNull();
   expect(localStorage.getItem(timeZoneAnswer(`${kept}:${viewer}`))).toBe(
     "Europe/Paris",
+  );
+  expect(
+    localStorage.getItem(localCommunityNameKey(origin, viewer)),
+  ).toBeNull();
+  expect(localStorage.getItem(localCommunityNameKey(origin, other))).toBe(
+    "Other account",
   );
   expect(localStorage.getItem(repositoriesKey(origin, viewer))).toBeNull();
   expect(localStorage.getItem(repositoriesKey(origin, other))).toBe(
