@@ -19,7 +19,8 @@ import {
   XIcon,
 } from "../../shared/design-system/icons/index";
 import type { PeekFollow, PeekTarget } from "./SearchPreview";
-import { Avatar } from "../../shared/design-system/ui/Avatar";
+import type { Presence } from "../../features/presence/presence";
+import { PresenceAvatar } from "../../features/presence/react";
 import { Badge } from "../../shared/design-system/ui/Badge";
 import { Button } from "../../shared/design-system/ui/Button";
 import { NavigationItem } from "../../shared/design-system/ui/NavigationItem";
@@ -72,6 +73,8 @@ export type SearchDestination = {
         shape: "circle" | "squircle";
         /** Whose initials stand in for a missing image; the label's if not given. */
         name?: string | undefined;
+        /** The person shown, badged with their presence. */
+        person?: { pubkey: string; presence: Presence | undefined } | undefined;
       }
     | undefined;
   /** What the preview beside the results reads for this row. */
@@ -842,12 +845,14 @@ export function SearchChoices({
                 data-tone={kind}
               >
                 {avatar ? (
-                  <Avatar
+                  <PresenceAvatar
                     alt=""
                     fallback={avatar.name ?? label}
                     src={avatar.src}
                     size="small"
                     shape={avatar.shape}
+                    presence={avatar.person?.presence}
+                    pubkey={avatar.person?.pubkey}
                   />
                 ) : (
                   <PageIcon

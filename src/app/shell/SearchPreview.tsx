@@ -16,7 +16,7 @@ import {
 import { termMatches } from "../../features/search/snippet";
 import { SEARCH_DEBOUNCE_MS } from "../../shared/search-debounce";
 import { formatItemTimestamp } from "../../shared/datetime";
-import { Avatar } from "../../shared/design-system/ui/Avatar";
+import { PresenceAvatar } from "../../features/presence/react";
 import { MessageRow } from "../../features/messages/MessageRow";
 import type { SearchDestination, SearchTone } from "./SearchChoices";
 import { SEARCH_KINDS, eventMentions, searchText } from "./useSearchMessages";
@@ -350,12 +350,14 @@ export function SearchPreview({
       <div className="search-peek-summary">
         <div className="search-peek-head">
           {row.avatar && !message ? (
-            <Avatar
+            <PresenceAvatar
               alt=""
               fallback={row.avatar.name ?? row.label}
               src={row.avatar.src}
               size="default"
               shape={row.avatar.shape}
+              presence={row.avatar.person?.presence}
+              pubkey={row.avatar.person?.pubkey}
             />
           ) : (
             <span

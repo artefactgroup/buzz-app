@@ -1,4 +1,5 @@
-import { useCallback, useSyncExternalStore } from "react";
+import { type ComponentProps, useCallback, useSyncExternalStore } from "react";
+import { Avatar } from "../../shared/design-system/ui/Avatar";
 import type { Presence, PresenceStatus } from "./presence";
 
 export function usePresenceStatus(
@@ -19,4 +20,35 @@ export function usePresenceStatus(
     [presence, pubkey],
   );
   return useSyncExternalStore(subscribe, snapshot, snapshot);
+}
+
+/** The avatar badge for a status; Unknown shows none. */
+export const presenceBadge = (status: PresenceStatus) =>
+  status === "unknown" ? undefined : status;
+
+/** A person's avatar badged with their live presence. Unless `spoken` is
+ * false, the status is also read ahead of the name that follows it, for rows
+ * named by their content. */
+export function PresenceAvatar({
+  presence,
+  pubkey,
+  profile = false,
+  spoken = true,
+  ...avatar
+}: Omit<ComponentProps<typeof Avatar>, "statusBadge"> & {
+  presence: Presence | undefined;
+  pubkey: string | undefined;
+  /** Subscribe with profile priority, for someone the viewer is focused on. */
+  profile?: boolean;
+  spoken?: boolean;
+}) {
+  const status = usePresenceStatus(presence, pubkey, profile);
+  return (
+    <>
+      <Avatar {...avatar} statusBadge={presenceBadge(status)} />
+      {spoken && status !== "unknown" && (
+        <span className="sr-only">{`${status}, `}</span>
+      )}
+    </>
+  );
 }

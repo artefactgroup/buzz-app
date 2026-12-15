@@ -40,7 +40,11 @@ import type { VerifiedProfile } from "../relay/verified-profile";
 import { peopleRelationships } from "../profiles/relationships";
 import { useChipRemoval } from "./useChipRemoval";
 import type { Presence } from "../presence/presence";
-import { usePresenceStatus } from "../presence/react";
+import {
+  PresenceAvatar,
+  presenceBadge,
+  usePresenceStatus,
+} from "../presence/react";
 import styles from "./NewMessage.module.css";
 import { avatarMedia } from "../../shared/avatar-source";
 
@@ -589,10 +593,17 @@ export function RecipientPicker({
                   );
                 }}
               >
-                <ChipAvatar
-                  person={person}
-                  media={session.media}
+                {/* Profile priority: a chosen person is about to be messaged. */}
+                <PresenceAvatar
+                  alt=""
+                  fallback={person.name}
+                  src={avatarMedia(person.picture, session.media)}
+                  size="small"
+                  shape={person.isAgent ? "squircle" : "circle"}
                   presence={session.presence}
+                  pubkey={person.pubkey}
+                  profile
+                  spoken={false}
                 />
                 <span className={styles.removeIcon}>
                   <XIcon size={12} aria-hidden="true" />
@@ -887,29 +898,6 @@ function optionKey(target: EventTarget | null) {
     : undefined;
 }
 
-/** A chosen person is about to be messaged, so their presence reads first. */
-function ChipAvatar({
-  person,
-  media,
-  presence,
-}: {
-  person: Recipient;
-  media: RelaySession["media"];
-  presence: Presence;
-}) {
-  const status = usePresenceStatus(presence, person.pubkey, true);
-  return (
-    <Avatar
-      alt=""
-      fallback={person.name}
-      src={avatarMedia(person.picture, media)}
-      size="small"
-      shape={person.isAgent ? "squircle" : "circle"}
-      statusBadge={status === "unknown" ? undefined : status}
-    />
-  );
-}
-
 /** The chip's remove button is named for removal, so its status is spoken here. */
 function ChipPresence({
   pubkey,
@@ -970,7 +958,7 @@ const RecipientOption = memo(function RecipientOption({
           src={avatarMedia(person.picture, media)}
           size="default"
           shape={person.isAgent ? "squircle" : "circle"}
-          statusBadge={status === "unknown" ? undefined : status}
+          statusBadge={presenceBadge(status)}
         />
       }
       label={

@@ -9349,7 +9349,7 @@ it("keeps the directory's order for tied people, as New message does", async () 
   }
 });
 
-it("finds a person by username and opens a draft to them", async () => {
+it("finds a person by username, shows their presence and opens a draft to them", async () => {
   const relay = keypair(),
     viewer = keypair(),
     alice = keypair();
@@ -9361,7 +9361,15 @@ it("finds a person by username and opens a draft to them", async () => {
         : [];
     },
   });
-  const t = peopleSession(owner.session);
+  const t = peopleSession({
+    ...owner.session,
+    presence: {
+      ...owner.session.presence,
+      status: (pubkey: string) =>
+        pubkey === alice.pubkey ? "online" : "unknown",
+      subscribe: () => () => {},
+    },
+  });
   const openNewMessage = vi.fn();
   try {
     render(
@@ -9385,6 +9393,7 @@ it("finds a person by username and opens a draft to them", async () => {
     ).findByRole("option");
     expect(row).toHaveTextContent("Alice Chen");
     expect(row).toHaveTextContent("@achen · Start a direct message");
+    expect(row).toHaveAccessibleName(/^online,\s*Alice Chen/);
     expect(row).toHaveAttribute("aria-selected", "true");
     fireEvent.keyDown(screen.getByRole("combobox", { name: "Search Buzz" }), {
       key: "Enter",
