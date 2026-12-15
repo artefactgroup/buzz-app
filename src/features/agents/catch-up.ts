@@ -68,6 +68,8 @@ export type Stream = Readonly<{
   kinds: readonly number[];
   since: number;
   enabled: boolean;
+  /** Its watch follows the owner's muted channels. */
+  muted?: true;
 }>;
 type Position = Pick<EventData, "id" | "created_at">;
 
@@ -473,6 +475,7 @@ function streamsMade(agent: Pick<Agent, "key" | "attention">) {
         ...(channel ? { channel } : {}),
         kinds: value.kinds.length ? value.kinds : CHANNEL_KINDS,
         since: value.since,
+        ...(value.channels === "muted" ? { muted: true as const } : {}),
         enabled:
           value.enabled && !interestPaused(agent.attention, value.interest_id),
       });

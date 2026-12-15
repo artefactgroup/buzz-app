@@ -253,6 +253,13 @@ async function publishAsRunner(
     : requireCustody(host).publish(runner.member, event);
 }
 
+const MUTES_UNAVAILABLE =
+  "This app can't read your owner's muted channels here, so a muted-channels watch hears nothing.";
+/** Whether the host can read the owner's mutes for the agent, now or once
+ * they load. */
+const mutesReadable = (host: RunnerHandleHost, agent: Agent) =>
+  !!host.mutes && host.mutes(agent) !== null;
+
 /** The agent's attention as its handle offers it, until `lifetime` ends.
  * Reads the saved record each call, so it is current however long the run
  * lasts. */
@@ -272,9 +279,22 @@ function createRunnerAttention(
         return agent ? host.classifier(agent.relay) : "unavailable";
       },
       show: async (slug: string, interest?: string) => {
-        const result = await show(record(), slug, seconds(), interest);
-        const object = result.object;
+        const shown = await show(record(), slug, seconds(), interest);
+        const object = shown.object;
         const agent = host.agent(key);
+        const result =
+          agent &&
+          object?.type === "event" &&
+          object.channels === "muted" &&
+          !mutesReadable(host, agent)
+            ? {
+                ...shown,
+                listening: {
+                  status: "unavailable" as const,
+                  reason: MUTES_UNAVAILABLE,
+                },
+              }
+            : shown;
         if (!agent || !object || object.type === "interest" || !object.channel)
           return result;
         const member = host.member(agent, {
@@ -369,11 +389,11 @@ function createRunnerAttention(
               if (
                 value.type === "event" &&
                 value.channels === "muted" &&
-                (!host.mutes || host.mutes(agent) === null)
+                !mutesReadable(host, agent)
               )
                 throw new AttentionError(
                   "invalid-operation",
-                  "This app can't read your owner's muted channels, so a muted-channels watch would hear nothing here.",
+                  MUTES_UNAVAILABLE,
                 );
               const channels =
                 value.type === "event" && Array.isArray(value.channels)

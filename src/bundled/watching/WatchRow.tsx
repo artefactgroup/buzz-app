@@ -120,12 +120,18 @@ export function createWatchComponents({
     const completed = sourceCompleted(agent.sourceRuns, agent.attention[slug]);
     // Nothing runs while relay attention is still being read or can't be,
     // as the tab's status line says.
-    const state =
-      agent.attentionEnabled &&
-      watch.enabled &&
-      !paused &&
-      !completed &&
-      !description.spent
+    // A community that keeps no preferences has no mutes to follow.
+    const unavailable =
+      watch.type === "event" &&
+      watch.channels === "muted" &&
+      session?.sidebarPreferences.snapshot().status === "unsupported";
+    const state = unavailable
+      ? "Unavailable"
+      : agent.attentionEnabled &&
+          watch.enabled &&
+          !paused &&
+          !completed &&
+          !description.spent
         ? "Active"
         : "Paused";
     const section = (label: string, content: React.ReactNode) => (
@@ -561,7 +567,7 @@ export function createWatchComponents({
                       watch.type === "source"
                         ? label.text
                         : watch.type === "event"
-                          ? `New messages in ${watch.channels === "all" ? "all joined channels" : watch.channels === "muted" ? "muted channels" : watch.channels.map(name).join(", ")}${watch.classifier ? ", filtered for relevance" : ""}.`
+                          ? `New messages in ${watch.channels === "all" ? "all joined channels" : watch.channels === "muted" ? "muted channels" : watch.channels.map(name).join(", ")}${watch.classifier ? ", filtered for relevance" : ""}.${unavailable ? " This community can't keep muted channels, so it hears nothing." : ""}`
                           : `${description.title}. ${watch.prompt}`,
                     )}
                 {!shown?.details && label.url && (

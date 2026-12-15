@@ -12082,49 +12082,6 @@ it("runs once per matching watch, and passes a classifier watch it cannot classi
   expect(triggers[1]).not.toHaveProperty("interest");
 });
 
-it("hears a muted-channels watch only where the owner's confirmed mutes say", async () => {
-  const { service, run, emit, prefer } = await setup();
-  await service.create({ type: "example/echo", name: "Echo" });
-  await service.save(bot, { attentionEnabled: true });
-  await service.save(bot, {
-    attention: {
-      "watch/muted": {
-        type: "event",
-        interest_id: "default",
-        enabled: true,
-        since: 1,
-        channels: "muted",
-        kinds: [],
-      },
-    },
-  });
-  const heard = () =>
-    run.mock.calls
-      .map(([delivery]) => delivery.trigger)
-      .filter((trigger) => "slug" in trigger && trigger.slug === "watch/muted")
-      .map((trigger) => "event" in trigger && trigger.event.id[0]);
-  // Cached mutes are not yet the owner's: the event waits, unseen.
-  prefer({ status: "loading", cached: true, data: { muted: [channel] } });
-  emit({ events: [deploy("a")] });
-  await new Promise((resolve) => setTimeout(resolve, 20));
-  expect(heard()).toEqual([]);
-  prefer({ status: "ready", data: { muted: [channel] } });
-  await vi.waitFor(() => expect(heard()).toEqual(["a"]));
-  // Unmuted, the channel is the owner's again.
-  prefer({ status: "ready", data: { muted: [] } });
-  emit({ events: [deploy("b")] });
-  await vi.waitFor(() =>
-    expect(
-      run.mock.calls.some(
-        ([delivery]) =>
-          "event" in delivery.trigger &&
-          delivery.trigger.event.id === deploy("b").id,
-      ),
-    ).toBe(true),
-  );
-  expect(heard()).toEqual(["a"]);
-});
-
 /** The community of the agent `classifiedAgent` makes. */
 const agentRelay = "wss://relay.example.test";
 /** Native TypeSafe: the saved key, and the answers the test sets. */
@@ -16610,6 +16567,107 @@ it("wakes a watch added since for nothing older, though an overlapping watch cat
   } finally {
     vi.useRealTimers();
   }
+});
+
+describe("a muted-channels watch", () => {
+  /** An agent with an explicit watch and a muted-channels one on `channel`,
+   * set up at `now`, then a minute on. */
+  async function muting(explicit = true) {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const f = await setup({ identities: [echo] });
+    const now = nowSeconds();
+    vi.setSystemTime(now * 1000);
+    const watch = chat["watch/chat"];
+    await f.service.save(bot, {
+      attentionEnabled: true,
+      attention: {
+        "watch/channel": null,
+        "watch/chat": explicit ? watch : null,
+        "watch/muted": { ...watch, channels: "muted" },
+      },
+    });
+    await settle();
+    vi.setSystemTime((now + 60) * 1000);
+    /** Posts `content` live, as the relay stores it too. */
+    const post = (content: string, at = now + 30) => {
+      const event = posted(content, at);
+      f.history.push(event);
+      f.emit({ events: [event] });
+    };
+    const muted = () =>
+      f.run.mock.calls.flatMap(([{ trigger }]) =>
+        trigger.type === "catch-up" && trigger.slug === "watch/muted"
+          ? trigger.events.map(({ event }) => event.content)
+          : trigger.type === "watch" && trigger.slug === "watch/muted"
+            ? [trigger.event.content]
+            : [],
+      );
+    const chats = () => heard(f.run).length - muted().length;
+    return { ...f, post, muted, chats };
+  }
+  afterEach(() => vi.useRealTimers());
+
+  it("lets an overlapping watch run while mutes are unknown, then catches up on what it waited for", async () => {
+    const f = await muting();
+    f.prefer({ status: "loading", cached: true, data: { muted: [channel] } });
+    f.post("waited");
+    await vi.waitFor(() => expect(f.chats()).toBe(1));
+    await settle();
+    expect(f.muted()).toEqual([]);
+    f.prefer({ status: "ready", data: { muted: [channel] } });
+    await vi.waitFor(() => expect(f.muted()).toEqual(["waited"]));
+    f.post("live", nowSeconds());
+    await vi.waitFor(() => expect(f.muted()).toEqual(["waited", "live"]));
+    await settle();
+    f.prefer({ status: "ready", data: { muted: [channel] } });
+    await settle();
+    await settle();
+    expect(f.muted()).toEqual(["waited", "live"]);
+  });
+
+  it("catches up on more events than it holds once mutes are known", async () => {
+    const f = await muting(false);
+    f.prefer({ status: "loading" });
+    const count = 300;
+    for (let i = 0; i < count; i++)
+      f.post(`m${i}`, nowSeconds() - 50 + (i % 30));
+    await settle();
+    expect(f.muted()).toEqual([]);
+    f.prefer({ status: "ready", data: { muted: [channel] } });
+    await vi.waitFor(() => expect(f.muted()).toHaveLength(count), {
+      timeout: 10_000,
+    });
+    expect(new Set(f.muted()).size).toBe(count);
+  }, 30_000);
+
+  it("honors a confirmed unmute through a failed refresh, and follows mutes once they recover", async () => {
+    const f = await muting();
+    f.prefer({ status: "ready", data: { muted: [channel] } });
+    f.post("muted");
+    await vi.waitFor(() => expect(f.muted()).toEqual(["muted"]));
+    // The full read failed, but the unmute since was confirmed.
+    f.prefer({ status: "error", data: { muted: [] } });
+    f.post("unmuted", nowSeconds() - 20);
+    await vi.waitFor(() => expect(f.chats()).toBe(2));
+    await settle();
+    expect(f.muted()).toEqual(["muted"]);
+    f.prefer({ status: "ready", data: { muted: [channel] } });
+    f.post("again", nowSeconds());
+    await vi.waitFor(() => expect(f.muted()).toEqual(["muted", "again"]));
+  });
+
+  it("hears nothing where the community keeps no preferences, and says why", async () => {
+    const f = await muting();
+    f.prefer({ status: "unsupported" });
+    f.post("quiet");
+    await vi.waitFor(() => expect(f.chats()).toBe(1));
+    await settle();
+    expect(f.muted()).toEqual([]);
+    const handle = await handleOf(f.run, f.emit);
+    await expect(handle.attention?.show("watch/muted")).resolves.toMatchObject({
+      listening: { status: "unavailable" },
+    });
+  });
 });
 
 it("catches up a watch of other kinds, or of every kind, on what it missed", async () => {

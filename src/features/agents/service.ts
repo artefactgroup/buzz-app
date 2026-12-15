@@ -9188,11 +9188,14 @@ export class AgentsService extends Service implements Agents {
       if (proven && !wasProven) runnersOf(this).tick();
       runnersOf(this).catchUp(false);
     });
-    // A roster the relay confirms decides the events held for it, and the
-    // owner's mutes decide those held for muted-channel watches.
-    const release = () => runnersOf(this).releaseHeld(heard);
-    const stopRosters = live.subscribeRoster(release);
-    const stopMutes = session.sidebarPreferences.subscribe(release);
+    // A roster the relay confirms decides the events held for it.
+    const stopRosters = live.subscribeRoster(() =>
+      runnersOf(this).releaseHeld(heard),
+    );
+    // Mutes once known let muted-channels watches catch up.
+    const stopMutes = session.sidebarPreferences.subscribe(() =>
+      runnersOf(this).mutesChanged(),
+    );
     return () => {
       stopEvents();
       stopStatus();
@@ -9625,8 +9628,10 @@ export class AgentsService extends Service implements Agents {
     );
   }
   /** The channels the agent's owner muted, from the owner's session of its
-   * community: undefined until they are confirmed, null where the agent runs
-   * on its own connection, which has no owner's mutes. */
+   * community: undefined until the relay confirmed them, null where they
+   * can't be read: the agent runs on its own connection, or the community
+   * keeps no preferences. Confirmed mutes stay known through a failed
+   * refresh, with the mutes and unmutes confirmed since. */
   private mutes(agent: Agent): readonly string[] | null | undefined {
     if (this.own?.has(agent.key)) return null;
     const store = this.bindingOf(agent)?.session.sidebarPreferences;
@@ -9634,13 +9639,10 @@ export class AgentsService extends Service implements Agents {
     // Read once something needs them, as a session that never shows the
     // sidebar may not have.
     if (preferences?.status === "idle") void store?.ensure().catch(() => {});
-    if (
-      !preferences ||
-      preferences.cached ||
-      (preferences.status !== "ready" && preferences.status !== "unsupported")
-    )
-      return undefined;
-    return preferences.data?.muted ?? [];
+    if (preferences?.status === "unsupported") return null;
+    return preferences?.data && !preferences.cached
+      ? preferences.data.muted
+      : undefined;
   }
   /** Whether the event's channel is a DM of exactly the agent and one other,
    * by the same roster. A group DM, or one whose roster is unknown, is not. */

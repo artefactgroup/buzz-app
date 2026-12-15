@@ -297,7 +297,7 @@ ${WRITES}`,
   ),
   tool(
     "watch_show",
-    `One watch and its expected_state; for a timer, its used occurrences, next_due and status. An addressed watch also reports held or blocked delivery when destination membership is unconfirmed or absent. ${SPEND}`,
+    `One watch and its expected_state; for a timer, its used occurrences, next_due and status. An addressed watch also reports held or blocked delivery when destination membership is unconfirmed or absent. A muted-channels watch reports listening unavailable, with the reason, where your owner's mutes can't be read. ${SPEND}`,
     { id, interest: scope },
     ["id"],
   ),
