@@ -4,7 +4,7 @@
   "apiVersion": 1,
   "description": "View member and agent profiles and recent activity.",
   "discovery": {
-    "category": "people-and-communities",
+    "category": "people-communities",
     "tags": ["Core", "Essentials", "people"]
   }
 }

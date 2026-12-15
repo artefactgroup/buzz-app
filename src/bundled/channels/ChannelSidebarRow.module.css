@@ -235,7 +235,7 @@
 }
 .row[data-ordinary] .label {
   color: var(--text-navigation-unread);
-  font-weight: var(--type-weight-semibold);
+  font-weight: var(--type-weight-unread);
 }
 /* The selected destination carries its fill's ink, which may be white on a
    saturated accent; the weight still marks it unread. */

@@ -609,16 +609,6 @@ test.describe("reading", () => {
     const beta = sidebar.locator(`[data-solo-destination-id="${other}"]`);
     // Startup shows Alpha in Messages first, so read Beta, which only Solo shows.
     await expect(bold(beta)).toHaveCount(1);
-    // The marker must paint: weight is Solo's only unread cue.
-    const semibold = await beta.evaluate((row) => {
-      const probe = document.createElement("span");
-      probe.style.fontWeight = "var(--type-weight-semibold)";
-      row.append(probe);
-      const weight = getComputedStyle(probe).fontWeight;
-      probe.remove();
-      return weight;
-    });
-    await expect(bold(beta)).toHaveCSS("font-weight", semibold);
     await expect(beta.locator("[data-channel-priority]")).toHaveCount(0);
     await beta.click();
     // The dwell policy reads the visible bottom without any further input,

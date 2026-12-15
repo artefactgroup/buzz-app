@@ -1,4 +1,4 @@
-import { pluginCategoryDefinitions } from "../plugin-categories";
+import { pluginCategory } from "../plugin-categories";
 import { GearIcon, SquaresFourIcon } from "../../shared/design-system/icons";
 import { useEffect, useSyncExternalStore } from "react";
 import type { AppServices } from "../services";
@@ -223,10 +223,9 @@ export function useSearchSettings({
     plugins && pluginState?.configuration.status === "ready"
       ? pluginState.configuration.catalog.plugins
           .flatMap((plugin) => {
-            const category =
-              pluginCategoryDefinitions.find(
-                (item) => item.id === plugin.manifest.discovery?.category,
-              )?.label ?? "Other";
+            const category = pluginCategory(
+              plugin.manifest.discovery?.category,
+            ).label;
             const rank = Math.min(
               matchRank(plugin.manifest.name, needle) ?? Infinity,
               (wordRank(category, needle) ?? Infinity) + 1,

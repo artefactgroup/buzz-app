@@ -141,7 +141,7 @@ import {
 } from "./settings-sections";
 import { SettingsSectionLink } from "../features/navigation/SettingsSectionLink";
 
-import { pluginCategoryDefinitions } from "./plugin-categories";
+import { pluginCategory, pluginCategoryDefinitions } from "./plugin-categories";
 import { scrollport } from "./scrollport";
 
 const EMPTY_PLUGIN_GROUPS: ReturnType<typeof groupPlugins> = [];
@@ -217,10 +217,7 @@ function comparePlugins(a: PluginInfo, b: PluginInfo) {
 }
 
 function groupPlugins(plugins: readonly PluginInfo[]) {
-  const known = new Map<string, PluginInfo[]>(
-    pluginCategoryDefinitions.map(({ id }) => [id, []]),
-  );
-  const other: PluginInfo[] = [];
+  const groups = new Map<string, PluginInfo[]>();
   const core: PluginInfo[] = [];
   for (const plugin of plugins) {
     // Diagnostics are offered through agent requests in this panel.
@@ -229,25 +226,26 @@ function groupPlugins(plugins: readonly PluginInfo[]) {
       core.push(plugin);
       continue;
     }
-    const group = known.get(plugin.manifest.discovery?.category ?? "");
-    (group ?? other).push(plugin);
+    const { id } = pluginCategory(plugin.manifest.discovery?.category);
+    const entries = groups.get(id) ?? [];
+    entries.push(plugin);
+    groups.set(id, entries);
   }
-  for (const entries of known.values()) entries.sort(comparePlugins);
-  other.sort(comparePlugins);
   return [
     ...(core.length
       ? [
           {
-            id: "core",
+            id: "core" as const,
             plugins: core.sort(comparePlugins),
           },
         ]
       : []),
-    ...pluginCategoryDefinitions.flatMap(({ id, label }) => {
-      const entries = known.get(id) ?? [];
-      return entries.length ? [{ id, label, plugins: entries }] : [];
+    ...pluginCategoryDefinitions.flatMap((category) => {
+      const entries = groups.get(category.id);
+      return entries
+        ? [{ ...category, plugins: entries.sort(comparePlugins) }]
+        : [];
     }),
-    ...(other.length ? [{ id: "other", label: "Other", plugins: other }] : []),
   ];
 }
 
@@ -1299,6 +1297,7 @@ export function Settings({
       >
         {!core && (
           <InlineHeader
+            icon={<group.icon size={18} />}
             id={`plugin-category-${group.id}`}
             title={
               <span className={styles.pluginCategoryTitle}>

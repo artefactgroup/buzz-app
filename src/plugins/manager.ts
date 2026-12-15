@@ -222,7 +222,7 @@ export function createPluginManager(
       throw new Error("Plugin catalog read is still in progress");
     catalogPending = true;
     try {
-      return await storage.getCatalog();
+      return await storage.getCatalog(inUse?.());
     } finally {
       catalogPending = false;
     }
@@ -311,6 +311,7 @@ export function createPluginManager(
   }
   // Set by agents: what each plugin protects, released before it's deleted.
   let protection: RemovalProtection | undefined;
+  let inUse: (() => readonly string[]) | undefined;
   const change = async (action: ManagementAction, id: string) => {
     if (action === "remove" && protection && !busy && !closed) {
       // Holds busy so no other edit starts between the release and the delete;
@@ -383,6 +384,14 @@ export function createPluginManager(
       protection = guard;
       return () => {
         if (protection === guard) protection = undefined;
+      };
+    },
+    /** Names the plugins with running work, which an update with no review leaves
+     * until it ends, since replacing a plugin stops its work. */
+    holdUpdates(read: () => readonly string[]) {
+      inUse = read;
+      return () => {
+        if (inUse === read) inUse = undefined;
       };
     },
     requests,

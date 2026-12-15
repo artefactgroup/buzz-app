@@ -3,5 +3,5 @@
   "name": "Moderation",
   "apiVersion": 1,
   "description": "Review reports and feedback, investigate issues, and take action.",
-  "discovery": { "category": "people-and-communities" }
+  "discovery": { "category": "people-communities" }
 }

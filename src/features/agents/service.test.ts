@@ -125,6 +125,8 @@ import {
 } from "./catch-up";
 import { CHANNEL_KINDS } from "../relay/live";
 import { fileStore, loadAgentStorage, type AgentStore } from "./state";
+import * as agentState from "./state";
+import { MentionListeners } from "./mention-listeners";
 import {
   INTERRUPTED_PREFIX,
   readInterrupted,
@@ -6386,10 +6388,13 @@ it("aborts the in-flight run, and drops what is queued, when the agent is remove
     ],
   });
   await vi.waitFor(() => expect(held).toBeDefined());
+  // Updates without review wait while the type's plugin runs this turn.
+  expect(service.workingPlugins()).toEqual(["example"]);
   await service.remove(bot);
   expect(held?.signal.aborted).toBe(true);
   await settle();
   expect(run).toHaveBeenCalledTimes(1);
+  expect(service.workingPlugins()).toEqual([]);
 });
 
 it("drops its events while another copy of the app holds the agent, and runs once it holds it", async () => {
@@ -16215,6 +16220,74 @@ it("catches a muted-channels watch up once on what it missed, once mutes are kno
   }
 });
 
+it("does not repeat a recovered mention when a lagging watch reads it first", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  const origin = "https://relay.example.test";
+  const start = nowSeconds();
+  const storage = memoryStorage() as AgentStore;
+  let release!: () => void;
+  const mentionRead = new Promise<void>((done) => {
+    release = done;
+  });
+  const recovered = vi
+    .spyOn(agentState, "agentPageRecovered")
+    .mockReturnValue(false);
+  try {
+    const first = await setup({ storage, identities: [echo] });
+    await first.service.save(bot, {
+      attentionEnabled: true,
+      attention: { ...chat, "watch/channel": null },
+    });
+    await settle();
+    new MentionListeners(storage, false).remember(origin, {
+      viewer,
+      scope: `${origin}:${viewer}`,
+      start,
+    });
+    const completed = ownerMessage(channel, "completed", start + 10, [
+      ["p", bot],
+    ]);
+    const missed = ownerMessage(channel, "missed", start + 11, [["p", bot]]);
+    const key = streamKey(bot, MENTIONS);
+    const prior = readCheckpoints(storage);
+    await writeCheckpoints(
+      storage,
+      { ...prior, [key]: { through: completed.created_at } },
+      prior,
+    );
+    first.connect(false);
+    recovered.mockReturnValue(true);
+    vi.setSystemTime((start + 60) * 1000);
+    const app = await setup({
+      storage,
+      identities: [echo],
+      history: [completed, missed, posted("watched", start + 12)],
+      extend: ({ session }) => {
+        const read = vi.mocked(session.readRemote);
+        const original = read.getMockImplementation();
+        read.mockImplementation(async (...args) => {
+          if (args[0][0]?.["#p"]?.includes(bot)) await mentionRead;
+          return (await original?.(...args)) ?? [];
+        });
+      },
+    });
+    await vi.waitFor(() =>
+      expect(heard(app.run)).toEqual(["missed", "watched"]),
+    );
+    expect(readCheckpoints(storage)[key]?.heard).toContainEqual({
+      id: missed.id,
+      created_at: missed.created_at,
+    });
+    release();
+    await settle();
+    expect(heard(app.run)).toEqual(["missed", "watched"]);
+  } finally {
+    release();
+    recovered.mockRestore();
+    vi.useRealTimers();
+  }
+});
+
 it("does not catch up after a restart on a message it already heard live", async () => {
   vi.useFakeTimers({ toFake: ["Date"] });
   try {
@@ -17616,6 +17689,43 @@ it("passes over replayed mentions older than an hour", async () => {
   } finally {
     vi.useRealTimers();
   }
+});
+
+it("advances mention progress for an unavailable harness once WebKit recovery settles", async () => {
+  vi.useFakeTimers({ now: 1_000_000_000 });
+  onTestFinished(() => {
+    vi.useRealTimers();
+  });
+  const recovered = vi
+    .spyOn(agentState, "agentPageRecovered")
+    .mockReturnValue(true);
+  onTestFinished(() => recovered.mockRestore());
+  const storage = memoryStorage() as AgentStore;
+  const checkpoint = streamKey(bot, MENTIONS);
+  const through = nowSeconds() - 30;
+  await writeCheckpoints(storage, { [checkpoint]: { through } }, {});
+  const { emit, plugin, run, settleStartup, type } = await setup({
+    storage,
+    identities: [{ ...echo, type: "example/late" }],
+    starting: true,
+  });
+
+  await vi.advanceTimersByTimeAsync(5_000);
+  expect(readCheckpoints(storage)[checkpoint]?.through).toBe(through);
+  settleStartup();
+  await vi.advanceTimersByTimeAsync(5_000);
+  expect(readCheckpoints(storage)[checkpoint]?.through).toBe(nowSeconds());
+
+  plugin.agents.register({ ...type, id: "late" });
+  await vi.advanceTimersByTimeAsync(1_000);
+  emit({
+    channelId: channel,
+    events: [
+      ownerMessage(channel, "after enabling", nowSeconds(), [["p", bot]]),
+    ],
+  });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(heard(run)).toEqual(["after enabling"]);
 });
 
 it("finds mentions the live subscription lost while it stayed connected", async () => {

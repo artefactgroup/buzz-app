@@ -713,7 +713,9 @@ workflow being enabled, so turning it on again is a separate choice.
 
 **Settings → Plugins → Manage plugins** shows which plugins are on, turns them
 on and off, adds them from a Git repository or a local folder, and updates
-them. When a repository or folder contains multiple plugins, you can select
+them. Below Core, plugins are grouped by task. Search Settings by category
+name, such as **Documents**, to find plugins in that group.
+When a repository or folder contains multiple plugins, you can select
 several (or choose **Select all**) to review and install them together. Don't assume an
 optional plugin is on. Agents can ask to install or enable one, which you
 approve or decline.
@@ -734,7 +736,7 @@ For a Git-installed plugin, an agent's update request or a pinned install link
 can switch the tracked branch even when the code is unchanged. Review and
 confirm the update to save the new source; no reinstall is needed.
 
-Manage plugins shows **Update** as soon as the background check finds a newer version, and the top bar shows an **Update** button for it (one menu when several plugins have updates). Hover the button and choose its **×** to hide it until Buzz restarts or a newer version arrives; it stays in Manage plugins. Buzz checks plugins that support updates, whether installed from a folder or Git, at startup and hourly while the app is visible; turn this off per plugin with **Check for updates automatically** in its menu. Saved folders are checked offline too. Opening Settings or returning to the window does not start a separate check. Automatic checks require update support; Git sources also need a network connection. To check a saved folder or Git source yourself, open the plugin’s details and choose **Check for updates**. Choosing **Update** opens a review before installing anything. A new plugin update appears in the top bar at most once per interval: every 2 hours by default, or the choice in **Manage plugins → Update notices**. Manage plugins and the profile menu’s **Plugins** list show every available update at any time.
+Manage plugins shows **Update** as soon as the background check finds a newer version, and the top bar shows an **Update** button for it (one menu when several plugins have updates). Hover the button and choose its **×** to hide it until Buzz restarts or a newer version arrives; it stays in Manage plugins. Buzz checks plugins that support updates, whether installed from a folder or Git, at startup and hourly while the app is visible; turn this off per plugin with **Check for updates automatically** in its menu. Saved folders are checked offline too. Opening Settings or returning to the window does not start a separate check. Automatic checks require update support; Git sources also need a network connection. To check a saved folder or Git source yourself, open the plugin’s details and choose **Check for updates**. Choosing **Update** opens a review before installing anything. A new plugin update appears in the top bar at most once per interval: every 2 hours by default, or the choice in **Manage plugins → Update notices**. Manage plugins and the profile menu’s **Plugins** list show every available update at any time. Launching Buzz with `BUZZ_AUTOMATIC_PLUGIN_UPDATES` set to plugin ids lets those Git plugins update with no review when the update is the tip of the named branch they were installed from, keeps their host access and publisher, and passes the usual checks; see [plugins](plugins.md#updates-without-review).
 
 If your desktop plugin catalog offers **Select updates…**, Buzz opens one review
 for supported package updates. Check the ones you want. **Select all** checks

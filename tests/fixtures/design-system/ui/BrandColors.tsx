@@ -5,7 +5,7 @@ export function BrandColors() {
   return (
     <Section
       title="Colorways and plugin gradients"
-      description="Plugin artwork uses named palette steps. Its current step-9 endpoints have the same values in light and dark mode. Complete palette ramps are shown in Layer 0 below."
+      description="Each pair shows the highlight and base color. Settings adds a lighting layer for each theme."
     >
       <div className="brand-gradient-grid">
         {BRAND_GRADIENTS.map((gradient) => (
@@ -27,11 +27,6 @@ export function BrandColors() {
           </div>
         ))}
       </div>
-      <p className="text-body-sm text-secondary">
-        Family references follow the active theme. Shared luminance, chroma,
-        contrast and the original 35° hue shifts are no longer guaranteed.
-        Compare the real catalog in both modes before judging the mapping.
-      </p>
     </Section>
   );
 }

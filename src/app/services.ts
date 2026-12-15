@@ -234,6 +234,7 @@ export function createServices() {
         )?.phase() ?? "idle",
       ),
   });
+  ctx.effect(() => plugins.holdUpdates(agents.workingPlugins));
   ctx.effect(() =>
     plugins.protectRemoval({
       protects: (id) => agents.protectedBy(id),

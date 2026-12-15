@@ -4,7 +4,7 @@
   "apiVersion": 1,
   "description": "Render Buzz entities and web links with resolved labels.",
   "discovery": {
-    "category": "communication",
+    "category": "docs-files",
     "tags": ["Essentials", "messaging"]
   }
 }

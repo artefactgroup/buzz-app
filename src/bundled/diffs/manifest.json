@@ -4,7 +4,7 @@
   "apiVersion": 1,
   "description": "Render code changes as structured diffs in conversations.",
   "discovery": {
-    "category": "developer-tools-and-integrations",
+    "category": "engineering",
     "tags": ["code"]
   }
 }

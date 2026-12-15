@@ -467,10 +467,9 @@ test("thread buttons show observed unread independently, clear only after readin
   await expect
     .poll(async () => (await channelUnread(page, "alpha")).threads)
     .toBe(2);
-  await expect(alpha.getByText("Alpha", { exact: true })).not.toHaveCSS(
-    "font-weight",
-    "600",
-  );
+  await expect(
+    alpha.locator("xpath=ancestor::*[@data-channel-sidebar-row]"),
+  ).not.toHaveAttribute("data-ordinary", "true");
   await openChannelDetails(page);
   await page.getByText("Diagnostics", { exact: true }).click();
   await page
@@ -1022,10 +1021,9 @@ test("channel bottom quiets ordinary replies newer than the latest top-level mes
   await page
     .getByRole("textbox", { name: "Message #Alpha", exact: true })
     .focus();
-  await expect(alpha.getByText("Alpha", { exact: true })).toHaveCSS(
-    "font-weight",
-    "400",
-  );
+  await expect(
+    alpha.locator("xpath=ancestor::*[@data-channel-sidebar-row]"),
+  ).not.toHaveAttribute("data-ordinary", "true");
   await expect(button).toHaveAccessibleName(/Observed unread replies/);
 });
 

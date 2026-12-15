@@ -1,5 +1,5 @@
 import { test, expect } from "./fixture.mjs";
-import { openPage } from "./navigation.mjs";
+import { openPage, settleShellToggle } from "./navigation.mjs";
 
 test.use({
   pluginFixtures: true,
@@ -101,12 +101,171 @@ test("closing a heading's dialog with the mouse leaves its menu button visible",
   await more.click();
   await page.getByRole("menuitem", { name: "Workspace settings" }).click();
   const dialog = page.getByRole("dialog", { name: "Workspace settings" });
+  await expect(
+    dialog.getByRole("textbox", { name: "Workspace name" }),
+  ).toBeEnabled();
   await dialog.getByRole("button", { name: "Cancel" }).click();
   await expect(dialog).toHaveCount(0);
   await page.mouse.move(0, 0);
   // Focus returns to the menu button, so it has to stay visible.
   await expect(more).toBeFocused();
   await expect.poll(() => more.evaluate(unseen)).toBe("");
+});
+
+test.describe("workspace settings loading", () => {
+  test.use({ historyCounts: { alpha: 1, beta: 1 } });
+
+  // Hold the real catalog refresh used by WorkspaceSettings, not a timer or a
+  // component mock. Install after startup so only the settings load is gated.
+  async function holdWorkspaceSettings(page, app) {
+    await page.goto(app.origin);
+    await openPage(page, "Messages");
+    const openMenu = async () => {
+      if (page.viewportSize().width <= 650) {
+        await settleShellToggle(page);
+        const show = page.getByRole("button", {
+          name: "Show navigation",
+          exact: true,
+        });
+        if (await show.isVisible()) await show.click();
+      }
+      await page.locator('summary[aria-label="Work"]').hover();
+      await page
+        .getByRole("button", { name: "More actions for Work", exact: true })
+        .click();
+    };
+    const dialog = page.getByRole("dialog", { name: "Workspace settings" });
+    // Finish one ordinary load before gating the next refresh, so the settings
+    // read cannot merely join a catalog request still running from startup.
+    await openMenu();
+    await page.getByRole("menuitem", { name: "Workspace settings" }).click();
+    await expect(
+      dialog.getByRole("textbox", { name: "Workspace name" }),
+    ).toBeEnabled();
+    await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
+    await expect(dialog).toHaveCount(0);
+    await openMenu();
+    const gate = Promise.withResolvers();
+    const requested = Promise.withResolvers();
+    await page.route("**/api/relay/primary/query", async (route) => {
+      if (
+        !route
+          .request()
+          .postDataJSON()
+          .some((filter) => filter["#t"]?.includes("buzz-channel-kit-v1"))
+      )
+        return route.continue();
+      const response = await route.fetch();
+      requested.resolve();
+      const result = await gate.promise;
+      if (result === "fail") {
+        app.report.relayFailures ??= [];
+        app.report.relayFailures.push(route.request().url());
+        await route.fulfill({ status: 403, json: { error: "Read denied" } });
+      } else await route.fulfill({ response });
+    });
+    const writes = [];
+    page.on("request", (request) => {
+      if (/\/(channel-kit-prepare|sidebar-section-rename)$/.test(request.url()))
+        writes.push(request.url());
+    });
+    const publications = [...(app.report.sidebarPublications ?? [])];
+    await page.getByRole("menuitem", { name: "Workspace settings" }).click();
+    await requested.promise;
+    await expect(
+      dialog.getByText("Loading settings…", { exact: true }),
+    ).toBeVisible();
+    await expect(
+      dialog.getByRole("textbox", { name: "Workspace name" }),
+    ).toBeDisabled();
+    await expect(
+      dialog.getByRole("button", { name: "Cancel", exact: true }),
+    ).toBeEnabled();
+    return {
+      dialog,
+      release: gate.resolve,
+      expectNoSave() {
+        expect(writes).toEqual([]);
+        expect(app.report.sidebarPublications ?? []).toEqual(publications);
+      },
+    };
+  }
+
+  for (const viewport of [
+    { width: 1280, height: 950 },
+    { width: 480, height: 560 },
+  ]) {
+    test.describe(`workspace loading at ${viewport.width}×${viewport.height}`, () => {
+      test.use({ viewport });
+      test("Cancel still clicks when settings finish loading during the pointer press", async ({
+        page,
+        app,
+      }) => {
+        const { dialog, release, expectNoSave } = await holdWorkspaceSettings(
+          page,
+          app,
+        );
+        try {
+          const cancel = dialog.getByRole("button", {
+            name: "Cancel",
+            exact: true,
+          });
+          // Select the loading-state hit target once. Do not let locator.click
+          // choose a new point after the form arrives: that would hide the race.
+          await cancel.click({ trial: true });
+          const point = await cancel.boundingBox();
+          if (!point) throw new Error("Cancel has no pointer target");
+          await page.mouse.move(
+            point.x + point.width / 2,
+            point.y + point.height / 2,
+          );
+          await page.mouse.down();
+          release("ready");
+          await expect(
+            dialog.getByRole("textbox", { name: "Workspace name" }),
+          ).toBeEnabled();
+          await expect(
+            dialog.getByRole("textbox", { name: /^Instructions/ }),
+          ).toBeVisible();
+          // Keep the pointer at its original coordinate through pointer-up.
+          await page.mouse.up();
+          await expect(dialog).toHaveCount(0);
+          expectNoSave();
+        } finally {
+          release("ready");
+          await page.mouse.up();
+        }
+      });
+    });
+  }
+
+  for (const state of ["held", "failed"]) {
+    test(`workspace settings can be cancelled with loading ${state}`, async ({
+      page,
+      app,
+    }) => {
+      const { dialog, release, expectNoSave } = await holdWorkspaceSettings(
+        page,
+        app,
+      );
+      try {
+        if (state === "failed") {
+          release("fail");
+          await expect(
+            dialog.getByRole("button", { name: "Retry settings", exact: true }),
+          ).toBeVisible();
+          await expect(dialog.getByRole("alert")).toBeVisible();
+        }
+        await dialog
+          .getByRole("button", { name: "Cancel", exact: true })
+          .click();
+        await expect(dialog).toHaveCount(0);
+        expectNoSave();
+      } finally {
+        release("ready");
+      }
+    });
+  }
 });
 
 test("clicking a heading menu closed releases its trigger", async ({

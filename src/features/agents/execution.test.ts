@@ -219,11 +219,15 @@ it("preserves an adapter's reset error and permits a new session", async () => {
 it("retires owned processes on adapter unload and never opens local execution for a saved binding", async () => {
   const f = await setup();
   await f.registry.bind(f.plugin, agent, harness, input);
+  expect(f.registry.inUse()).toEqual([]);
   const execution = await f.registry.open(f.native, agent, harness, session);
   if (!execution) throw new Error("Missing bound execution");
+  // Updates without review wait for this plugin while its session is open.
+  expect(f.registry.inUse()).toEqual(["internal"]);
   const process = await execution.spawn("node");
   f.deactivate();
   expect(execution.signal.aborted).toBe(true);
+  expect(f.registry.inUse()).toEqual([]);
   await expect(process.write("prompt")).rejects.toBe(execution.signal.reason);
   await expect(execution.readFile("result")).rejects.toThrow();
   await expect(

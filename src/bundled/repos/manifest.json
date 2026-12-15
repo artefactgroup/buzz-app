@@ -3,5 +3,5 @@
   "name": "Repositories",
   "apiVersion": 1,
   "description": "Browse repositories and share issues or pull requests.",
-  "discovery": { "category": "productivity", "tags": ["code", "tasks"] }
+  "discovery": { "category": "engineering", "tags": ["code", "tasks"] }
 }

@@ -110,6 +110,8 @@ use local_skills::local_skills_list;
 use os_idle::get_os_idle_seconds;
 use repositories_folder::{repositories_folder_list, repositories_folder_validate};
 mod ffmpeg_install;
+#[cfg(target_os = "macos")]
+mod page_recovery;
 mod relaunch;
 mod relay;
 mod relay_admin;
@@ -665,6 +667,16 @@ fn ready(manager: &Manager, catalog: Catalog) -> InstallationResult {
             }
         });
     }
+    // Each listed plugin's source is read at most hourly; the catalog's next read shows
+    // an update it applied.
+    if manager.same_source_updates_due(&catalog) {
+        let manager = manager.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            if let Err(error) = manager.apply_same_source_updates() {
+                eprintln!("Could not apply automatic plugin updates: {error}");
+            }
+        });
+    }
     InstallationResult::Ready {
         managed,
         catalog,
@@ -706,8 +718,13 @@ async fn with_manager<T: Send + 'static>(
 #[tauri::command]
 async fn plugin_catalog(
     manager: tauri::State<'_, PluginManager>,
+    in_use: Option<Vec<String>>,
 ) -> Result<InstallationResult, String> {
     with_manager(manager, |m| {
+        // The app reads the catalog every second, so the plugins it names stay current.
+        if let Some(in_use) = in_use {
+            m.hold_same_source_updates(in_use.into_iter().collect());
+        }
         Ok(match m.catalog() {
             Ok(catalog) => ready(&m, catalog),
             Err(reason) => InstallationResult::Recovery {
@@ -726,7 +743,7 @@ async fn plugin_managed_refresh(
     if let Ok(m) = &manager.0 {
         packaged_plugins::refresh(m).await;
     }
-    plugin_catalog(manager).await
+    plugin_catalog(manager, None).await
 }
 #[tauri::command]
 async fn plugin_change(
@@ -1033,6 +1050,7 @@ fn commands<R: tauri::Runtime>() -> impl Fn(tauri::ipc::Invoke<R>) -> bool + Sen
         jev::jev_classifier_clear_key,
         jev::jev_classifier_adopt,
         agent_state::app_agent_state_load,
+        agent_state::app_agent_take_page_recovery,
         agent_state::app_agent_state_set,
         decisions::decide,
         speech::speech_connect,
@@ -1176,6 +1194,15 @@ pub fn run() {
     } else {
         builder
     };
+    #[cfg(target_os = "macos")]
+    let builder = if relaunch::is_recovery_launch() {
+        // Tao can activate Buzz even when LaunchServices opens it in the background.
+        builder
+            .activate_ignoring_other_apps(false)
+            .plugin(page_recovery::init())
+    } else {
+        builder
+    };
     let builder = builder
         .plugin(window_controls::init())
         .plugin(window_state::builder().build())
@@ -1227,6 +1254,12 @@ pub fn run() {
                 #[cfg(target_os = "macos")]
                 if let Err(error) = window_state::opaque_background(&window) {
                     eprintln!("Could not set the Buzz window background: {error}");
+                }
+                #[cfg(target_os = "macos")]
+                if relaunch::is_recovery_launch() {
+                    if let Err(error) = page_recovery::keep_hidden(&window) {
+                        eprintln!("Could not keep the recovered Buzz window hidden: {error}");
+                    }
                 }
             }
             #[cfg(target_os = "macos")]
@@ -1433,7 +1466,9 @@ pub fn run() {
     let builder = builder
         .manage(TitleBarFillFrames::default())
         .menu(close_menu::menu)
-        .on_menu_event(close_menu::handle);
+        .on_menu_event(close_menu::handle)
+        // Replaces Tauri's own handler, which only reloads.
+        .on_web_content_process_terminate(page_recovery::terminated);
     // Register the updater only in configured release builds; omit it locally.
     #[cfg(buzz_updater_enabled)]
     let builder = if tauri::is_dev() {
@@ -1445,7 +1480,7 @@ pub fn run() {
         Some(instance) => builder.manage(instance),
         None => builder,
     };
-    builder
+    let app = builder
         .manage(clipboard::Clipboard::default())
         .manage(update_channels::compiled_config())
         .manage(mesh_compute::identity(identity.clone()))
@@ -1513,6 +1548,8 @@ pub fn run() {
                 webview.state::<HostSecrets>().entry_load(webview.label());
             }
             if webview.label() == "main" && matches!(payload.event(), tauri::webview::PageLoadEvent::Started) {
+                #[cfg(target_os = "macos")]
+                page_recovery::started();
                 webview.state::<HostSecrets>().page_load();
                 webview.state::<HostCalls>().page_load();
                 webview.state::<pairing::Pairing>().cancel_all();
@@ -1561,28 +1598,55 @@ pub fn run() {
             browser::window_event(window, event);
         })
         .build(context)
-        .expect("failed to build Buzz Foundation")
-        .run(|app, event| {
+        .expect("failed to build Buzz Foundation");
+    #[cfg(target_os = "macos")]
+    let mut restore_activation_policy = relaunch::is_recovery_launch();
+    #[cfg(target_os = "macos")]
+    let app = {
+        let mut app = app;
+        if restore_activation_policy {
+            // Apply the policy before AppKit can activate the replacement.
+            // Tao applies its configured policy when AppKit finishes launching.
+            let marker = objc2::MainThreadMarker::new()
+                .expect("the macOS event loop runs on the main thread");
+            let native = objc2_app_kit::NSApplication::sharedApplication(marker);
+            if !native.setActivationPolicy(objc2_app_kit::NSApplicationActivationPolicy::Prohibited)
+            {
+                eprintln!("Could not prevent Buzz from activating during recovery startup");
+            }
+            app.set_activation_policy(tauri::ActivationPolicy::Prohibited);
+        }
+        app
+    };
+    app.run(move |app, event| {
+        #[cfg(target_os = "macos")]
+        if restore_activation_policy && matches!(event, tauri::RunEvent::MainEventsCleared) {
+            // Let AppKit finish the hidden launch before restoring the Dock tile.
+            restore_activation_policy = false;
+            if let Err(error) = app.set_activation_policy(tauri::ActivationPolicy::Regular) {
+                eprintln!("Could not restore the Buzz activation policy: {error}");
+            }
+        }
+        #[cfg(target_os = "macos")]
+        if matches!(event, tauri::RunEvent::Reopen { .. }) {
+            deep_links::focus_main(app);
+        }
+        if matches!(event, tauri::RunEvent::Exit) {
+            // The window-state plugin has just saved; record the scale it measured at.
+            window_state::save_scale(app);
+            shut_down(app);
             #[cfg(target_os = "macos")]
-            if matches!(event, tauri::RunEvent::Reopen { .. }) {
-                deep_links::focus_main(app);
+            relaunch::on_exit(app);
+            // AppKit exits through libc exit(), whose C++ static destructors can
+            // abort in the embedded ggml/Metal runtime (block/buzz desktop
+            // `hard_exit_after_mesh_shutdown`). Only once Mesh has run.
+            #[cfg(target_os = "macos")]
+            if app.state::<MeshHost>().runtime_started() {
+                // SAFETY: Buzz and Mesh shutdown have run; skip only global destructors.
+                unsafe { libc::_exit(0) }
             }
-            if matches!(event, tauri::RunEvent::Exit) {
-                // The window-state plugin has just saved; record the scale it measured at.
-                window_state::save_scale(app);
-                shut_down(app);
-                #[cfg(target_os = "macos")]
-                relaunch::on_exit(app);
-                // AppKit exits through libc exit(), whose C++ static destructors can
-                // abort in the embedded ggml/Metal runtime (block/buzz desktop
-                // `hard_exit_after_mesh_shutdown`). Only once Mesh has run.
-                #[cfg(target_os = "macos")]
-                if app.state::<MeshHost>().runtime_started() {
-                    // SAFETY: Buzz and Mesh shutdown have run; skip only global destructors.
-                    unsafe { libc::_exit(0) }
-                }
-            }
-        });
+        }
+    });
 }
 
 /// Tells the page about a pairing request, its end, or a change to the list.

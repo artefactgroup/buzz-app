@@ -26,6 +26,18 @@ const TEMPORARY: &str = ".tmp";
 /// Starts the name of a file that holds its key. `encode` never writes `~`.
 const HASHED: char = '~';
 
+#[tauri::command]
+pub(crate) fn app_agent_take_page_recovery<R: tauri::Runtime>(
+    webview: tauri::Webview<R>,
+) -> Option<bool> {
+    #[cfg(target_os = "macos")]
+    if webview.label() == "main" {
+        return Some(crate::page_recovery::take_recovery());
+    }
+    let _ = webview;
+    None
+}
+
 /// The contents of a file whose name is a hash of its key.
 #[derive(Serialize, Deserialize)]
 struct Hashed<'a> {

@@ -7,7 +7,7 @@
 //! automatically again.
 use crate::{
     atomic_write, effective_grants, err,
-    imports::{self, PreparedImport, RequiredCommit},
+    imports::{self, Candidate, PreparedImport, RequiredCommit},
     managed::{state, Install, Managed, ManagedPlugin, ManagedSource, ManagedState, Update},
     Catalog, InstallSource, Manager, PluginInfo, Registry, Result,
 };
@@ -214,10 +214,7 @@ fn apply_one(
     }
     let expected = match (plan, installed) {
         (Plan::Update, Some(installed)) => {
-            let unchanged = effective_grants(candidate.manifest.host.clone().unwrap_or_default())
-                == effective_grants(installed.manifest.host.clone().unwrap_or_default());
-            if installed.error.is_some() || !unchanged || candidate.publisher != installed.publisher
-            {
+            if installed.error.is_some() || !keeps_access_and_publisher(candidate, installed) {
                 return Ok(None);
             }
             Some((installed.revision.clone(), installed.update_source.clone()))
@@ -263,6 +260,15 @@ fn apply_one(
     Ok(prepared
         .install_if(manager, path, check, record)?
         .then_some(change))
+}
+
+/// Whether `candidate` may replace `installed` with no review: it declares the same host
+/// access and has the same publisher, where an unsigned plugin's publisher is none. Signed
+/// policies' automatic updates and [`crate::same_source`] updates share this rule.
+pub(crate) fn keeps_access_and_publisher(candidate: &Candidate, installed: &PluginInfo) -> bool {
+    effective_grants(candidate.manifest.host.clone().unwrap_or_default())
+        == effective_grants(installed.manifest.host.clone().unwrap_or_default())
+        && candidate.publisher == installed.publisher
 }
 
 #[derive(Default, Deserialize, Serialize)]

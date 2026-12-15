@@ -188,7 +188,13 @@ import { ownerChoices } from "./prompt-sections";
 import { migrateAgentStorage } from "./migrate-storage";
 import { migrateWatchFilters } from "./migrate-filter";
 import { migrateWatchKeywords } from "./migrate-keywords";
-import { agentStorage, executionStorage, type AgentStore } from "./state";
+import {
+  agentPageRecovered,
+  agentStorage,
+  executionStorage,
+  type AgentStore,
+} from "./state";
+import { MentionListeners } from "./mention-listeners";
 import { Service, symbols, type Context } from "@deepseek-ai/cordis";
 import { npubEncode } from "nostr-tools/nip19";
 import { bytesToHex } from "nostr-tools/utils";
@@ -651,7 +657,12 @@ type Bound = {
   /** Whether its relay is reloading in place. */
   reloading?: true;
   /** Who its last session listened as, and since when. */
-  listened?: { viewer: string; scope: string; start: number };
+  listened?: {
+    viewer: string;
+    scope: string;
+    start: number;
+    mentionStart?: number;
+  };
 };
 /** A saved identity, which is the agent's membership in one community, with
  * that membership's key. */
@@ -836,6 +847,15 @@ export class AgentsService extends Service implements Agents {
   registerExecution(provider: AgentExecutionProvider) {
     this.executions.register(this.ctx, provider);
   }
+  /** The plugins running agent work: their agent types have work in a lane
+   * or a turn working, or their execution providers have open sessions.
+   * Replacing such a plugin stops that work. */
+  readonly workingPlugins = () => [
+    ...new Set([
+      ...runnersOf(this).workingPlugins(),
+      ...this.executions.inUse(),
+    ]),
+  ];
   async bindExecution(
     key: AgentKey,
     binding: Readonly<{ id: string; config?: JsonValue }>,
@@ -1089,6 +1109,7 @@ export class AgentsService extends Service implements Agents {
   private announcing = new Set<string>();
 
   private readonly protection: AgentProtectionService;
+  private readonly mentionListeners: MentionListeners | undefined;
   constructor(
     ctx: Context,
     private readonly communities: AgentCommunities,
@@ -1110,6 +1131,9 @@ export class AgentsService extends Service implements Agents {
     deviceSettings?: DeviceSettings,
   ) {
     super(ctx, "agents");
+    const recovered = agentPageRecovered();
+    if (recovered !== undefined)
+      this.mentionListeners = new MentionListeners(storage, recovered);
     this.sessionAdmissions = createSessionAdmissions(
       ctx,
       executionStorage(storage),
@@ -1223,6 +1247,7 @@ export class AgentsService extends Service implements Agents {
     /** The catch-up progress this program last read or saved. */
     let savedProgress: Checkpoints = {};
     const runners = new AgentRunners({
+      recoveringPage: agentPageRecovered() === true,
       placeMention: (agent, channel, event, signal) =>
         this.mentionPlacements.place(agent.key, channel, event, signal),
       mentionContext: (agent, channel, event) =>
@@ -8977,6 +9002,7 @@ export class AgentsService extends Service implements Agents {
     this.forgetReload(entry?.binding?.session);
     if (entry?.binding) this.stranded.delete(entry.binding.scope);
     this.bound.delete(origin);
+    this.mentionListeners?.forget(origin);
     this.listings.delete(origin);
     this.edits.delete(origin);
     entry?.stop();
@@ -9023,16 +9049,41 @@ export class AgentsService extends Service implements Agents {
       // A reload for the same viewer listens from where its last session
       // did, so replay and catch-up keep what was posted in between.
       const { listened } = entry;
-      const start =
+      const resumed =
         entry.reloading &&
         listened &&
         listened.viewer === live?.viewer &&
         listened.scope === live?.scope
-          ? listened.start
-          : Math.floor(Date.now() / 1000);
-      if (live)
-        entry.listened = { viewer: live.viewer, scope: live.scope, start };
-      const connection: Connection = { epoch: 0, start };
+          ? listened
+          : undefined;
+      const start = resumed?.start ?? Math.floor(Date.now() / 1000);
+      const mentionStart =
+        resumed?.mentionStart ??
+        (live &&
+          this.mentionListeners?.recover(
+            origin,
+            live.viewer,
+            live.scope,
+            start,
+          ));
+      if (live) {
+        entry.listened = {
+          viewer: live.viewer,
+          scope: live.scope,
+          start,
+          ...(mentionStart !== undefined && { mentionStart }),
+        };
+        this.mentionListeners?.remember(origin, {
+          viewer: live.viewer,
+          scope: live.scope,
+          start: mentionStart ?? start,
+        });
+      }
+      const connection: Connection = {
+        epoch: 0,
+        start,
+        ...(mentionStart !== undefined && { mentionStart }),
+      };
       entry.binding = live && {
         ...live,
         connection,

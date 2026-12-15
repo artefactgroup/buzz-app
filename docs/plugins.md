@@ -213,6 +213,56 @@ Being in the same process also means a React error boundary can't contain an
 infinite loop or undo a side effect. If a plugin freezes startup, launch with
 `BUZZODZ_SAFE_MODE=1` to pause installed plugins for that launch.
 
+## Updates without review
+
+Buzz offers each update of a plugin installed from a folder or Git for review. To let
+Buzz apply some updates on its own, launch it with `BUZZ_AUTOMATIC_PLUGIN_UPDATES` set to
+plugin ids separated by commas, with no spaces:
+`BUZZ_AUTOMATIC_PLUGIN_UPDATES=example.notes,example.tasks`. An unset, empty or malformed
+value turns this off. Release builds honor it.
+
+A listed plugin updates with no review only when all of these hold:
+
+- It was installed from a named Git branch, not a folder, a URL, a bundle, a tag or the
+  repository's default branch, and no tag on the remote has the branch's name. It is on,
+  and it checks for updates.
+- Its install saved no commit. Installing or updating at a commit, including an agent's
+  plugin request that names one, saves it, and Buzz never moves a saved commit. That
+  plugin's updates wait for review, and the log says so, until you reinstall it from its
+  branch without a commit.
+- The new version is the branch's tip, read from the same repository and path, with no
+  HTTPS redirects followed.
+- The new version declares the same host access and has the same publisher, so an
+  unsigned plugin stays unsigned. Signed [managed policies](managed-plugins.md#version-2-automatic-installs-and-updates)
+  use the same rule for their automatic updates.
+- It isn't the version you last rolled back from. After **Roll back**, Buzz waits for a
+  different version on the branch. A Roll back in a Buzz that doesn't honor the variable,
+  such as another build sharing the same data folder, isn't remembered, so the next read
+  can move the plugin to the tip again.
+- No managed policy entry names the plugin, and Buzz has read the policy if there is one.
+  Buzz checks the policy again just before it saves the update. Another app or profile
+  that stores a new policy at that moment isn't waited for.
+- No agent work runs through it. Replacing a plugin stops the turns of its agent types and
+  the sessions of its execution providers, so Buzz waits until they end and reads the
+  branch then. A turn or session that starts in the few seconds while Buzz saves and loads
+  the update can still stop.
+
+Every install check still runs: the [plugin trust file](plugin-trust.md),
+`BUZZ_REQUIRE_PLUGIN_SIGNATURES` and `minBuzzVersion`. Safe mode applies nothing. Any
+other update, or one that fails, stays an update to review. Buzz reads each listed
+plugin's branch at startup and then hourly, logs each update with the plugin id, commit
+and revisions, and keeps the previous version for **Roll back**. Repositories that need a
+community sign-in aren't read.
+
+Anyone who can write to the branch now ships to you with no click, also by rewriting
+(force-pushing) its history. So can whoever controls the repository's address and its
+references: Buzz doesn't save whether your install came from a branch or a tag, or the
+address a redirect led to, so a tag replaced by a branch with the same name, or an address
+that now serves another repository directly, also moves the plugin. List only plugins
+whose repository you trust as much as the plugin. On macOS, an app opened from Finder or the Dock doesn't see your shell's
+environment; `launchctl setenv` sets a variable for apps opened after it, until you log
+out.
+
 ## Writing one
 
 Start with the [plugin authoring guide](plugin-authoring-guide.md). Agents also

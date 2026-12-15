@@ -303,6 +303,23 @@ fn each_coalesced_read_is_bounded_while_a_child_writes_continuously() {
 }
 
 #[test]
+fn only_an_idle_terminal_registry_allows_a_recovery_relaunch() {
+    let state = Terminals::default();
+    let owner = state.create_owner().unwrap();
+    let id = state
+        .spawn_with(&owner, |_| Ok(script("exec sleep 30")), 80, 24)
+        .unwrap();
+    assert!(!state.stop_admission_if_idle());
+
+    state.close(&owner, &id).unwrap();
+    assert!(state.stop_admission_if_idle());
+    assert!(state.create_owner().is_err());
+    assert!(state
+        .spawn_with(&owner, |_| Ok(script("exit 0")), 80, 24)
+        .is_err());
+}
+
+#[test]
 fn a_held_or_closing_session_does_not_block_another_session() {
     let state = Terminals::default();
     let owner = state.create_owner().unwrap();

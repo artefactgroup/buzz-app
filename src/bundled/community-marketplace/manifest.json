@@ -3,7 +3,7 @@
   "name": "Community Marketplace",
   "apiVersion": 1,
   "description": "Browse open Buzz plugins from public Git repositories and add them to Buzz.",
-  "discovery": { "category": "productivity" },
+  "discovery": { "category": "other" },
   "host": {
     "networkOrigins": [
       "https://api.github.com",

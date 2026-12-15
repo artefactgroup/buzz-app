@@ -217,7 +217,9 @@ tracking and weight together. The checks enforce four rules:
 1. No arbitrary text sizes.
 2. No uppercase or letter-spacing utilities.
 3. No line-height override on a type role.
-4. Weights are 400 (reading, labels) and 500 (actions, structure) only.
+4. Weights are 400 (reading, labels) and 500 (actions, structure) only. The one
+   exception is `--type-weight-unread` (700), reserved for unread navigation
+   labels so they stand out at a glance.
 
 ## Contrast
 

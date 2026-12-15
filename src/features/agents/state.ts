@@ -73,6 +73,10 @@ export function isAgentKey(key: string) {
 }
 
 let loaded: AgentStore | undefined;
+let recovered: boolean | undefined;
+
+/** Set only for the native main document, before its agent service starts. */
+export const agentPageRecovered = () => recovered;
 
 /** Agent storage, once `loadAgentStorage` has read it; localStorage before
  * that, and outside the desktop app. */
@@ -135,11 +139,23 @@ export async function loadAgentStorage(
   timeoutMs = 15_000,
 ): Promise<AgentStore> {
   loaded = undefined;
+  recovered = undefined;
   if (!files) return localStore(local);
   let late = false;
   const move = async () => {
+    const [items, recovery] = await Promise.all([
+      files.load(),
+      files === native
+        ? invoke<boolean | null>("app_agent_take_page_recovery").catch(
+            (error: unknown) => {
+              console.warn("Agent page recovery could not be read", error);
+              return null;
+            },
+          )
+        : null,
+    ]);
     const storage = fileStore(
-      new Map(Object.entries(await files.load())),
+      new Map(Object.entries(items)),
       files.set,
       files.add,
       async (key) => (await files.load(key))[key] ?? null,
@@ -181,6 +197,7 @@ export async function loadAgentStorage(
     }
     for (const key of moved) local.removeItem(key);
     loaded = storage;
+    recovered = recovery ?? undefined;
     return storage;
   };
   let timer: ReturnType<typeof setTimeout> | undefined;

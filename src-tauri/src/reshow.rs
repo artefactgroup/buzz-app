@@ -24,6 +24,10 @@ pub(crate) fn closed() {
     CLOSED.store(true, Ordering::Relaxed);
 }
 
+pub(crate) fn is_closed() -> bool {
+    CLOSED.load(Ordering::Relaxed)
+}
+
 /// Each activation consumes the close, so a window shown since (Dock click,
 /// deep link) and then minimized is not brought back by a later activation.
 fn should_show(closed: &AtomicBool, visible: bool, minimized: bool) -> bool {

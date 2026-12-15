@@ -8,7 +8,7 @@ use nostr::{
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs::{self, File, OpenOptions},
     io::{Read, Write},
     path::{Path, PathBuf},
@@ -22,6 +22,7 @@ pub mod gateway;
 pub mod imports;
 pub mod managed;
 mod migrate_agent_flag;
+pub mod same_source;
 pub mod secret_slots;
 pub mod secret_vault;
 pub mod trust;
@@ -1408,6 +1409,19 @@ fn default_home() -> Result<PathBuf> {
     }
     Ok(home)
 }
+/// The plugins [`same_source::ENV`] lists. A value that lists nothing is reported once
+/// per open, so a typo does not pass silently.
+fn same_source_listed() -> BTreeSet<String> {
+    let value = std::env::var_os(same_source::ENV);
+    let listed = same_source::listed(value.as_deref());
+    if listed.is_empty() && value.is_some_and(|value| !value.is_empty()) {
+        eprintln!(
+            "Ignoring {}: it must list plugin ids separated by commas, with no spaces",
+            same_source::ENV
+        );
+    }
+    listed
+}
 type CatalogSlots = BTreeMap<String, (String, Vec<secret_slots::SecretSlot>)>;
 
 #[derive(Clone)]
@@ -1421,6 +1435,7 @@ pub struct Manager {
     gateway: Option<&'static gateway::Native>,
     packaged_fetch: std::sync::Arc<std::sync::Mutex<managed::PackagedFetch>>,
     automatic: automatic::Session,
+    same_source: same_source::Session,
     policy_signer: Option<String>,
     /// Told before management may take a plugin's authority; see [`Manager::on_retire`].
     retire: Option<credential_target::Retirement>,
@@ -1470,6 +1485,7 @@ impl Manager {
             gateway: agent_gateway(),
             packaged_fetch: Default::default(),
             automatic: Default::default(),
+            same_source: same_source::Session::new(same_source_listed()),
             policy_signer: (!managed::PACKAGED_SIGNER.is_empty())
                 .then(|| managed::PACKAGED_SIGNER.to_owned()),
             retire: None,
@@ -1527,6 +1543,22 @@ impl Manager {
             _ => None,
         }
     }
+    /// Whether the policy has an entry for `id` right now, read afresh; `None` while Buzz
+    /// can't tell, because the policy is loading, unavailable or invalid.
+    fn managed_names(&self, id: &str) -> Option<bool> {
+        let empty = Catalog {
+            profile: self.profile.clone(),
+            location: String::new(),
+            plugins: vec![],
+        };
+        match self.managed(&empty) {
+            managed::Managed::Ready { plugins, .. } => {
+                Some(plugins.iter().any(|entry| entry.plugin.id == id))
+            }
+            managed::Managed::Absent => Some(false),
+            _ => None,
+        }
+    }
     /// Installs and updates the policy's automatic entries that this run has not tried.
     /// Blocks on downloads and Git; another apply in progress makes this a no-op.
     pub fn apply_automatic(&self) -> Result<Vec<automatic::Change>> {
@@ -1535,6 +1567,23 @@ impl Manager {
     /// Whether [`Self::apply_automatic`] has anything to try for `managed`.
     pub fn automatic_due(&self, managed: &managed::Managed, catalog: &Catalog) -> bool {
         !self.external_plugins_paused() && automatic::due(&self.automatic, managed, catalog)
+    }
+    /// Updates the plugins listed in [`same_source::ENV`] from the source they were
+    /// installed from, where no review is needed. Blocks on Git; another apply in progress
+    /// makes this a no-op.
+    pub fn apply_same_source_updates(&self) -> Result<Vec<automatic::Change>> {
+        same_source::apply(self, &same_source::fetch)
+    }
+    /// The plugins with running agent work, which an update with no review would stop:
+    /// [`Self::apply_same_source_updates`] leaves them until they are free.
+    pub fn hold_same_source_updates(&self, plugins: BTreeSet<String>) {
+        if let Ok(mut in_use) = self.same_source.in_use.lock() {
+            *in_use = plugins;
+        }
+    }
+    /// Whether [`Self::apply_same_source_updates`] has a listed plugin to read now.
+    pub fn same_source_updates_due(&self, catalog: &Catalog) -> bool {
+        !self.external_plugins_paused() && same_source::due(&self.same_source, catalog)
     }
     /// Files that decide what Buzz installs without review, which protected workers
     /// must not write: the policy file and the packaged policy's stored copy, each
@@ -1562,6 +1611,12 @@ impl Manager {
     /// Keeps a policy fetched from [`managed::PACKAGED_URL`], with the signature
     /// fetched beside it if any, when Buzz can use it.
     pub fn store_packaged_policy(&self, bytes: &[u8], signature: Option<&[u8]>) -> Result<bool> {
+        // Under the registry lock, so an update with no review that checked the policy
+        // under the lock saves before a new policy takes effect. Only when such updates
+        // are on and the profile exists: storing a policy never creates a profile.
+        let _lock = (!self.same_source.listed.is_empty() && self.root.exists())
+            .then(|| self.lock())
+            .transpose()?;
         let stored = managed::store_packaged(&self.home, managed::PACKAGED_URL, bytes, signature);
         self.record_packaged_fetch(stored.as_ref().map(|_| ()).map_err(Clone::clone));
         stored
@@ -2163,6 +2218,9 @@ impl Manager {
                         )?;
                         a.manifest.check_buzz_version(self.buzz_version)?;
                         authorized(p.enabled, &a.manifest)?;
+                        // Recorded first, so a Roll back Buzz kept is never undone by a later
+                        // update with no review.
+                        same_source::remember_roll_back(self, id, &p.current)?;
                         p.current = previous;
                         p.current_signature = p.previous_signature.take();
                         p.current_source = p.previous_source.take();

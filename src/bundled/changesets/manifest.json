@@ -4,7 +4,7 @@
   "apiVersion": 1,
   "description": "See the files a local agent changed on its reply, with a diff for each.",
   "discovery": {
-    "category": "developer-tools-and-integrations",
+    "category": "engineering",
     "tags": ["code", "coding-agents"]
   },
   "host": {

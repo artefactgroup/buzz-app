@@ -4,7 +4,7 @@
   "apiVersion": 1,
   "description": "Let agents request short performance snapshots of this app, including aggregate activity across connected communities.",
   "discovery": {
-    "category": "developer-tools-and-integrations",
+    "category": "engineering",
     "tags": ["coding-agents"]
   }
 }

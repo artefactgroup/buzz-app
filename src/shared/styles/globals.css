@@ -281,15 +281,13 @@
   }
   .shell-pages {
     @apply flex min-w-0 flex-col gap-1;
-    /* Match the sidebar frame's true Semibold unread weight even in plugin-owned sidebars. */
-    --type-weight-semibold: 600;
   }
   .shell-pages
     .navigation-item[data-variant="row"]:has(
       > .navigation-item-trailing [data-navigation-unread="true"]
     )
     > .navigation-item-label {
-    font-weight: var(--type-weight-semibold);
+    font-weight: var(--type-weight-unread);
   }
   /* Page navigation can sit in a clipping sidebar. Keep its focus ring inside each row. */
   html[data-keyboard-navigation] .shell-pages .navigation-item:focus-visible {

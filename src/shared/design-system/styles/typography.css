@@ -26,6 +26,8 @@
   --type-weight-normal: 400;
   --type-weight-medium: 500;
   --type-weight-semibold: var(--type-weight-medium); /* Existing consumers. */
+  /* Unread navigation labels only: bold, so unread stands out at a glance. */
+  --type-weight-unread: 700;
 }
 :root[data-font-size="smaller"] {
   --type-scale: 0.9;

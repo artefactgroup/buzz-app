@@ -4,7 +4,7 @@
   "apiVersion": 1,
   "description": "Use emoji completion, reactions, and custom emoji.",
   "discovery": {
-    "category": "communication",
+    "category": "messaging",
     "tags": ["Essentials", "messaging"]
   }
 }

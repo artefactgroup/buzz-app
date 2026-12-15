@@ -4,7 +4,7 @@
   "apiVersion": 1,
   "description": "Save messages under To-do, Follow up or Keep, and get reminded when they are due.",
   "discovery": {
-    "category": "productivity",
+    "category": "tasks-projects",
     "tags": ["tasks"]
   }
 }

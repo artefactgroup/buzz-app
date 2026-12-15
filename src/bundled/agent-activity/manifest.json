@@ -4,7 +4,7 @@
   "apiVersion": 1,
   "description": "Show live and recent agent work alongside conversations.",
   "discovery": {
-    "category": "agent-tools",
+    "category": "agents",
     "tags": ["Essentials", "coding-agents"]
   }
 }
