@@ -1019,7 +1019,9 @@
   .buzz-preview-card[data-starting-style],
   .buzz-preview-card[data-ending-style] {
     opacity: 0;
-    transform: scale(0.98);
+    @media (prefers-reduced-motion: no-preference) {
+      transform: scale(0.98);
+    }
   }
 
   /* A closing preview still follows its trigger; it must not take the pointer

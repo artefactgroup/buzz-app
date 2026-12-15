@@ -394,12 +394,11 @@ it("returns focus to a message link when its focused card learns the channel is 
     </MessageLink>,
   );
   await act(async () => {});
-  t.answer("slow", { state: "looking" });
+  t.answer("slow", crew);
   const trigger = screen.getByRole("link", { name: "the plan" });
   act(() => trigger.focus());
   await act(() => vi.advanceTimersByTimeAsync(PREVIEW_REST_MS));
-  // While the lookup is pending the card is the link's destination, a tab
-  // stop of its own.
+  // A recheck can revoke access after the destination card took focus.
   const card = screen.getByLabelText("Message preview");
   expect(card.getAttribute("role")).toBe("link");
   act(() => card.focus());

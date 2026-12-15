@@ -2,10 +2,12 @@ import { invoke, isTauri } from "@tauri-apps/api/core";
 import { useConversationPresentation } from "./ConversationPresentation";
 import {
   useContext,
+  useEffect,
   useLayoutEffect,
   useRef,
   useState,
   useSyncExternalStore,
+  type HTMLAttributes,
   type ReactNode,
   type MouseEvent,
 } from "react";
@@ -157,13 +159,22 @@ export function MessageLink({
   const canonical = buzz ? canonicalBuzzLink(url, communityOrigin) : null;
   const renderer = resolveLink(canonical ?? url, renderers);
   const [unavailable, setUnavailable] = useState(false);
-  const [previewOpen, setPreviewOpen] = useState(false);
+  // Base UI owns the rest delay and keyboard intent. Pointer entry can
+  // start the read earlier, but cannot open a card by itself.
+  const [intent, setIntent] = useState<
+    "waiting" | "prefetch" | "hover" | "focus"
+  >();
+  const previewRequested = intent === "hover" || intent === "focus";
+  useEffect(() => {
+    if (intent !== "waiting") return;
+    const timer = setTimeout(() => setIntent("prefetch"), 100);
+    return () => clearTimeout(timer);
+  }, [intent]);
   const [description, setDescription] = useState<string>();
   const [accessibleName, setAccessibleName] = useState<string>();
   // A renderer's own hover card, such as an agent card's Add to Buzz.
   const [offered, setOffered] = useState<LinkPreview>();
   const offeredAction = useRef<HTMLDivElement>(null);
-  if (!active && previewOpen) setPreviewOpen(false);
   const trigger = useRef<HTMLAnchorElement>(null);
   // Entering the card hides the row's actions; keep its lift while it's open.
   const lift = useRef(previewGap);
@@ -279,6 +290,7 @@ export function MessageLink({
   const [copying, setCopying] = useState(false);
   const busy = useRef(false);
   const [notice, setNotice] = useState<{ text: string; error: boolean }>();
+  if (intent && (!active || !interactive || menuOpen)) setIntent(undefined);
   if (!active && menuOpen) setMenuOpen(false);
   if (!active && notice) setNotice(undefined);
   const external = !internal && /^https?:\/\//i.test(url);
@@ -325,7 +337,9 @@ export function MessageLink({
       trigger.current.focus({ preventScroll: true });
     const opened = (!panelTarget || !!canOpenLink?.(url)) && onOpenLink(url);
     setUnavailable(!opened);
-    if (opened) setPreviewOpen(false);
+    // Focusing the link above can request a preview. A failed activation
+    // already has a notice, so don't announce a pending read over it.
+    if (opened || preview) setIntent(undefined);
   };
   const navigation = {
     target: "_blank",
@@ -375,7 +389,30 @@ export function MessageLink({
         }
       : undefined,
   };
-  const anchor = (entry?: Contribution<LinkRenderer>) => {
+  const anchor = (
+    entry?: Contribution<LinkRenderer>,
+    body?: ReactNode,
+    loading = false,
+  ) => {
+    const openMessage = previewRequested && !!body;
+    // While the popup is closed Base UI has no floating surface to dismiss.
+    // Once it opens, let Base UI handle the gap and focus moving into it.
+    const prefetch: HTMLAttributes<HTMLAnchorElement> | undefined =
+      preview && active && !menuOpen && !openMessage
+        ? {
+            onPointerEnter(event) {
+              if (!intent && event.pointerType !== "touch")
+                setIntent("waiting");
+            },
+            onPointerLeave() {
+              if (intent !== "focus") setIntent(undefined);
+            },
+            onBlur: () => setIntent(undefined),
+            onKeyDown(event) {
+              if (event.key === "Escape") setIntent(undefined);
+            },
+          }
+        : undefined;
     const Content = entry?.component;
     const content = Content ? (
       <Content
@@ -400,6 +437,8 @@ export function MessageLink({
           (withheld && !referenced ? previewFailures.withheld : undefined)
         }
         aria-disabled={withheld || undefined}
+        data-preview-loading={loading ? "" : undefined}
+        {...prefetch}
         data-link-label={current ?? label ?? ""}
         data-panel-target={panelTarget ? url : undefined}
         title={
@@ -445,14 +484,7 @@ export function MessageLink({
         : preview
           ? {
               label: "Message preview",
-              body: previewOpen && (
-                <BuzzLinkPreview
-                  key={messageViewKey(host, scope, url)}
-                  session={host}
-                  channelId={preview.channelId}
-                  messageId={preview.messageId}
-                />
-              ),
+              body,
             }
           : named
             ? {
@@ -468,7 +500,7 @@ export function MessageLink({
                         if (!active) return false;
                         const opened = onOpenLink(target);
                         setUnavailable(!opened);
-                        if (opened) setPreviewOpen(false);
+                        if (opened) setIntent(undefined);
                         return opened;
                       })}
                     </div>
@@ -512,10 +544,16 @@ export function MessageLink({
                   />
                 ),
               })}
-        open={previewOpen && !!card && !menuOpen}
-        onOpenChange={(next) => {
+        open={!menuOpen && (preview ? openMessage : previewRequested && !!card)}
+        onOpenChange={(next, details) => {
           if (next) lift.current = previewGap;
-          setPreviewOpen(next);
+          setIntent(
+            !next || menuOpen
+              ? undefined
+              : details.reason === "trigger-focus"
+                ? "focus"
+                : "hover",
+          );
         }}
         side="top"
         sideOffset={({ side }) => {
@@ -613,16 +651,31 @@ export function MessageLink({
       </ContextMenuRoot>
     );
   };
-  const link = renderer ? (
-    <ContributionBoundary
-      key={`${contributionKey(renderer)}:${url}`}
-      fallback={anchor()}
-    >
-      {anchor(renderer)}
-    </ContributionBoundary>
-  ) : (
-    anchor()
-  );
+  const renderLink = (body?: ReactNode, loading = false) =>
+    renderer ? (
+      <ContributionBoundary
+        key={`${contributionKey(renderer)}:${url}`}
+        fallback={anchor(undefined, body, loading)}
+      >
+        {anchor(renderer, body, loading)}
+      </ContributionBoundary>
+    ) : (
+      anchor(undefined, body, loading)
+    );
+  const link =
+    preview && host && active && interactive ? (
+      <BuzzLinkPreview
+        key={messageViewKey(host, scope, url)}
+        session={host}
+        channelId={preview.channelId}
+        messageId={preview.messageId}
+        enabled={intent === "prefetch" || previewRequested}
+      >
+        {renderLink}
+      </BuzzLinkPreview>
+    ) : (
+      renderLink()
+    );
   const result = (
     <>
       {link}

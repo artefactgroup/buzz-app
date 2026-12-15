@@ -1,3 +1,9 @@
+/* Custom labels without the bundled message icon keep their own layout. */
+a[data-preview-loading]:not(:has([data-preview-icon])) {
+  text-decoration-line: underline;
+  text-decoration-style: dotted;
+}
+
 .popup {
   /* Content layout; the shared PreviewCard owns surface, border and elevation. */
   width: min(21.25rem, calc(100vw - 1.5rem));

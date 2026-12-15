@@ -69,6 +69,33 @@ html[data-keyboard-navigation] .link:focus-visible {
   vertical-align: -0.125em;
 }
 
+/* Both glyphs occupy the thread icon's original inline box. */
+.icon[data-preview-icon] {
+  position: relative;
+}
+.icon[data-preview-icon] > svg {
+  position: absolute;
+  inset: 0;
+  transition: opacity var(--duration-state) var(--easing-state);
+}
+.loader,
+[data-preview-loading] .icon[data-preview-icon] > :first-child {
+  opacity: 0;
+}
+[data-preview-loading] .loader {
+  opacity: 1;
+}
+@media (prefers-reduced-motion: no-preference) {
+  [data-preview-loading] .loader {
+    animation: preview-spin 1s linear infinite;
+  }
+}
+@keyframes preview-spin {
+  to {
+    transform: rotate(1turn);
+  }
+}
+
 .lead {
   white-space: nowrap;
 }

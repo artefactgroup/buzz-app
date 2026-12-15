@@ -7,7 +7,7 @@ import {
   selectSettingsSection,
 } from "./navigation.mjs";
 import { setPluginEnabled } from "./plugin-settings.mjs";
-import { activate, open } from "./timeline.mjs";
+import { activate, hoverRow, open, virtuaIdle } from "./timeline.mjs";
 
 test.use({
   pluginFixtures: true,
@@ -79,6 +79,44 @@ async function links(page, app) {
   };
   return { root, reply, plain, activate };
 }
+
+test("a slow hover opens only the destination and Escape returns focus to its link", async ({
+  page,
+  app,
+}) => {
+  await open(page, app);
+  const target = app.append("primary", "beta", "Design update", false);
+  const read = await holdRead(page, (filter) =>
+    filter.ids?.includes(target.id),
+  );
+  const source = app.append(
+    "primary",
+    "alpha",
+    `See [the proposal](buzz://message?channel=beta&id=${target.id}).`,
+  );
+  const link = row(page, source.id).getByRole("link", { name: "the proposal" });
+  const card = page.getByLabel("Message preview", { exact: true });
+  await expect(link).toBeInViewport();
+  await virtuaIdle(page);
+  await hoverRow(page, link);
+  try {
+    await expect(link).toHaveAttribute("data-preview-loading", "");
+    await expect(
+      row(page, source.id).getByRole("paragraph").getByRole("status"),
+    ).toContainText(/loading/i);
+    await expect(card).toHaveCount(0);
+  } finally {
+    read.release();
+  }
+  await expect(card).toContainText("Design update");
+  await expect(link).not.toHaveAttribute("data-preview-loading", "");
+  await link.focus();
+  await link.press("Tab");
+  await expect(card).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(link).toBeFocused();
+  await expect(card).toHaveCount(0);
+});
 
 test("a verified link resolves in place and rechecks the message on reclick and Forward", async ({
   page,

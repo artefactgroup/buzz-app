@@ -149,10 +149,10 @@ it("does not paint the seed root until the snapshot reconciles edits and deletio
     root,
     canLoadMore: true,
   }).tree;
-  expect(text(seeded)).toBe("Loading message…");
+  expect(seeded.textContent).toBe("");
   expect(seeded.querySelector("strong")).toBeNull();
   const idleSeed = setup({ ...base, status: "idle", root }).tree;
-  expect(text(idleSeed)).toBe("Loading message…");
+  expect(idleSeed.textContent).toBe("");
   const ready = setup({ ...base, status: "ready", root }).tree;
   expect(ready.querySelector("strong")).not.toBeNull();
 });
@@ -201,7 +201,7 @@ it("says why each stopped read fails instead of loading forever, and that the ca
 });
 it("waits for the channel lookup before trusting a refused read, then reads again", () => {
   const h = setup([purged, base], root.id, undefined, { state: "looking" });
-  expect(text(h.tree)).toBe("Loading message…");
+  expect(h.tree.textContent).toBe("");
   // Nothing the answer paints, even before the fresh read, is the refusal.
   const painted: string[] = [];
   const observer = new MutationObserver((records) => {
@@ -218,7 +218,7 @@ it("waits for the channel lookup before trusting a refused read, then reads agai
   expect(h.thread).toHaveBeenCalledTimes(2);
   expect(h.views[0]?.view.dispose).toHaveBeenCalledOnce();
   expect(h.views[1]?.view.refresh).toHaveBeenCalledOnce();
-  expect(text(h.tree)).toBe("Loading message…");
+  expect(h.tree.textContent).toBe("");
   h.views[1]?.publish({ ...base, status: "ready", root });
   expect(h.tree.textContent).toContain("reconciled body");
 });
@@ -232,7 +232,7 @@ it("never shows a read that started before the lookup found the channel", () => 
   h.answer(open);
   // The first read's later refusal belongs to a disposed view.
   h.views[0]?.publish(purged);
-  expect(text(h.tree)).toBe("Loading message…");
+  expect(h.tree.textContent).toBe("");
   h.views[1]?.publish({ ...base, status: "ready", root });
   expect(h.tree.textContent).toContain("reconciled body");
 });
@@ -245,7 +245,7 @@ it("stops reading a channel the lookup withholds", () => {
 });
 it("stops waiting when the channel lookup fails while the read is refused", () => {
   const h = setup(purged, root.id, undefined, { state: "looking" });
-  expect(text(h.tree)).toBe("Loading message…");
+  expect(h.tree.textContent).toBe("");
   // The store backs off after a failed lookup, so none is on the way.
   h.answer({ state: "unknown" });
   expect(text(h.tree)).toBe(previewFailures.unavailable);
@@ -255,7 +255,7 @@ it("stops waiting when the channel lookup fails while the read is refused", () =
 it("waits while the channel list loads, and trusts a refused read once it errors", () => {
   const h = setup(purged, root.id, undefined, { state: "unknown" }, "loading");
   // A ready list would look the channel up, so the refusal isn't shown yet.
-  expect(text(h.tree)).toBe("Loading message…");
+  expect(h.tree.textContent).toBe("");
   expect(h.refer).not.toHaveBeenCalled();
   h.answer({ state: "unknown" }, "error");
   expect(text(h.tree)).toBe(previewFailures.unavailable);
@@ -271,17 +271,17 @@ it("waits for the lookup a ready list starts, then reads again", async () => {
     { state: "unknown" },
     "loading",
   );
-  expect(text(h.tree)).toBe("Loading message…");
+  expect(h.tree.textContent).toBe("");
   // The ready list demands the lookup, and its batch says it is on the way.
   await act(async () => h.answer({ state: "unknown" }, "ready"));
-  expect(text(h.tree)).toBe("Loading message…");
+  expect(h.tree.textContent).toBe("");
   expect(h.refer).toHaveBeenCalledOnce();
   expect(h.thread).toHaveBeenCalledOnce();
   h.answer(open);
   expect(h.thread).toHaveBeenCalledTimes(2);
   expect(h.views[0]?.view.dispose).toHaveBeenCalledOnce();
   expect(h.views[1]?.view.refresh).toHaveBeenCalledOnce();
-  expect(text(h.tree)).toBe("Loading message…");
+  expect(h.tree.textContent).toBe("");
   h.views[1]?.publish({ ...base, status: "ready", root });
   expect(h.tree.textContent).toContain("reconciled body");
 });
@@ -293,26 +293,18 @@ it("looks up a channel the viewer left before trusting a refused read, then read
   });
   await act(async () => {});
   expect(h.refer).toHaveBeenCalledOnce();
-  expect(text(h.tree)).toBe("Loading message…");
+  expect(h.tree.textContent).toBe("");
   expect(h.thread).toHaveBeenCalledOnce();
   // The lookup admits it again with the same metadata.
   h.answer(open);
   expect(h.thread).toHaveBeenCalledTimes(2);
   expect(h.views[0]?.view.dispose).toHaveBeenCalledOnce();
   expect(h.views[1]?.view.refresh).toHaveBeenCalledOnce();
-  expect(text(h.tree)).toBe("Loading message…");
+  expect(h.tree.textContent).toBe("");
   h.views[1]?.publish({ ...base, status: "ready", root });
   expect(h.tree.textContent).toContain("reconciled body");
   // The readable answer still holds the link's demand, without a lookup.
   expect(h.lookups()).toBe(1);
-});
-it("keeps loading while a read is genuinely in flight", () => {
-  const loading = setup({
-    ...base,
-    status: "loading",
-    canLoadMore: true,
-  }).tree;
-  expect(text(loading)).toBe("Loading message…");
 });
 it("renders the exact target independently of bounded thread replies", () => {
   const target = {

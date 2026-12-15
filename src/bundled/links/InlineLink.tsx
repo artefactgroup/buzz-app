@@ -19,6 +19,7 @@ import {
   SquaresFourIcon,
   ChatCircleIcon,
   ThreadIcon,
+  CircleNotchIcon,
   HashIcon,
   LockIcon,
 } from "../../shared/design-system/icons/index";
@@ -214,6 +215,14 @@ export function LinkLabel({
   if (skill) label = skill;
   const Icon =
     kind === "channel" && channelKind === "private" ? LockIcon : icons[kind];
+  if (!icon && Icon === ThreadIcon) {
+    icon = (
+      <span className={styles.icon} data-preview-icon="" aria-hidden="true">
+        <ThreadIcon />
+        <CircleNotchIcon className={styles.loader} />
+      </span>
+    );
+  }
   icon ??= (
     <Icon
       aria-hidden="true"
