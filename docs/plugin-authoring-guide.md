@@ -1010,6 +1010,18 @@ dragged files like every other row. Draw anything else your own way with host
 tokens. A card is as tall as its body up to a limit, and a taller body
 scrolls inside the card.
 
+When `sidebarSections.cardMenuActions === true`, the body also gets
+`setMenuActions(actions)`. Each action (`id`, `label`, `icon?`, `onSelect`)
+shows in the card header's More actions menu, after Buzz's own Move up and
+Move down; the menu shows even on a card that can't move. Call it from an
+effect whenever the items change, and with `[]` to remove them. Ids must be
+unique; invalid items fail the card into its Retry frame. Buzz closes the
+menu before `onSelect` runs, so a dialog it opens keeps focus, and reports a
+failure in the card's header. Use it for card-level commands such as editing
+a filter or opening the card's settings, and keep header `actions` for the
+one or two you want a click away. A card without a header gets no
+`setMenuActions`.
+
 `header: false` draws no title row, so the body is the whole card. Such a
 card can't be collapsed and takes no `actions`; its `title` still names it to
 assistive technology and in the drag preview, and it is dragged by its body;

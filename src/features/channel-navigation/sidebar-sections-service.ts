@@ -61,6 +61,14 @@ export type SidebarCardRowProps = Readonly<{
   destination: OpenTarget;
 }>;
 
+/** An item a card puts in its header's More actions menu. */
+export type SidebarCardMenuAction = Readonly<{
+  id: string;
+  label: string;
+  icon?: ReactElement;
+  onSelect: () => void | Promise<void>;
+}>;
+
 /** What the host passes a card's body. */
 export type SidebarCardBodyProps = Readonly<{
   /** What this sidebar has open; a conversation may name a message or thread. */
@@ -71,6 +79,12 @@ export type SidebarCardBodyProps = Readonly<{
   active: () => boolean;
   /** The host's sidebar row, so a card's rows match every other card's. */
   Row: ComponentType<SidebarCardRowProps>;
+  /**
+   * Replace the items this body shows in its card header's More actions menu;
+   * pass `[]` to remove them. Absent on a card without a header and on older
+   * hosts (check `sidebarSections.cardMenuActions === true`).
+   */
+  setMenuActions?: (actions: readonly SidebarCardMenuAction[]) => void;
 }>;
 
 /**
@@ -137,6 +151,8 @@ export type SidebarSections = Readonly<{
   registerCard?: (card: SidebarCardContribution) => void;
   /** `registerCard` accepts `{ soloRegion }` for a plugin's own Solo region handle. */
   soloRegionCards?: true;
+  /** A card body gets `setMenuActions` for its header's More actions menu. */
+  cardMenuActions?: true;
   registerContext?: (context: SidebarContext) => void;
   contextSnapshot?: () => readonly RegisteredSidebarContext[];
   contextSubscribe?: (listener: () => void) => () => void;
@@ -183,6 +199,30 @@ function validActions(actions: unknown) {
   );
 }
 
+/** Throws unless `actions` is a list of menu items with unique ids. */
+export function checkCardMenuActions(
+  actions: unknown,
+): asserts actions is readonly SidebarCardMenuAction[] {
+  const ids = new Set<string>();
+  if (
+    !Array.isArray(actions) ||
+    !actions.every(
+      (action: SidebarCardMenuAction | undefined) =>
+        !!action &&
+        typeof action.id === "string" &&
+        idPattern.test(action.id) &&
+        !ids.has(action.id) &&
+        !!ids.add(action.id) &&
+        typeof action.label === "string" &&
+        !!action.label.trim() &&
+        typeof action.onSelect === "function",
+    )
+  )
+    throw new Error(
+      "Sidebar card menu actions need unique ids, labels and onSelect",
+    );
+}
+
 export class SidebarSectionsService extends Service implements SidebarSections {
   private readonly cards;
   private readonly hostedRegions = new Set<object>();
@@ -190,6 +230,7 @@ export class SidebarSectionsService extends Service implements SidebarSections {
   private readonly contexts;
   readonly version = 1 as const;
   readonly soloRegionCards = true as const;
+  readonly cardMenuActions = true as const;
 
   constructor(ctx: Context) {
     super(ctx, "sidebarSections");

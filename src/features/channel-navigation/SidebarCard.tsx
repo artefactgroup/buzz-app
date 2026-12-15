@@ -12,6 +12,11 @@ import {
 } from "react";
 import { Button } from "../../shared/design-system/ui/Button";
 import { IconButton } from "../../shared/design-system/ui/IconButton";
+import {
+  MenuIcon,
+  MenuItem,
+  MenuSeparator,
+} from "../../shared/design-system/ui/Menu";
 import { SpringLoadedNavigationItem } from "./SpringLoadedNavigationItem";
 import { OwnedContribution } from "../../plugins/OwnedContribution";
 import styles from "../../bundled/channels/Channels.module.css";
@@ -19,10 +24,12 @@ import { SidebarCardFrame } from "../../bundled/channels/SidebarCardFrame";
 import type { Navigation } from "../navigation/controller";
 import { targetKey, type OpenTarget } from "../navigation/targets";
 import { relayPartition } from "../relay/partition";
-import type {
-  RegisteredSidebarCard,
-  SidebarCardRowProps,
-  SidebarSections,
+import {
+  checkCardMenuActions,
+  type RegisteredSidebarCard,
+  type SidebarCardMenuAction,
+  type SidebarCardRowProps,
+  type SidebarSections,
 } from "./sidebar-sections-service";
 import {
   DroppableSidebarSection,
@@ -107,7 +114,8 @@ export function SidebarCard({
     accepts: [],
     open,
     onToggle,
-    move,
+    // Move up and Move down show only on a card that can move.
+    move: reorderable ? move : undefined,
     hideMoreActions: !reorderable,
   };
   return (
@@ -187,6 +195,16 @@ function CardContents({
     return targetKey(sidebarTarget(open)) === targetKey(target) ? open : target;
   });
   const [actionError, setActionError] = useState(false);
+  const [menuItems, setMenuItems] = useState<readonly SidebarCardMenuAction[]>(
+    [],
+  );
+  const setMenuActions = useCallback(
+    (actions: readonly SidebarCardMenuAction[]) => {
+      checkCardMenuActions(actions);
+      if (active()) setMenuItems([...actions]);
+    },
+    [active],
+  );
   const run = useCallback(
     (action: () => unknown) => {
       if (!active()) return;
@@ -252,6 +270,7 @@ function CardContents({
             open={openDestination}
             active={active}
             Row={SidebarCardRow}
+            {...(entry.header === false ? {} : { setMenuActions })}
           />
         </Suspense>
       </div>
@@ -274,9 +293,33 @@ function CardContents({
       onClick={() => run(() => action.onSelect())}
     />
   ));
+  // The body's items follow Buzz's own Move up and Move down.
+  const menuActions = menuItems.length
+    ? (dismiss: () => void) => (
+        <>
+          {titled.move && <MenuSeparator />}
+          {menuItems.map((action) => (
+            <MenuItem
+              key={action.id}
+              onClick={() => {
+                dismiss();
+                // Let the menu close and return focus before the action runs,
+                // so a dialog it opens keeps focus.
+                requestAnimationFrame(() => run(() => action.onSelect()));
+              }}
+            >
+              {action.icon && <MenuIcon>{action.icon}</MenuIcon>}
+              {action.label}
+            </MenuItem>
+          ))}
+        </>
+      )
+    : undefined;
   return (
     <DroppableSidebarSection
       {...titled}
+      hideMoreActions={!!titled.hideMoreActions && !menuActions}
+      menuActions={menuActions}
       unpadded={unpadded}
       icon={entry.icon}
       headerActions={actions}
