@@ -6,6 +6,7 @@ import {
   CodeLinkLabel,
   CodePanel,
   CodeRailCard,
+  codeCardSizes,
   RAIL_LINES,
 } from "./CodePreview";
 
@@ -119,6 +120,24 @@ it("names the file, lines and branch in a small card", async () => {
   card(`${base}/blob/main/src/a.ts#L12-L14`, reader(), "small");
   expect(await screen.findByText("example-org/sample · main")).toBeTruthy();
   expect(screen.getByText("a.ts:12–14")).toBeTruthy();
+});
+
+it("prefers the small card for a line that fits its caption, and shows the line there", async () => {
+  expect(codeCardSizes(`${base}/blob/main/src/a.ts#L12`)).toEqual({
+    small: true,
+    large: { aspect: 1.6 },
+    prefer: "small",
+  });
+  expect(codeCardSizes(`${base}/blob/main/src/a.ts#L12-L13`).prefer).toBe(
+    "large",
+  );
+  card(
+    `${base}/blob/main/src/a.ts#L2`,
+    reader({ ref: "main", path: "src/a.ts", text: "a\n    const x = 1;\n" }),
+    "small",
+  );
+  expect(await screen.findByText("const x = 1;")).toBeTruthy();
+  expect(screen.getByText("example-org/sample · main")).toBeTruthy();
 });
 
 it("shows the whole file in the panel with the linked lines marked", async () => {

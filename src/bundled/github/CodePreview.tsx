@@ -7,7 +7,10 @@ import {
   useState,
 } from "react";
 import { LinkLabelContext } from "../../features/conversation/LinkLabelContext";
-import type { LinkPreviewProps } from "../../features/conversation/contracts";
+import type {
+  CardSizes,
+  LinkPreviewProps,
+} from "../../features/conversation/contracts";
 import { SmallCard } from "../../features/messages/SmallCard";
 import type { PanelProps } from "../../features/panels/service";
 import { usePanelTabTitle } from "../../features/panels/PanelWorkspace";
@@ -127,6 +130,22 @@ export function CodeLinkLabel({ url }: { url: string }) {
 
 /** How many of a link's lines a large rail card shows; the panel shows them all. */
 export const RAIL_LINES = 9;
+/** How many of a link's lines a small rail card shows, in its caption line. */
+export const SMALL_LINES = 1;
+
+/** A line link can draw either size. Code is a picture of the thing, so it
+ * prefers large, unless its lines fit the small card's caption, where a
+ * large card would be mostly empty. Read from the URL alone: the host asks
+ * once, before the file is read. */
+export function codeCardSizes(url: string): CardSizes {
+  const lines = parseCodeLink(url)?.lines;
+  const fitsSmall = !!lines && lines.end - lines.start < SMALL_LINES;
+  return {
+    small: true,
+    large: { aspect: 1.6 },
+    prefer: fitsSmall ? "small" : "large",
+  };
+}
 
 const shortRef = (ref: string) => (isCommit(ref) ? ref.slice(0, 7) : ref);
 const linesLabel = ({ start, end }: LineRange) =>
@@ -191,7 +210,17 @@ function RailCard({
     ? `${link.repository} · ${shortRef(read.ref)}`
     : link.repository;
   const title = `${name}:${linesLabel(lines)}`;
-  if (!large)
+  if (!large) {
+    // Lines that fit the caption show there, and the repository moves up
+    // beside the title.
+    const line =
+      read && lines.end - lines.start < SMALL_LINES
+        ? read.text
+            .split("\n")
+            .slice(lines.start - 1, lines.end)
+            .join(" ")
+            .trim()
+        : "";
     return (
       <SmallCard
         url={url}
@@ -199,10 +228,27 @@ function RailCard({
         dismiss={dismiss}
         loading={code === undefined}
         icon={<FileCodeIcon size={20} aria-hidden="true" />}
-        title={title}
-        caption={code instanceof Error ? code.message : where}
+        title={
+          line ? (
+            <>
+              {title} <span className={styles.smallWhere}>{where}</span>
+            </>
+          ) : (
+            title
+          )
+        }
+        caption={
+          code instanceof Error ? (
+            code.message
+          ) : line ? (
+            <code className={styles.smallLine}>{line}</code>
+          ) : (
+            where
+          )
+        }
       />
     );
+  }
   const count = read ? lineCount(read.text) : 0;
   const shown = read && {
     start: lines.start,
