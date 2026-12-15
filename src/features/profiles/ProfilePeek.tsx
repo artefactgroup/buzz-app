@@ -18,7 +18,7 @@ import {
 } from "react";
 import { PreviewCard } from "../../shared/design-system/ui/PreviewCard";
 import { AgentAvatar } from "../agents/AgentAvatar";
-import { usePresenceStatus } from "../presence/react";
+import { presenceBadge, usePresenceStatus } from "../presence/react";
 import { useMessageDensity } from "../../shared/theme/message-density";
 import type { RelaySession } from "../relay/session";
 import { UserStatusDisplay } from "../user-status/StatusDisplay";
@@ -170,7 +170,7 @@ function ProfilePeekContent({
               fallback={name}
               size="fill"
               shape={agent ? "squircle" : "circle"}
-              statusBadge={presence === "unknown" ? undefined : presence}
+              statusBadge={presenceBadge(presence)}
             />
           </div>
         </div>

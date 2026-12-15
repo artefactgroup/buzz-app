@@ -67,7 +67,11 @@ import {
 import { useChannelIdentityNames } from "../identity-names/react";
 import { Button } from "../../shared/design-system/ui/Button";
 import { ReplySummary } from "./ReplySummary";
-import { usePresenceStatus } from "../presence/react";
+import {
+  presenceBadge,
+  presenceDescription,
+  usePresenceStatus,
+} from "../presence/react";
 import { UserStatusDisplay } from "../user-status/StatusDisplay";
 import {
   MESSAGE_AVATAR,
@@ -1340,11 +1344,11 @@ function MessageRowContent({
                 fallback={name}
                 size={avatarSize}
                 shape={avatarShape}
-                statusBadge={presence === "unknown" ? undefined : presence}
+                statusBadge={presenceBadge(presence)}
               />
               {presence !== "unknown" && (
                 <span className="sr-only select-none" id={presenceId}>
-                  Presence: {presence}
+                  {presenceDescription(presence)}
                 </span>
               )}
             </>
@@ -1366,7 +1370,7 @@ function MessageRowContent({
         fallback={name}
         size={avatarSize}
         shape={avatarShape}
-        statusBadge={presence === "unknown" ? undefined : presence}
+        statusBadge={presenceBadge(presence)}
       />
     </span>
   );

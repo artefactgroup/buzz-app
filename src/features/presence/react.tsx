@@ -26,6 +26,17 @@ export function usePresenceStatus(
 export const presenceBadge = (status: PresenceStatus) =>
   status === "unknown" ? undefined : status;
 
+/** A known status as people read it. */
+export const presenceLabels = {
+  online: "Online",
+  away: "Away",
+  offline: "Offline",
+} as const;
+
+/** What a screen reader hears beside a badged avatar; Unknown says nothing. */
+export const presenceDescription = (status: PresenceStatus) =>
+  status === "unknown" ? undefined : `Presence: ${status}`;
+
 /** A person's avatar badged with their live presence. Unless `spoken` is
  * false, the status is also read ahead of the name that follows it, for rows
  * named by their content. */

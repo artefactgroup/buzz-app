@@ -1,6 +1,10 @@
 import { PluginUpdatesMenu } from "../PluginUpdates";
 import { formatPublicKey } from "../../shared/identity/public-key";
-import { usePresenceStatus } from "../../features/presence/react";
+import {
+  presenceBadge,
+  presenceLabels,
+  usePresenceStatus,
+} from "../../features/presence/react";
 import { useRelayConnection } from "../../features/relay/react";
 import { avatarMedia, avatarSource } from "../../shared/avatar-source";
 import { useUserStatus } from "../../features/user-status/useUserStatus";
@@ -115,12 +119,8 @@ export function ProfileButton({
     selected && connection.viewer === viewer ? session?.presence : undefined,
     viewer ?? undefined,
   );
-  const label = {
-    online: "Online",
-    away: "Away",
-    offline: "Offline",
-    unknown: "Availability unknown",
-  }[observed];
+  const label =
+    observed === "unknown" ? "Availability unknown" : presenceLabels[observed];
   // The unknown label already names the control.
   const availabilityName =
     observed === "unknown" ? label : `Availability: ${label}`;
@@ -334,7 +334,7 @@ export function ProfileButton({
       fallback={name}
       fallbackContent={displayName ? undefined : <UserIcon size={19} />}
       size="fill"
-      statusBadge={viewer && observed !== "unknown" ? observed : undefined}
+      statusBadge={viewer ? presenceBadge(observed) : undefined}
     />
   );
   return (

@@ -33,7 +33,11 @@ import { ChannelSidebarRow } from "./ChannelSidebarRow";
 import { ChannelSidebarTile } from "./ChannelSidebarTile";
 import { SidebarCardDisplayContext } from "./SidebarCardDisplay";
 import { DmTypingBadge } from "./DmTypingBadge";
-import { usePresenceStatus } from "../../features/presence/react";
+import {
+  presenceBadge,
+  presenceDescription,
+  usePresenceStatus,
+} from "../../features/presence/react";
 import { UnreadBadge, UnreadCount, ordinaryUnread } from "./UnreadBadge";
 import {
   useConfirmedMute,
@@ -272,7 +276,7 @@ function ChannelSidebarItemCore({
           <ChannelSidebarTile
             channel={channel}
             profile={profile}
-            presence={presence === "unknown" ? undefined : presence}
+            presence={presenceBadge(presence)}
             session={session}
           />
         )
@@ -329,7 +333,7 @@ function ChannelSidebarItemCore({
                   fallback={channel.name}
                   size="fill"
                   shape={profile?.isAgent ? "squircle" : "circle"}
-                  statusBadge={presence === "unknown" ? undefined : presence}
+                  statusBadge={presenceBadge(presence)}
                 />
               </span>
             ) : dm && "count" in dm ? (
@@ -467,9 +471,7 @@ function ChannelSidebarItemCore({
       presenceDescription={
         dm && "count" in dm
           ? `${dm.count} other participants`
-          : presence === "unknown"
-            ? undefined
-            : `Presence: ${presence}`
+          : presenceDescription(presence)
       }
       onPrepare={(id) => session.channels.prepare?.(id)}
       onSelect={onSelect}

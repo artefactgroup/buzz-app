@@ -35,7 +35,11 @@ import { relayOrigin } from "../../features/communities/destination";
 import type { Navigation } from "../../features/navigation/controller";
 import { ProfileChannels } from "./ProfileChannels";
 import { useChannelIdentityNames } from "../../features/identity-names/react";
-import { usePresenceStatus } from "../../features/presence/react";
+import {
+  presenceBadge,
+  presenceLabels,
+  usePresenceStatus,
+} from "../../features/presence/react";
 import {
   useContext,
   useEffect,
@@ -731,7 +735,7 @@ function ProfileDetails({
               fallback={name}
               size="fill"
               shape={displayAgent ? "squircle" : "circle"}
-              statusBadge={presence === "unknown" ? undefined : presence}
+              statusBadge={presenceBadge(presence)}
             />
           </div>
           <div className={styles.identity}>
@@ -769,11 +773,7 @@ function ProfileDetails({
             />
             {presence !== "unknown" && (
               <p className="text-body-sm text-primary">
-                {
-                  { online: "Online", away: "Away", offline: "Offline" }[
-                    presence
-                  ]
-                }
+                {presenceLabels[presence]}
               </p>
             )}
             <ProfileLocalTime
