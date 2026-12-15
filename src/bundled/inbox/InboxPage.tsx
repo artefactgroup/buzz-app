@@ -153,7 +153,8 @@ type MenuTarget = {
 };
 
 /** The thread a row's menu follows: its thread, or the one its top-level
- * message would start. None in a DM, for a reply whose root is unknown, or
+ * message would start. None in a DM, for a reply whose root is unknown, for a
+ * session's top-level timeline (several unrelated messages) or a patch, or
  * where a message's own menu offers none (a channel not joined or not
  * current). */
 function followRoot(item: InboxItem, channel: ChannelSummary | undefined) {
@@ -162,7 +163,11 @@ function followRoot(item: InboxItem, channel: ChannelSummary | undefined) {
     channel.channelType === "dm" ||
     channel.cached ||
     (channel.readOnly && channel.viewerRole !== "guest") ||
-    item.rootUnknown
+    item.rootUnknown ||
+    item.diff ||
+    // A session's top-level timeline, including its mention-only projection.
+    item.timeline ||
+    (channel.channelType === "solo" && !item.thread)
   )
     return;
   if (item.target.kind === "thread") return item.target.rootId;
@@ -836,9 +841,21 @@ function InboxList({
   const listView = useRef(visible);
   // The view a read's success is judged against, not the one it was clicked in.
   const readView = useRef({ unreadOnly, selectedId });
+  // After an Unfollow saves: the row that holds focus if the unfollowed row
+  // leaves, judged once against the next list.
+  const unfollowed = useRef<{
+    id: string;
+    next: string;
+    list: readonly InboxItem[];
+  }>(undefined);
   useLayoutEffect(() => {
     listView.current = visible;
     readView.current = { unreadOnly, selectedId };
+    const left = unfollowed.current;
+    if (!left || left.list === visible) return;
+    unfollowed.current = undefined;
+    if (!visible.some((entry) => entry.id === left.id) && listOwnsFocus())
+      focusRow.current = left.next;
   });
   useLayoutEffect(() => {
     const list = scroller.current;
@@ -937,10 +954,7 @@ function InboxList({
     if (profileIds.length && list.status === "ready")
       void session.profiles.ensure(profileIds, "background").catch(() => {});
   }, [session, profileIds, list.status, list.asOf, profileGeneration]);
-  useLayoutEffect(() => {
-    const id = focusRow.current;
-    if (id === undefined || pending) return;
-    focusRow.current = undefined;
+  function moveFocus(id: string) {
     const row = [
       ...(workspace.current?.querySelectorAll<HTMLElement>(
         "li[data-inbox-row]",
@@ -951,6 +965,12 @@ function InboxList({
     )?.focus({
       preventScroll: true,
     });
+  }
+  useLayoutEffect(() => {
+    const id = focusRow.current;
+    if (id === undefined || pending) return;
+    focusRow.current = undefined;
+    moveFocus(id);
   });
   async function run(
     work: () => Promise<unknown>,
@@ -1301,25 +1321,23 @@ function InboxList({
       }),
     };
   };
-  /** Saves a thread follow from a row's menu. Unfollowing can drop the row
-   * from Activity, so each change offers its undo. */
-  function saveFollow(
-    channelId: string,
-    rootId: string,
-    following: boolean,
-    undoable = true,
-  ) {
+  /** Saves a thread follow from a row's menu, unless another window already
+   * made it. There is no undo: writing the opposite choice back can't restore
+   * an automatic follow (from replying), and an explicit choice would then
+   * outlast it. Unfollowing can drop the row, so focus moves on first. */
+  function saveFollow(item: InboxItem, rootId: string, following: boolean) {
+    const { channelId } = item;
+    if (session.unread.following(channelId, rootId) === following) return;
+    // Captured at click: the successor, if this row held focus.
+    const held = following ? null : focusAfter(item);
     session.unread.follow(channelId, rootId, following).then(
       () => {
-        if (!undoable) return;
-        notify(
-          following ? "Following thread" : "Unfollowed thread",
-          "success",
-          {
-            label: "Undo",
-            onClick: () => saveFollow(channelId, rootId, !following, false),
-          },
-        );
+        notify(following ? "Following thread" : "Unfollowed thread", "success");
+        if (held == null) return;
+        const list = listView.current;
+        if (list.some((entry) => entry.id === item.id))
+          unfollowed.current = { id: item.id, next: held, list };
+        else if (listOwnsFocus()) moveFocus(held);
       },
       () => notify("Couldn't save thread follow", "error"),
     );
@@ -1689,7 +1707,7 @@ function InboxList({
                   <MenuItem
                     onClick={() =>
                       saveFollow(
-                        shownItem.channelId,
+                        shownItem,
                         shownFollow.rootId,
                         !shownFollow.following,
                       )

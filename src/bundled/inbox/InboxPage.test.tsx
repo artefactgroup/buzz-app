@@ -2597,7 +2597,7 @@ it.each(["button", "menu"] as const)(
   },
 );
 
-it("follows and unfollows a row's thread from its menu, with Undo", async () => {
+it("follows and unfollows a row's thread from its menu", async () => {
   const h = fixture({ withDm: true });
   render(h.view, { wrapper: ToastProvider });
   await waitFor(() => expect(rows()).toHaveLength(3));
@@ -2613,14 +2613,28 @@ it("follows and unfollows a row's thread from its menu, with Undo", async () => 
       expect(screen.queryByRole("menu")).not.toBeInTheDocument(),
     );
   };
-  // Replying in a thread follows it; leaving drops its replies from Activity.
+  // Replying in a thread follows it; leaving drops its replies from Activity,
+  // and focus moves to the next row. Writing the opposite choice back couldn't
+  // restore the automatic follow, so there is no Undo.
+  const next =
+    rows()[
+      rows().findIndex((item) =>
+        item.textContent?.includes("A thread update"),
+      ) + 1
+    ];
+  row("A thread update").focus();
   await choose("A thread update", "Unfollow thread");
   await waitFor(() => expect(rows()).toHaveLength(2));
-  fireEvent.click(
-    await screen.findByRole("button", { name: "Undo", hidden: true }),
-  );
-  await waitFor(() => expect(rows()).toHaveLength(3));
-  await choose("A thread update", "Unfollow thread");
+  await screen.findByText("Unfollowed thread");
+  expect(
+    screen.queryByRole("button", { name: "Undo", hidden: true }),
+  ).not.toBeInTheDocument();
+  if (next)
+    await waitFor(() =>
+      expect(
+        within(next).getByRole("button", { name: /^Open / }),
+      ).toHaveFocus(),
+    );
   // A channel message offers to follow the thread it would start.
   await choose("Please review", "Follow thread");
   await screen.findByText("Following thread");
@@ -2638,6 +2652,54 @@ it("follows and unfollows a row's thread from its menu, with Undo", async () => 
   fireEvent.contextMenu(row("A direct reply"));
   await screen.findByRole("menuitem", { name: /^Mark as/ });
   expect(screen.queryByRole("menuitem", { name: /follow thread/i })).toBeNull();
+});
+
+it("a Solo chat's timeline row offers no follow, while its threads do", async () => {
+  const h = fixture({ soloChannel: true });
+  render(h.view, { wrapper: ToastProvider });
+  await screen.findByText("Please review this");
+  const menuFor = async (preview: string) => {
+    const item = rows().find((entry) => entry.textContent?.includes(preview));
+    if (!item) throw new Error(`Missing ${preview} row`);
+    fireEvent.contextMenu(within(item).getByRole("button", { name: /^Open / }));
+    await screen.findByRole("menuitem", { name: /^Mark as/ });
+  };
+  const close = async () => {
+    fireEvent.keyDown(document.activeElement ?? document.body, {
+      key: "Escape",
+    });
+    await waitFor(() =>
+      expect(screen.queryByRole("menu")).not.toBeInTheDocument(),
+    );
+  };
+  // The timeline groups unrelated top-level messages, so no one root fits.
+  await menuFor("Please review");
+  expect(screen.queryByRole("menuitem", { name: /follow thread/i })).toBeNull();
+  await close();
+  await menuFor("A thread update");
+  expect(
+    screen.getByRole("menuitem", { name: "Unfollow thread" }),
+  ).toBeInTheDocument();
+});
+
+it("a stale Follow thread does nothing when the thread is already followed", async () => {
+  const h = fixture();
+  render(h.view, { wrapper: ToastProvider });
+  await screen.findByText("Please review this");
+  const item = rows().find((entry) =>
+    entry.textContent?.includes("Please review"),
+  );
+  if (!item) throw new Error("Missing mention row");
+  fireEvent.contextMenu(within(item).getByRole("button", { name: /^Open / }));
+  const follow = await screen.findByRole("menuitem", { name: "Follow thread" });
+  // Another window follows it while this menu is open.
+  await h.session.unread.follow("room", h.mention.id, true);
+  fireEvent.click(follow);
+  await waitFor(() =>
+    expect(screen.queryByRole("menu")).not.toBeInTheDocument(),
+  );
+  expect(h.session.unread.following("room", h.mention.id)).toBe(true);
+  expect(screen.queryByText("Following thread")).not.toBeInTheDocument();
 });
 
 it("with Unread off, Mark as read offers no Undo and keeps focus on its row", async () => {
