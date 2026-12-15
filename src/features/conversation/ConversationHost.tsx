@@ -110,7 +110,10 @@ export function ConversationHost({
   }, []);
   // biome-ignore lint/correctness/useExhaustiveDependencies: host.panels.resolve reads the availability `panels` subscribes to.
   const canOpen = useCallback(
-    (target: string) => !!host.panels.resolve(target),
+    (target: string) => {
+      const panel = host.panels.resolve(target);
+      return !!panel && panel.inline !== false;
+    },
     [host, panels],
   );
   /** Replacements stay in the opening message's thread, like Channels. */
@@ -124,7 +127,8 @@ export function ConversationHost({
         return true;
       }
       const next = panelOpening(host.panels, channelId, url, rootId);
-      if (!next) return false;
+      // This host only has a dialog. Leave tab-only links to the normal URL fallback.
+      if (!next || next.panel.inline === false) return false;
       enter();
       setOverlay(next);
       return true;

@@ -38,11 +38,12 @@ import {
 } from "./PageTabs";
 
 const panelTarget = "example-plugin://task/123";
+const tabOnlyUrl = "https://example.org/app";
 const panelLinkMessage: ChannelMessage = {
   id: "panel-link-message",
   channelId: "alpha",
   authorId: "author",
-  content: `[Open task](${panelTarget})`,
+  content: `[Open task](${panelTarget}) [Visit app](${tabOnlyUrl}) [App panel](example-plugin://app) [Settings](buzz://settings)`,
   createdAt: 1,
   mentions: [],
   participants: [],
@@ -696,6 +697,16 @@ it.each([false, true])(
       });
       const fiber = plugin.plugin((ctx) => {
         ctx.panels.register({
+          id: "app",
+          title: "App",
+          inline: false,
+          matches: (target) =>
+            target === tabOnlyUrl ||
+            target === "example-plugin://app" ||
+            target === "buzz://settings",
+          component: () => <p>App content</p>,
+        });
+        ctx.panels.register({
           id: "task",
           title: "Task details",
           matches: (target) => target === panelTarget,
@@ -703,6 +714,28 @@ it.each([false, true])(
         });
       });
       await act(() => fiber.await());
+      if (embedded) {
+        const link = screen.getByRole("link", { name: "Visit app" });
+        expect(link).toHaveAttribute("href", tabOnlyUrl);
+        // Observe the browser fallback after React handles the click, then stop jsdom navigation.
+        let prevented: boolean | undefined;
+        document.addEventListener(
+          "click",
+          (event) => {
+            prevented = event.defaultPrevented;
+            event.preventDefault();
+          },
+          { once: true },
+        );
+        fireEvent.click(link);
+        expect(prevented).toBe(false);
+        expect(screen.queryByRole("dialog")).toBeNull();
+        expect(screen.queryByRole("link", { name: "App panel" })).toBeNull();
+        fireEvent.click(screen.getByRole("link", { name: "Settings" }));
+        expect(f.host.navigation.open).toHaveBeenCalledWith(
+          expect.objectContaining({ kind: "settings" }),
+        );
+      }
       fireEvent.click(screen.getByRole("link", { name: "Open task" }));
       expect(await screen.findByText("Task details panel")).toBeVisible();
       await act(() => fiber.dispose());
