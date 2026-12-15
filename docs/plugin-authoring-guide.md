@@ -1013,9 +1013,10 @@ scrolls inside the card.
 When `sidebarSections.cardMenuActions === true`, the body also gets
 `setMenuActions(actions)`. Each action (`id`, `label`, `icon?`, `onSelect`)
 shows in the card header's More actions menu, in list order, after Buzz's own
-Move up and Move down; the menu shows even on a card that can't move. Ids use
-lowercase letters, digits, `.`, `_` and `-`, and must be unique; `icon` is a
-React element. Call it from an effect, and clear the items with `[]` in that
+Move up and Move down; the menu shows even on a card that can't move. Ids
+start with a lowercase letter or digit, then use lowercase letters, digits,
+`.`, `_` and `-`, and must be unique; `icon` is a React element. Swapping an
+item's icon or label updates an open menu. Call it from an effect, and clear the items with `[]` in that
 effect's cleanup so they leave with the component that set them:
 
 ```tsx

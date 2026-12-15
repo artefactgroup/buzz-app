@@ -1128,10 +1128,11 @@ it("doesn't rerender a body that sets fresh menu actions on every render", async
     title: "Busy",
     component: function Busy({ setMenuActions }) {
       renders += 1;
+      const thisRender = renders;
       // A fresh list and callback on every render, with no dependencies.
       useEffect(() => {
         setMenuActions?.([
-          { id: "go", label: "Go", onSelect: () => select(renders) },
+          { id: "go", label: "Go", onSelect: () => select(thisRender) },
         ]);
       });
       return <p>Busy body</p>;
@@ -1167,8 +1168,9 @@ it("doesn't rerender a body that sets fresh menu actions on every render", async
   await user.click(await screen.findByRole("menuitem", { name: "Go" }));
   await waitFor(() => expect(select).toHaveBeenCalledOnce());
   // One render, plus one when its item first appears.
+  expect(renders).toBeGreaterThan(1);
   expect(renders).toBeLessThanOrEqual(3);
-  // The item runs the body's latest callback.
+  // The item runs the latest render's callback, not the first one's.
   expect(select).toHaveBeenCalledWith(renders);
 });
 
@@ -1242,4 +1244,60 @@ it("drops a nested publisher's items when it unmounts, and fails the card on bad
     .click(screen.getByRole("button", { name: "Break menu" }));
   expect(screen.getByText(/Docked is unavailable/)).toBeVisible();
   consoleError.mockRestore();
+});
+
+it("shows a swapped menu icon while the menu is open", async () => {
+  const Star = () => <span data-testid="star" />;
+  const Bolt = () => <span data-testid="bolt" />;
+  let swap: (() => void) | undefined;
+  const entry: RegisteredSidebarCard = {
+    id: "icons",
+    title: "Icons",
+    component: function Icons({ setMenuActions }) {
+      const [bolt, setBolt] = useState(false);
+      swap = () => setBolt(true);
+      useEffect(() => {
+        setMenuActions?.([
+          {
+            id: "go",
+            label: "Go",
+            icon: bolt ? <Bolt /> : <Star />,
+            onSelect: () => {},
+          },
+        ]);
+      });
+      return <p>Icons body</p>;
+    },
+    key: "fixture/icons",
+    pluginId: "fixture",
+    revision: "one",
+  };
+  render(
+    <ChannelSidebarDnd
+      writable={false}
+      onMove={() => {}}
+      onReorder={() => {}}
+      overlay={() => null}
+    >
+      <SidebarCard
+        entry={entry}
+        registry={{ snapshot: () => [entry] }}
+        navigator={navigatorAt(target)}
+        target={target}
+        open
+        onToggle={() => {}}
+        groupIndex={0}
+        reorderable={false}
+        move={undefined}
+      />
+    </ChannelSidebarDnd>,
+  );
+  await userEvent
+    .setup()
+    .click(
+      await screen.findByRole("button", { name: "More actions for Icons" }),
+    );
+  expect(await screen.findByTestId("star")).toBeInTheDocument();
+  act(() => swap?.());
+  expect(await screen.findByTestId("bolt")).toBeInTheDocument();
 });

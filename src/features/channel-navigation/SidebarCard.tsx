@@ -220,7 +220,7 @@ function CardContents({
       menuItems.current = [...actions];
       setMenuShape(
         JSON.stringify(
-          actions.map(({ id, label, icon }) => [id, label, !!icon]),
+          actions.map(({ id, label, icon }) => [id, label, iconKey(icon)]),
         ),
       );
     },
@@ -352,6 +352,18 @@ function CardContents({
       {body}
     </DroppableSidebarSection>
   );
+}
+
+// An icon's identity for the menu's shape: its element type and key, so
+// swapping icons shows at once but recreating the same icon doesn't rerender.
+const iconTypes = new WeakMap<object, number>();
+let iconTypeCount = 0;
+function iconKey(icon: SidebarCardMenuAction["icon"]) {
+  if (!icon) return null;
+  const { type, key } = icon;
+  if (typeof type === "string") return [type, key];
+  if (!iconTypes.has(type)) iconTypes.set(type, ++iconTypeCount);
+  return [iconTypes.get(type), key];
 }
 
 type CardPlace = {
