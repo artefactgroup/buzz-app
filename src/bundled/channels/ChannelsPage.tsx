@@ -3259,7 +3259,6 @@ function ChannelWorkspace({
       lifecycle={queries.channelLifecycle}
       membership={membership}
       session={queries}
-      detailsRows={extensions?.detailsRows}
       canOpenLink={canOpenLink}
       onOpenLink={(url) => openLink(url, { pane: "side" })}
       close={closeSettings}

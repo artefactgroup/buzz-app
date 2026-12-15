@@ -769,28 +769,21 @@ it.each(["accessories", "gutterMarks"] as const)(
   },
 );
 
-it("retires plugin chat menu and details-row contributions when their plugin is disabled", async () => {
+it("retires plugin chat menu contributions when their plugin is disabled", async () => {
   const h = harness({
     inject: ["conversation"],
     apply(ctx) {
       ctx.conversation.registerChatMenu(Component);
-      ctx.conversation.registerDetailsRow({
-        id: "personal",
-        title: "Personal",
-        component: Component,
-      });
     },
   });
   h.runtime.reconcile([h.plugin]);
   await vi.waitFor(() =>
     expect(h.service.chatMenus.snapshot()).toHaveLength(1),
   );
-  expect(h.service.detailsRows.snapshot()).toHaveLength(1);
   h.runtime.reconcile([]);
   await vi.waitFor(() =>
     expect(h.service.chatMenus.snapshot()).toHaveLength(0),
   );
-  expect(h.service.detailsRows.snapshot()).toHaveLength(0);
 });
 
 it("lets link previews observe matched panels without exposing panel registration or opening", async () => {

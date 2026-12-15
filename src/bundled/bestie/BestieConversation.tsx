@@ -551,7 +551,6 @@ export function BestieConversation({
                 channel={channel}
                 scope={scope}
                 session={session}
-                detailsRows={extensions?.detailsRows}
                 openMembers={openMembers}
                 close={closeSettings}
                 canOpenLink={(target) => !!host.panels.resolve(target)}

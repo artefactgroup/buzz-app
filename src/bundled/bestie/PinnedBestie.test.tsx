@@ -1159,7 +1159,7 @@ it.each(["side", "bottom", "tab"] as const)(
   },
 );
 
-it("offers the shared DM actions and chat details in Bestie", async () => {
+it("offers the shared DM actions and channel details in Bestie", async () => {
   const f = await fixture({ existing: true });
   f.choose(pollen);
   const user = userEvent.setup();
@@ -1168,7 +1168,7 @@ it("offers the shared DM actions and chat details in Bestie", async () => {
     await screen.findByRole("button", { name: "Channel actions" }),
   );
   await user.click(
-    await screen.findByRole("menuitem", { name: "View chat details" }),
+    await screen.findByRole("menuitem", { name: "View channel details" }),
   );
   expect(
     await screen.findByRole("tab", { name: "Channel settings" }),
@@ -1254,7 +1254,7 @@ it("opens the DM an addition lands in, when Bestie's Members starts or finds ano
   await screen.findByRole("textbox", { name: "Message Pollen" });
   await user.click(screen.getByRole("button", { name: "Channel actions" }));
   await user.click(
-    await screen.findByRole("menuitem", { name: "View chat details" }),
+    await screen.findByRole("menuitem", { name: "View channel details" }),
   );
   await user.click(await screen.findByRole("button", { name: "View members" }));
   await waitFor(() => expect(membersDialog.onOpenMessage).toBeDefined());

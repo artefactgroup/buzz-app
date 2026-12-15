@@ -3,11 +3,6 @@
 All example plugins live here with `manifest.json` and prebuilt `plugin.js` files:
 
 - `counter` and `notes`: offline playgrounds.
-- [`conversation-sounds`](conversation-sounds/README.md): installable external
-  consumer of the notification sound-selection API, with a conversation picker,
-  previews and personal choices. Requires a supporting host; it is not bundled
-  or enabled by the app. Unlike the offline playgrounds, it reads your selected
-  community's existing conversation list and saves choices locally.
 - `shortcut-counter`: offline keyboard-shortcut consumer; Command+Shift+G /
   Control+Shift+G increments through the injected host service. Requires `shortcuts`.
 - `broken-page`: intentionally fails when its page renders to exercise error handling.

@@ -15,7 +15,7 @@ export async function openChannelDetails(
   if (programmatic) await trigger.evaluate((element) => element.click());
   else await trigger.click();
   const details = page.getByRole("menuitem", {
-    name: /^View (?:channel|chat) details$/,
+    name: "View channel details",
     exact: true,
   });
   if (clockPaused) {

@@ -522,19 +522,6 @@ export type LinkPreviewSettings = Readonly<{
   subscribe(listener: () => void): () => void;
   open(section: string): void;
 }>;
-/** Personal controls rendered below Members in channel/DM details. The host
- * owns the surrounding SettingsGroup; return preference rows, not a panel.
- * Read existing session snapshots and recheck access before acting. */
-export type ConversationDetailsRowProps = Readonly<{
-  session: RelaySession;
-  channelId: string;
-}>;
-export type ConversationDetailsRow = Readonly<{
-  id: string;
-  title: string;
-  component: ComponentType<ConversationDetailsRowProps>;
-}>;
-
 /** Optional presentation for an eligible thread-title message. The host still
  * owns grouping, reading state, the tray and the default thread destination. */
 export type GutterMark = Readonly<{
@@ -554,7 +541,6 @@ export type GutterMark = Readonly<{
 
 export type ConversationExtensions = Readonly<{
   gutterMarks?: ContributionReader<GutterMark>;
-  detailsRows?: ContributionReader<ConversationDetailsRow> | undefined;
   attachments?: ContributionReader<AttachmentRenderer>;
   messages?: ContributionReader<MessageRenderer>;
   actions?: ContributionReader<MessageAction>;

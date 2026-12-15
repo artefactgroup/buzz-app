@@ -120,9 +120,7 @@ export function ChannelHeaderMenu({
         <MenuIcon>
           <InfoIcon size={16} />
         </MenuIcon>
-        {channel?.channelType === "dm"
-          ? "View chat details"
-          : "View channel details"}
+        View channel details
       </MenuItem>
       {afterDetails?.(surface.close)}
       {menuPanels?.map((panel) => (

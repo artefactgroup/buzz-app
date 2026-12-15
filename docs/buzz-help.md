@@ -733,13 +733,9 @@ still be updated on its own.
 
 On supporting builds, an enabled plugin can choose a bundled sound for existing
 notifications. It cannot enable extra alerts or override Mute, disabled categories,
-the master notifications/Sound switches or a category set to Silent. Disabling
-that plugin restores the usual sounds; the plugin owns any sound-choice settings.
-The optional Conversation sounds example puts **Custom channel sound** below
-Members in **View channel details**, and **Notification sound** in a DM's **View
-chat details**. Its choice covers all eligible sounds from that conversation;
-**Use default** restores normal category sounds. Global Notifications settings
-stay unchanged. It requires a supporting build and explicit plugin installation.
+the master notifications/Sound switches or a category set to Silent. Plugins own
+any sound-choice controls and personal storage; global Notifications settings stay
+unchanged.
 
 A plugin runs with the same reach as Buzz itself, with no sandbox. Install
 one only if you trust its author with your account and your computer. An optional

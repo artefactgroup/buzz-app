@@ -37,7 +37,6 @@ import {
 } from "../../shared/datetime";
 import { relativeTimestamp } from "../../shared/relative-timestamp";
 import type {
-  ConversationDetailsRow,
   AttachmentRenderer,
   CodeBlockRenderer,
   ComposerTool,
@@ -107,9 +106,6 @@ export type ChatMenu = Readonly<{
 }>;
 
 export type Conversation = {
-  detailsRows: ContributionReader<ConversationDetailsRow>;
-  /** Adds preference rows below Members in channel/DM details. */
-  registerDetailsRow(row: ConversationDetailsRow): void;
   chatMenus: ContributionReader<ChatMenu>;
   registerChatMenu(component: ComponentType<ChatMenuProps>): void;
   attachments: ContributionReader<AttachmentRenderer>;
@@ -252,7 +248,6 @@ declare module "@deepseek-ai/cordis" {
 }
 function validate(
   value:
-    | ConversationDetailsRow
     | AttachmentRenderer
     | ComposerTool
     | InlineRenderer
@@ -319,8 +314,6 @@ export class ConversationService extends Service implements Conversation {
   private readonly composerDefaultEntries;
   private readonly tabEntries;
   private readonly workspaceEntries;
-  readonly detailsRows;
-  private readonly detailsRowEntries;
   readonly chatMenus;
   private readonly chatMenuEntries;
   readonly chatIcons;
@@ -450,12 +443,6 @@ export class ConversationService extends Service implements Conversation {
       slots?: WorkspaceSlots | undefined;
     }>(ctx);
     this.workspaceEntries = workspaces;
-    const detailsRows = createContributions<ConversationDetailsRow>(ctx);
-    this.detailsRowEntries = detailsRows;
-    this.detailsRows = {
-      snapshot: detailsRows.snapshot,
-      subscribe: detailsRows.subscribe,
-    };
     const chatMenus = createContributions<ChatMenu>(ctx);
     this.chatMenuEntries = chatMenus;
     this.chatMenus = {
@@ -548,10 +535,6 @@ export class ConversationService extends Service implements Conversation {
   }
   get workspaceSlots() {
     return this.workspaceEntries.snapshot()[0]?.slots;
-  }
-  registerDetailsRow(value: ConversationDetailsRow) {
-    validate(value);
-    this.detailsRowEntries.register(this.ctx, value);
   }
   registerChatMenu(component: ComponentType<ChatMenuProps>) {
     if (typeof component !== "function")

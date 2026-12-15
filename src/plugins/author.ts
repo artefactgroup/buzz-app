@@ -164,8 +164,6 @@ export type {
   DocumentEditorSelection,
 } from "../features/messages/DocumentEditor";
 export type {
-  ConversationDetailsRow,
-  ConversationDetailsRowProps,
   NewChatProps,
   ConversationWorkspaceProps,
   ConversationWorkspaceHandle,

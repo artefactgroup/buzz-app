@@ -6,8 +6,6 @@ import { trailingBrief, trailingCard } from "./trailing-fixture";
 import { AsideWidget, type AsideSize } from "./aside-fixture";
 import * as shortcutCounter from "../../examples/plugins/shortcut-counter/plugin.js";
 import shortcutManifest from "../../examples/plugins/shortcut-counter/manifest.json";
-import * as conversationSounds from "../../examples/plugins/conversation-sounds/plugin.js";
-import soundsManifest from "../../examples/plugins/conversation-sounds/manifest.json";
 import {
   useEffect,
   useMemo,
@@ -935,11 +933,6 @@ export const fixturePlugins: readonly BundledPlugin[] = [
     },
   },
   { manifest: { ...shortcutManifest, apiVersion: 1 }, module: shortcutCounter },
-  {
-    manifest: { ...soundsManifest, apiVersion: 1 },
-    enabledByDefault: false,
-    module: conversationSounds,
-  },
   {
     manifest: {
       id: "fixture.navigation",

@@ -158,10 +158,6 @@ export function apply(ctx: Context) {
     subscribe: () => () => {},
   };
   ctx.notifications.dockBadge(dockBadge);
-  ctx.conversation.registerDetailsRow({
-    id: "personal-control", title: "Personal control",
-    component: ({ session, channelId }) => createElement("p", null, session.channels.list().channels.find(row => row.id === channelId)?.name),
-  });
   const sounds = ctx.notifications.soundNames();
   const removeSound: () => void = ctx.notifications.soundSelector({
     id: "conversation-sound",
