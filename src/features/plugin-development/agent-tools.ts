@@ -151,7 +151,7 @@ export function registerPluginDevelopmentTools(host: PluginDevelopmentHost) {
   host.agents.addTool({
     name: "plugin_status",
     description:
-      "List Buzz plugins with whether each is enabled and running (starting, active, failed or stopped). With id, also returns that plugin's error, revision, source folder and what it registered (pages, panels, sidebar sections, agent tools). Use it before and after plugin_reload.",
+      "List Buzz plugins with whether each is enabled and running (starting, active, failed or stopped). With id, also returns that plugin's error, revision, source folder and what it registered (pages, panels, sidebar sections, and agent tools not limited to some agents). Use it before and after plugin_reload.",
     inputSchema: {
       type: "object",
       properties: {

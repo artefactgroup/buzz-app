@@ -459,7 +459,7 @@ export class ClaudeRuntime {
       remote?: boolean,
     ) => Config = config,
     /** The tools plugins add to the agent's sessions now; with no agent,
-     * those every agent gets. */
+     * only those with no `when`. */
     private readonly added: (
       agent?: AgentKey,
     ) => readonly AddedTool[] = () => [],
