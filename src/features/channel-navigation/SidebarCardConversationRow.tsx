@@ -68,6 +68,7 @@ import type {
   SidebarCardRowAction,
   SidebarCardRowActionMenuItem,
 } from "./sidebar-sections-service";
+import type { ClaimConversation } from "./useSidebarCardClaims";
 
 /** Host data ChannelInventory passes to SidebarCard for conversation-aware rows. */
 export type SidebarCardConversationHost = Readonly<{
@@ -97,6 +98,7 @@ export type SidebarCardConversationHost = Readonly<{
       surface: ChannelMenuSurface;
     },
   ) => readonly ReactNode[];
+  claimConversation?: ClaimConversation | undefined;
 }>;
 
 const MAX_ROW_ACTIONS = 4;
@@ -167,6 +169,8 @@ export function SidebarCardConversationRow({
   run,
   active,
   rowCommitted,
+  cardOpen = true,
+  isHoldEligible,
 }: {
   channel: ChannelSummary;
   conversation: SidebarCardConversation;
@@ -183,6 +187,8 @@ export function SidebarCardConversationRow({
   run: (action: () => unknown) => void;
   active: () => boolean;
   rowCommitted: () => void;
+  cardOpen?: boolean | undefined;
+  isHoldEligible?: (() => boolean) | undefined;
 }) {
   const { session } = host;
   const root = useRef<HTMLDivElement>(null);
@@ -310,6 +316,19 @@ export function SidebarCardConversationRow({
       (focusRow() || undefined)?.focus({ preventScroll: true });
     }
   });
+
+  const shouldClaim = Boolean(
+    conversation.claim && !isThreadRow && cardOpen && host.claimConversation,
+  );
+  const holdEligibleRef = useRef(isHoldEligible);
+  holdEligibleRef.current = isHoldEligible;
+  useLayoutEffect(() => {
+    if (!shouldClaim || !host.claimConversation) return;
+    const release = host.claimConversation(channel.id);
+    return () => {
+      release({ holdEligible: holdEligibleRef.current?.() ?? false });
+    };
+  }, [shouldClaim, host.claimConversation, channel.id]);
 
   useLayoutEffect(() => {
     const row = root.current;
