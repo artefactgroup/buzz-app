@@ -546,6 +546,42 @@ it("keeps another recipient's draft when a send retried elsewhere is discarded",
   expect(screen.getByRole("textbox")).toHaveTextContent("Second draft for Zoe");
 });
 
+it("keeps a newer draft to the same people when a send retried elsewhere is discarded", async () => {
+  const t = setup();
+  t.publish.mockRejectedValueOnce(new PublishRejected("Not sent"));
+  const owner = t.create();
+  const outbox = owner.session.outbox;
+  assert.exists(outbox);
+  const page = t.mount(owner);
+  await t.compose();
+  await t.user.click(send());
+  await waitFor(() => expect(outbox.snapshot()[0]?.delivery).toBe("failed"));
+  await t.user.clear(screen.getByRole("textbox"));
+  await t.user.type(screen.getByRole("textbox"), "Newer draft for Avery");
+  const id = outbox.snapshot()[0]?.event.id;
+  assert.exists(id);
+  t.publish.mockRejectedValueOnce(new Error("Receipt lost"));
+  act(() => outbox.retry(id));
+  await waitFor(() => expect(outbox.snapshot()[0]?.delivery).toBe("unknown"));
+  t.publish.mockRejectedValueOnce(new PublishRejected(OLD_EVENT_NOT_FOUND));
+  act(() => outbox.retry(id));
+  await waitFor(() =>
+    expect(outbox.snapshot()[0]?.error).toContain(OLD_EVENT_NOT_FOUND),
+  );
+  page.unmount();
+  t.mount(owner);
+  await t.user.click(await screen.findByRole("button", { name: "Discard" }));
+  await waitFor(() =>
+    expect(t.records().some((item) => item.recovery)).toBe(false),
+  );
+  await waitFor(() =>
+    expect(screen.getByRole("textbox")).toHaveTextContent(
+      "Newer draft for Avery",
+    ),
+  );
+  expect(screen.getByRole("button", { name: "Remove Avery" })).toBeEnabled();
+});
+
 it("removing a failed operation in Diagnostics unlocks the preserved draft on reopening", async () => {
   const t = setup();
   t.publish.mockRejectedValueOnce(new PublishRejected("Not sent"));
