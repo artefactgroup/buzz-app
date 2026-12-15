@@ -467,6 +467,56 @@ test("closing the tray with Escape leaves incoming messages free to follow the b
   }
 });
 
+test("closing the tray with Escape while scrolled up keeps the reader in place when messages arrive", async ({
+  page,
+}) => {
+  const server = await createServer({
+    configFile: false,
+    envFile: false,
+    logLevel: "error",
+    server: { host: "127.0.0.1", port: 0, strictPort: false },
+  });
+  await server.listen();
+  try {
+    await page.setViewportSize({ width: 420, height: 700 });
+    await page.goto(
+      `http://127.0.0.1:${server.httpServer.address().port}/tests/fixtures/activity-groups.html?thread-title&gutter&tail-history`,
+    );
+    await page.getByRole("button", { name: "Compact", exact: true }).click();
+    await page.getByRole("button", { name: "Channel actions" }).click();
+    await page.getByRole("menuitemradio", { name: "Gutter marks" }).click();
+    await page.keyboard.press("Escape");
+    const history = page.getByRole("region", {
+      name: "Channel message history",
+    });
+    await page.getByRole("button", { name: "Surround with history" }).click();
+    await page.getByRole("button", { name: "Visit first update" }).click();
+    const second = history.getByRole("button", {
+      name: /^Thread by .*: Second thread title/,
+    });
+    await expect(second).toBeVisible();
+    await virtuaIdle(page, history);
+    await expect(
+      history.getByText("Later message 79", { exact: true }),
+    ).not.toBeInViewport();
+    await second.press("Escape");
+    await virtuaIdle(page, history);
+    const mark = history.getByRole("button", { name: "3 updates" });
+    await expect(mark).toBeFocused();
+    await expect(mark).toBeInViewport({ ratio: 1 });
+    await page
+      .getByRole("button", { name: "Receive messages" })
+      .evaluate((button) => button.click());
+    await virtuaIdle(page, history);
+    await expect(mark).toBeInViewport({ ratio: 1 });
+    await expect(
+      history.getByText("Incoming message 79", { exact: true }),
+    ).not.toBeInViewport();
+  } finally {
+    await server.close();
+  }
+});
+
 // The line splits the titles in two runs: one ends at it, one starts below.
 // The relayed line's pill sits right below a run, under a thread summary.
 const neighbors = [
