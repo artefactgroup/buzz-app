@@ -523,9 +523,12 @@ describe("device-local startup", () => {
           update() {},
           retry() {},
           dispose() {},
-          syncVerifiedProfiles(filter, sink) {
-            syncs.push({ subjects: filter["#d"], sink });
-            return () => {};
+          syncVerifiedProfiles(filters, sink) {
+            syncs.push({
+              subjects: filters.flatMap((filter) => filter["#d"]),
+              sink,
+            });
+            return () => undefined;
           },
         }),
       },

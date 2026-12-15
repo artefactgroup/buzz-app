@@ -1339,8 +1339,8 @@ export function createRelaySession(
       ? {
           authority: transport.verifiedProfiles,
           refresh: transport.readVerifiedProfileAuthority?.bind(transport),
-          subscribe: (filter, sink) =>
-            traffic?.syncVerifiedProfiles?.(filter, sink),
+          subscribe: (filters, sink) =>
+            traffic?.syncVerifiedProfiles?.(filters, sink),
         }
       : undefined,
     archives.queries,

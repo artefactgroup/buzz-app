@@ -9,6 +9,7 @@ import {
   verifiedProfileSubject,
   type VerifiedProfileAuthority,
   type VerifiedProfileFilter,
+  type VerifiedProfileResume,
   type VerifiedProfileSink,
 } from "./verified-profile";
 import { retryRead } from "./read-retry";
@@ -126,9 +127,9 @@ export function createProfileDirectory(
       | ((signal: AbortSignal) => Promise<VerifiedProfileAuthority | null>)
       | undefined;
     subscribe(
-      filter: VerifiedProfileFilter,
+      filters: readonly VerifiedProfileFilter[],
       sink: VerifiedProfileSink,
-    ): (() => void) | undefined;
+    ): (() => VerifiedProfileResume | undefined) | undefined;
   },
   archives?: Pick<IdentityArchives, "snapshot" | "subscribe" | "ensure">,
   statuses?: {

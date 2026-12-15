@@ -177,12 +177,14 @@ export type VerifiedProfileFilter = Readonly<{
   /** A resume: only heads changed since a cursor. Absence means unchanged. */
   since?: number;
 }>;
+/** A replacement sync from `since` misses no head the ended one would have
+ * sent. */
+export type VerifiedProfileResume = Readonly<{ since: number }>;
 export type VerifiedProfileSink = {
   event(event: RelayEvent): void;
   eose(): void;
-  /** `resume` comes only with `disconnected:` for a sync that reached EOSE:
-   * a replacement from `since` misses no head this sync would have sent. */
-  closed(reason: string, resume?: Readonly<{ since: number }>): void;
+  /** `resume` comes only with `disconnected:` for a sync that reached EOSE. */
+  closed(reason: string, resume?: VerifiedProfileResume): void;
 };
 
 export function verifiedProfileFilter(
