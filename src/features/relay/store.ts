@@ -1,4 +1,5 @@
 import { retryRead } from "./read-retry";
+import { reactionTarget } from "./reaction-target";
 import {
   channelRowKind,
   rowProfileIds,
@@ -5025,6 +5026,16 @@ export function createChannelStore(
     for (const [channelId, tail] of tails.entries())
       if (holds(tail.events)) return channelId;
   }
+  /** A reaction acts on its last valid `e` target alone; the others act on
+   * every row they name. */
+  function targetIds(event: RelayEvent): string[] {
+    if (event.kind !== 7)
+      return event.tags.flatMap(([name, value]) =>
+        name === "e" && value ? [value] : [],
+      );
+    const target = reactionTarget(event);
+    return target ? [target] : [];
+  }
   /** The channel of each event that names only its target, such as a
    * deletion with no `h` tag, found from the rows held for that target. */
   function targetedChannels(events: readonly RelayEvent[]) {
@@ -5032,12 +5043,10 @@ export function createChannelStore(
     for (const event of events) {
       if (!TARGETING_KINDS.has(event.kind)) continue;
       if (event.tags.some(([name]) => name === "h")) continue;
-      for (const [name, value] of event.tags) {
-        const channelId = name === "e" && value ? heldChannelOf(value) : "";
-        if (!channelId) continue;
-        found.set(event, channelId);
-        break;
-      }
+      const channelId = targetIds(event)
+        .map(heldChannelOf)
+        .find((id) => id !== undefined);
+      if (channelId) found.set(event, channelId);
     }
     return found;
   }

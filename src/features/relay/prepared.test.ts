@@ -544,6 +544,67 @@ it("a deletion naming only its target stays applied after the window trims", asy
     store.dispose();
   }
 });
+it("a reaction without a channel tag follows its target when its channel reopens", async () => {
+  const scripted = scriptedTransport(viewer.pubkey, relay.pubkey);
+  let live!: LiveCallbacks;
+  const store = createRelaySession(
+    {
+      ...scripted.transport,
+      subscribe(callbacks) {
+        live = callbacks;
+        return { update() {}, retry() {}, dispose() {} };
+      },
+    },
+    { prepared: true, maxWindows: 1 },
+  );
+  const queries = store.session.channels;
+  const answer = (id: string, events: RelayEvent[]) => {
+    const read = scripted.pending.find(
+      (entry) => entry.filters[0]?.["#h"]?.[0] === id,
+    );
+    assert(read);
+    scripted.pending.splice(scripted.pending.indexOf(read), 1);
+    read.respond(events);
+  };
+  const inA = message(alice, "a", "in a", 10);
+  const inB = message(alice, "b", "in b", 10);
+  const reactions = () =>
+    queries.window("b").rows.find((row) => row.id === inB.id)?.reactions;
+  try {
+    queries.ensureList();
+    scripted.next().respond(discovery(["a", "b"]));
+    await flush();
+    queries.ensure("a");
+    answer("a", [inA, ...empty("a")]);
+    await flush();
+    queries.ensure("b");
+    answer("b", [inB, ...empty("b")]);
+    await flush();
+    live.receive([
+      signed(viewer, {
+        kind: 7,
+        content: "+",
+        created_at: 11,
+        tags: [
+          ["e", inA.id],
+          ["e", inB.id],
+        ],
+      }),
+    ]);
+    expect(reactions()).toMatchObject([{ content: "+" }]);
+    queries.ensure("a");
+    await flush();
+    queries.ensure("b");
+    await flush();
+    // Reopening paints the fresh cached head; no head read brings it back.
+    expect(
+      scripted.pending.filter((entry) => entry.filters[0]?.["#h"]),
+    ).toHaveLength(0);
+    expect(reactions()).toMatchObject([{ content: "+" }]);
+  } finally {
+    store.dispose();
+  }
+});
 it("a thread reply alone cannot keep an evicted head's preview", async () => {
   const disk = memoryDisk();
   let release!: () => void;
