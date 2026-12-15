@@ -457,6 +457,14 @@ it.each([
   },
 );
 
+it("shadow mode keeps UI unread on NIP-RS while loading relay state in the background", () => {
+  const h = setup(memoryStorage(saved(true)), "shadow");
+  expect(h.session.relayActivity?.mode).toBe("shadow");
+  expect(h.session.relayActivity?.snapshot().totals?.channel).toBe(1);
+  // Relay lists the channel unread, but NIP-RS has no unread evidence: UI shows read.
+  expect(rowUnread(h.snapshot(), false, false)).toBe(false);
+});
+
 it("without /buzz/v1 the session has no relay list and unread is NIP-RS alone", () => {
   const viewer = keypair();
   const owner = createRelaySession(

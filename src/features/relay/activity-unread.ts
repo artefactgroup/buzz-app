@@ -268,6 +268,9 @@ export type ActivityUnreadOptions = Readonly<{
   /** Folded Inbox preview and verified root lookup from `createUnread`, so
    * device-marked previews reuse the exact same projection as `inbox()`. */
   projection?: MessageProjectionLookup;
+  /** `"relay"` (default) shows relay row state in the UI; `"local"` keeps
+   * NIP-RS row state while still forwarding marks to the relay store. */
+  display?: "local" | "relay";
 }>;
 
 /** The store's rows, indexed per channel once per change. */
@@ -600,6 +603,7 @@ export function createActivityUnread({
   viewer,
   event,
   projection,
+  display = "relay",
 }: ActivityUnreadOptions): UnreadCapability {
   const rows = new RelayRows(store);
   const intents = new ActivityIntents(rows, base, event);
@@ -612,7 +616,7 @@ export function createActivityUnread({
   };
   return Object.freeze<UnreadCapability>({
     ...base,
-    ...rowViews(base, rows, store, projection),
+    ...(display === "relay" ? rowViews(base, rows, store, projection) : {}),
     reading: relayReading(base, intents, send, tagsYou),
     ...readMarks(base, intents, send),
     ...rowMarks(base, intents, send),

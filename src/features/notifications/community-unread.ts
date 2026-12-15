@@ -41,8 +41,9 @@ function relayPublication(
   session: RelaySession,
   known: boolean,
 ): { value: CommunityUnread | undefined } | undefined {
-  const state = session.relayActivity?.snapshot();
-  const counted = state && relayCommunityUnread(state);
+  if (session.relayActivity?.mode !== "on") return;
+  const state = session.relayActivity.snapshot();
+  const counted = relayCommunityUnread(state);
   return (
     counted && {
       value: known && state.status === "stale" ? undefined : counted,
@@ -242,7 +243,10 @@ export function observeCommunityUnread(
   const stopRoster = session.channels.subscribeList(roster, { traffic: false });
   const stopGates = gates?.subscribe(roster) ?? (() => {});
   const stopLive = known ? session.live.subscribe(changed) : () => {};
-  const stopRelay = session.relayActivity?.subscribe(changed) ?? (() => {});
+  const stopRelay =
+    session.relayActivity?.mode === "on"
+      ? session.relayActivity.subscribe(changed)
+      : () => {};
   roster();
   return () => {
     if (closed) return;

@@ -486,3 +486,46 @@ test("one unsubscribe leaves the same listener on its other targets", async () =
   if (live) h.store.observe(live);
   expect(listener).toHaveBeenCalled();
 });
+
+test("display local keeps base UI reads while still sending dwell mark_read", async () => {
+  const mention = message(peer, CHANNEL, "hi", 6, [["p", me.pubkey]]);
+  const h = await setup(
+    [mention],
+    [conversationRow(CHANNEL, { unread: true, preview: mention.id })],
+  );
+  // Base NIP-RS reports CHANNEL as read, while the relay row is unread.
+  const readSnapshot: UnreadSnapshot = {
+    target: { kind: "channel", channelId: CHANNEL },
+    observedCount: 0,
+    attentionCount: 0,
+    coverage: "observed",
+    freshness: "observed",
+    manual: "none",
+  };
+  vi.spyOn(h.base, "snapshot").mockReturnValue(readSnapshot);
+  const shadow = createActivityUnread({
+    base: h.base,
+    store: h.store,
+    viewer: me.pubkey,
+    event: (id) => h.event.get(id),
+    display: "local",
+  });
+  await h.loaded();
+  expect(shadow.snapshot({ kind: "channel", channelId: CHANNEL })).toBe(
+    readSnapshot,
+  );
+  expect(shadow.inbox()).toBe(h.base.inbox());
+  expect(shadow.activity(CHANNEL)).toEqual(h.base.activity(CHANNEL));
+  // Write side still forwards dwell marks to the relay store.
+  await shadow.reading(CHANNEL).observe([mention.id]);
+  await vi.waitFor(() => expect(h.sent).toHaveLength(1));
+  expect(h.sent).toEqual([
+    [
+      {
+        type: "mark_read",
+        target: { channelId: CHANNEL },
+        messageId: mention.id,
+      },
+    ],
+  ]);
+});

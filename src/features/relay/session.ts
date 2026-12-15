@@ -1829,6 +1829,7 @@ export function createRelaySession(
         viewer: transport?.viewer ?? "",
         event: unread.event,
         projection: unread.messageProjection,
+        display: activityMode === "on" ? "relay" : "local",
       })
     : unread.capability;
   /** Set once sidebar preferences exist, below. */
@@ -3634,10 +3635,14 @@ export function createRelaySession(
     ),
     unread: unreadCapability,
     /** The relay's `/buzz/v1` list and totals; absent on a relay without it. */
-    relayActivity: relayActivity && {
-      snapshot: relayActivity.snapshot,
-      subscribe: relayActivity.subscribe,
-    },
+    relayActivity:
+      relayActivity && activityMode !== "off"
+        ? {
+            mode: activityMode,
+            snapshot: relayActivity.snapshot,
+            subscribe: relayActivity.subscribe,
+          }
+        : undefined,
     /** Conversations plugins made quiet for agents, for this session's viewer
      * and community; absent without a connection or registry. */
     quietAgents,

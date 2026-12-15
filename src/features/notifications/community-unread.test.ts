@@ -813,7 +813,11 @@ it("a session on /buzz/v1 publishes from its totals and follows their changes", 
   const changes = signal();
   let state = relayState(relayTotals({ dm: 1 }));
   Object.assign(fake.session, {
-    relayActivity: { snapshot: () => state, subscribe: changes.subscribe },
+    relayActivity: {
+      mode: "on",
+      snapshot: () => state,
+      subscribe: changes.subscribe,
+    },
   });
   const published = observe(fake);
   fake.join("a");
@@ -823,4 +827,23 @@ it("a session on /buzz/v1 publishes from its totals and follows their changes", 
   state = relayState(relayTotals());
   changes.emit();
   expect(published()).toEqual({ unread: false, attention: 0 });
+});
+
+it("a session in shadow mode keeps publishing the NIP-RS badge", () => {
+  const fake = fakeSession();
+  const changes = signal();
+  const state = relayState(relayTotals({ dm: 5 }));
+  Object.assign(fake.session, {
+    relayActivity: {
+      mode: "shadow",
+      snapshot: () => state,
+      subscribe: changes.subscribe,
+    },
+  });
+  const published = observe(fake);
+  fake.join("a");
+  fake.set("a", { observedCount: 0, attentionCount: 0 });
+  expect(published()).toEqual({ unread: false, attention: 0 });
+  fake.set("a", { observedCount: 2, attentionCount: 1 });
+  expect(published()).toEqual({ unread: true, attention: 1 });
 });
