@@ -2624,8 +2624,8 @@ it("follows and unfollows a row's thread from its menu", async () => {
   row("A thread update").focus();
   await choose("A thread update", "Unfollow thread");
   await waitFor(() => expect(rows()).toHaveLength(2));
-  if (next)
-    await waitFor(() =>
+  if (!next) throw new Error("Missing the row after A thread update");
+  await waitFor(() =>
       expect(
         within(next).getByRole("button", { name: /^Open / }),
       ).toHaveFocus(),
