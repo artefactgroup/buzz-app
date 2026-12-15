@@ -23,6 +23,7 @@ import {
   localStore,
   type AgentStore,
   ARCHIVE_UNCHECKED_KEY,
+  CONTROLLER_PREFIX,
   RECORD_PREFIX,
   STORAGE_KEY,
   TEAMS_KEY,
@@ -38,6 +39,7 @@ export function isAgentKey(key: string) {
     key === TEAMS_KEY ||
     key === UNFINISHED_KEY ||
     key === ARCHIVE_UNCHECKED_KEY ||
+    key.startsWith(CONTROLLER_PREFIX) ||
     key === CATCH_UP_KEY ||
     key.startsWith(CATCH_UP_PREFIX) ||
     key.startsWith(INTERRUPTED_PREFIX) ||

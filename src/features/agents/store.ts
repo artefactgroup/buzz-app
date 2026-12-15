@@ -451,6 +451,28 @@ export function removeRecord(storage: AgentStore, key: AgentKey) {
   return storage.set(recordKey(key), null);
 }
 
+/** The controller chosen for an agent identity (`./controller`), by pubkey,
+ * in a key of its own: older builds rewrite an agent's record from the fields
+ * they know, so a choice kept there would not survive them. One choice per
+ * identity, whichever community wakes it. */
+export const CONTROLLER_PREFIX = "buzz.agent-controller.v1:";
+export function readController(
+  storage: AgentStore,
+  pubkey: string,
+): string | undefined {
+  const value = storage.get(`${CONTROLLER_PREFIX}${pubkey}`);
+  return value ? value : undefined;
+}
+/** Saves the controller chosen for `pubkey`; null goes back to the built-in
+ * behavior. */
+export function writeController(
+  storage: AgentStore,
+  pubkey: string,
+  controller: string | null,
+) {
+  return storage.set(`${CONTROLLER_PREFIX}${pubkey}`, controller || null);
+}
+
 /** A record as it is saved. */
 export function recordText({ skipped, ...record }: AgentRecord) {
   // A sealed Interest's watches are saved in an envelope older readers reject.

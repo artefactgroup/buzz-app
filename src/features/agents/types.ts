@@ -161,6 +161,10 @@ export type Agent<Config = unknown> = Readonly<{
   /** Whether its watches and timers wake it: true while a plugin shows
    * Attention. Off keeps every object. */
   attentionEnabled: boolean;
+  /** The controller chosen to decide its wakes (`./controller`), by id;
+   * absent for the built-in behavior. It may name one not registered now.
+   * It decides only while Attention runs for the agent. */
+  controller?: string;
   /** Attention is shown, but its attention is on the relay and this session
    * has not read its complete set yet: its watches and timers wait, and each
    * watch keeps its checkpoint, so it catches up from there once the set is
@@ -1748,6 +1752,11 @@ export type Agents = {
   addAttentionSource(
     source: import("./attention-sources").AttentionSource,
   ): void;
+  /** Sets the controller that decides the agent's wakes, by id; `null` for
+   * the built-in behavior. The choice lets that controller call tools as the
+   * agent, so only the host's own views offer it: other callers are refused.
+   * Older hosts omit it. */
+  setController?(agent: AgentKey, controller: string | null): Promise<void>;
   /** Active providers, including those contributed by other plugins. */
   attentionProviders(): readonly Readonly<{
     provider: string;

@@ -131,6 +131,13 @@ import {
 } from "./interrupted";
 import { AUTO_RESUME_MAX_AGE_SECONDS } from "./auto-resume";
 import {
+  type AgentController,
+  type ControllerDecision,
+  type Decided,
+  decide,
+  routedTrigger,
+} from "./controller";
+import {
   fallbackNotice,
   gatewayRoutes,
   TURN_READINESS_WAIT_MS,
@@ -563,9 +570,18 @@ type Runner = {
   /** Jobs waiting on their classifier, counted in `classifyingIn`: whether
    * its result can still queue, and how to give back the queue and Interest
    * room it holds when it is cancelled. */
-  readonly classifyingJobs: Map<Job, { live(): boolean; release(): void }>;
+  readonly classifyingJobs: Map<
+    Job,
+    { live(): boolean; release(): void; holder?: "controller" }
+  >;
   /** The last classified event's release: results queue in arrival order. */
   classified: Promise<void>;
+  /** Mentions the agent's controller is deciding: each holds its mention
+   * queue and rate room until it settles. */
+  deciding: number;
+  /** The last decided mention's release: mentions settle in arrival order,
+   * apart from attention jobs. */
+  mentionsDecided: Promise<void>;
   compiled?: {
     attention: Agent["attention"];
     watches: readonly CompiledWatch[];
@@ -809,6 +825,12 @@ export type RunnerHost = RunnerHandleHost & {
   ): ReturnType<NonNullable<import("./types").Delivery["routeConversation"]>>;
   /** The decisions service that runs classifiers, where there is one. */
   decisions(): Decisions | undefined;
+  /** The agent's controller, which decides its wakes before they queue
+   * (`./controller`); undefined for the built-in behavior. */
+  controller?(agent: Agent): AgentController | undefined;
+  /** Changes each time the owner chooses the agent's controller, even the
+   * same one again, so a decision begun before then has no say. */
+  choice?(agent: Agent): object | undefined;
   /** The event's surroundings for the classifier. */
   context(agent: Agent, event: RelayEvent): Promise<ClassifierContext>;
   /** A person's name as the agent's community shows it. */
@@ -1402,9 +1424,7 @@ export class AgentRunners {
       sourceCurrent,
     };
     const agent = this.host.ready(key) as Agent;
-    const accepted = trigger.watch.classifier
-      ? this.classified(runner, agent, job)
-      : this.enqueue(runner, job);
+    const accepted = this.submit(runner, agent, job);
     if (!accepted)
       throw new Error("The agent is busy and could not take this wake");
   }
@@ -1728,6 +1748,8 @@ export class AgentRunners {
       active: new Map(),
       classifyingJobs: new Map(),
       classified: Promise.resolve(),
+      deciding: 0,
+      mentionsDecided: Promise.resolve(),
     };
   }
   private passUnderway(runner: Runner, lane: PassLane) {
@@ -1895,12 +1917,26 @@ export class AgentRunners {
     let reserved = 0;
     for (const count of runner.classifyingIn.values()) reserved += count;
     return (
-      mention.length + mentions <= QUEUE_LIMIT &&
-      admitted("mention") + mentions <= RATE_LIMIT &&
+      mention.length + runner.deciding + mentions <= QUEUE_LIMIT &&
+      admitted("mention") + runner.deciding + mentions <= RATE_LIMIT &&
       watch.length + reserved + watches <= QUEUE_LIMIT &&
       runner.classifying + classified <= CLASSIFY_LIMIT &&
       admitted("watch") + reserved + watches <= RATE_LIMIT
     );
+  }
+  /** Classifier or controller calls `trigger`'s job holds from admission:
+   * a controller decides every attention job once, and one that answers
+   * `default` hands its room to the watch's classifier. Mentions take
+   * mention room instead. */
+  private decisions(runner: Runner, trigger: Trigger) {
+    const own = classifications(trigger);
+    const agent = this.host.ready(runner.key);
+    return trigger.type !== "mention" &&
+      routedTrigger(trigger) &&
+      agent &&
+      this.host.controller?.(agent)
+      ? Math.max(1, own)
+      : own;
   }
   /** Attention jobs waiting for the Interest's lane. */
   private waitingIn(runner: Runner, interest: string) {
@@ -1928,7 +1964,7 @@ export class AgentRunners {
       Math.min(mentions, QUEUE_LIMIT),
       interests.slice(0, QUEUE_LIMIT),
       Math.min(
-        triggers.reduce((sum, t) => sum + classifications(t), 0),
+        triggers.reduce((sum, t) => sum + this.decisions(runner, t), 0),
         CLASSIFY_LIMIT,
       ),
     );
@@ -1947,7 +1983,7 @@ export class AgentRunners {
           runner,
           0,
           [interestOf(job.trigger) as string],
-          classifications(job.trigger),
+          this.decisions(runner, job.trigger),
         )
       )
         return;
@@ -2950,7 +2986,8 @@ export class AgentRunners {
     let classified = 0;
     for (const trigger of triggers) {
       if (trigger.type !== "watch") continue;
-      const more = trigger.watch.classifier ? 1 : 0;
+      // Its catch-up job: one event, so one classifier or controller call.
+      const more = this.decisions(runner, trigger);
       const interests = [...watches.values()].map(
         (list) => (list[0] as WatchTrigger).watch.interest_id,
       );
@@ -2995,7 +3032,7 @@ export class AgentRunners {
     skipped: boolean,
   ) {
     for (const { trigger, channel } of mentions)
-      this.enqueue(runner, {
+      this.submit(runner, agent, {
         trigger,
         ...(channel ? { channelId: channel } : {}),
       });
@@ -3142,13 +3179,253 @@ export class AgentRunners {
     }
   }
   private submit(runner: Runner, agent: Agent, job: Job) {
+    const controller = this.host.controller?.(agent);
+    if (controller && routedTrigger(job.trigger))
+      return job.trigger.type === "mention"
+        ? this.routedMention(runner, agent, job, controller)
+        : this.routed(runner, agent, job, controller);
+    return this.proceed(runner, agent, job);
+  }
+  /** Queues `job` as Attention always has: through its watch's classifier,
+   * when it has one. */
+  private proceed(runner: Runner, agent: Agent, job: Job) {
     const { trigger } = job;
     if (
-      (trigger.type === "watch" || trigger.type === "catch-up") &&
+      (trigger.type === "watch" ||
+        trigger.type === "catch-up" ||
+        trigger.type === "source") &&
       trigger.watch.classifier
     )
-      this.classified(runner, agent, { ...job, trigger });
-    else this.enqueue(runner, job);
+      return this.classified(runner, agent, { ...job, trigger });
+    return this.enqueue(runner, job);
+  }
+  /** The agent's identity as its controller sees it. */
+  private controlled(agent: Agent) {
+    return {
+      key: agent.key,
+      name: agent.name,
+      pubkey: agent.pubkey,
+      relay: agent.relay,
+    };
+  }
+  /** Whether `controller` still decides for the agent under the choice
+   * made when it was asked: one removed, replaced or chosen again while it
+   * decided has its answer ignored. */
+  private stillControls(
+    agent: Agent,
+    controller: AgentController,
+    choice: object | undefined,
+  ) {
+    const current = this.host.ready(agent.key);
+    return (
+      !!current &&
+      this.host.controller?.(current) === controller &&
+      this.host.choice?.(current) === choice
+    );
+  }
+  /** Asks the agent's controller about a mention before it queues. It holds
+   * the mention's queue and rate room while it decides, apart from attention
+   * jobs' classifiers, and mentions settle in the order they arrived. */
+  private routedMention(
+    runner: Runner,
+    agent: Agent,
+    job: Job,
+    controller: AgentController,
+  ) {
+    const { trigger } = job;
+    if (trigger.type !== "mention") return this.proceed(runner, agent, job);
+    if (!this.fits(runner, 1, [], 0)) {
+      console.warn(
+        `Agent ${agent.name} dropped a mention its controller would decide`,
+      );
+      return false;
+    }
+    // Heard: the same message does not also wake a watch, as when queued.
+    runner.mentioned.set(trigger.event.id, trigger.event.created_at);
+    runner.deciding += 1;
+    // Cancelled, it leaves the wake list at once but keeps its mention room
+    // until the decision settles, so cancels can't stack decisions.
+    let listed = true;
+    // Aborted once the wake is cancelled or decided, so the controller
+    // stops acting for it.
+    const wake = new AbortController();
+    const release = () => {
+      if (!listed) return;
+      listed = false;
+      runner.classifyingJobs.delete(job);
+      wake.abort();
+    };
+    let deciding = true;
+    const unreserve = () => {
+      release();
+      if (!deciding) return;
+      deciding = false;
+      runner.deciding -= 1;
+    };
+    const lifetime = runner.controller.signal;
+    const sameRunner = () =>
+      this.runners.get(runner.key) === runner && !lifetime.aborted;
+    const live = () => sameRunner() && !this.cancelled.has(job);
+    runner.classifyingJobs.set(job, { live, release, holder: "controller" });
+    const choice = this.host.choice?.(agent);
+    const decision = decide(
+      controller,
+      { agent: this.controlled(agent), trigger, current: live },
+      AbortSignal.any([lifetime, wake.signal]),
+    );
+    const previous = runner.mentionsDecided;
+    runner.mentionsDecided = (async () => {
+      try {
+        await previous;
+        const decided = await decision;
+        unreserve();
+        if (!live()) return;
+        const verdict = this.verdict(agent, controller, choice, decided);
+        if (verdict.type === "drop" || verdict.type === "handled") {
+          this.logDecision(controller, agent, trigger, verdict);
+          return;
+        }
+        const note = verdict.type === "turn" ? verdict.note : undefined;
+        if (!this.enqueue(runner, note ? { ...job, note } : job))
+          console.warn(
+            `Agent ${agent.name} could not queue a mention its controller passed`,
+          );
+      } finally {
+        unreserve();
+      }
+    })();
+    return true;
+  }
+  /** What applies of `decided`: a controller the agent left while it
+   * decided has no say, but the host's turn after its tool calls stands, so
+   * the agent still hears of them. */
+  private verdict(
+    agent: Agent,
+    controller: AgentController,
+    choice: object | undefined,
+    decided: Decided,
+  ): ControllerDecision {
+    if ("fallback" in decided) return decided;
+    const { ifStale, ...answer } = decided;
+    if (this.stillControls(agent, controller, choice)) return answer;
+    return ifStale ?? { type: "default" };
+  }
+  private logDecision(
+    controller: AgentController,
+    agent: Agent,
+    trigger: Trigger,
+    decided: Extract<ControllerDecision, { type: "drop" | "handled" }>,
+  ) {
+    console.info(
+      `Controller ${controller.id} ${decided.type === "drop" ? "dropped" : "handled"} a ${trigger.type} wake for ${agent.name}`,
+      decided.type === "drop"
+        ? (decided.reason ?? "")
+        : (decided.summary ?? ""),
+    );
+  }
+  /** Asks the agent's controller about an attention job before it queues.
+   * Like a classifier, it holds the job's queue and Interest room while it
+   * decides, and the classifier calls the job would need, so `default` can
+   * hand them to the watch's classifier. Decisions settle in the order their
+   * jobs arrived; one that comes back `default` then waits for its classifier
+   * behind jobs already classifying. */
+  private routed(
+    runner: Runner,
+    agent: Agent,
+    job: Job,
+    controller: AgentController,
+  ) {
+    const { trigger } = job;
+    if (!routedTrigger(trigger) || trigger.type === "mention")
+      return this.proceed(runner, agent, job);
+    const interest = trigger.watch.interest_id;
+    const slots = Math.max(1, classifications(trigger));
+    if (!this.fits(runner, 0, [interest], slots)) {
+      if (trigger.type !== "source")
+        console.warn(
+          `Agent ${agent.name} dropped a wake its controller would decide`,
+        );
+      return false;
+    }
+    runner.classifying += slots;
+    if (trigger.type === "source") this.sourceJobs.set(job, agent.key);
+    const count = (by: number) => {
+      const next = (runner.classifyingIn.get(interest) ?? 0) + by;
+      if (next) runner.classifyingIn.set(interest, next);
+      else runner.classifyingIn.delete(interest);
+    };
+    count(1);
+    // As in `classified`: cancelled, it gives back its queue and Interest
+    // room at once, and keeps its in-flight places until the decision settles.
+    // Aborted once the wake is cancelled or decided, so the controller
+    // stops acting for it.
+    const wake = new AbortController();
+    let roomHeld = true;
+    const release = () => {
+      if (!roomHeld) return;
+      roomHeld = false;
+      count(-1);
+      runner.classifyingJobs.delete(job);
+      wake.abort();
+    };
+    let deciding = true;
+    const unreserve = () => {
+      release();
+      if (!deciding) return;
+      deciding = false;
+      runner.classifying -= slots;
+    };
+    const lifetime = runner.controller.signal;
+    const sameRunner = () =>
+      this.runners.get(runner.key) === runner &&
+      (trigger.type === "source" || !lifetime.aborted);
+    const live = () =>
+      sameRunner() &&
+      !this.cancelled.has(job) &&
+      this.stillCurrent(runner, job);
+    runner.classifyingJobs.set(job, { live, release, holder: "controller" });
+    const choice = this.host.choice?.(agent);
+    const decision = decide(
+      controller,
+      { agent: this.controlled(agent), trigger, current: live },
+      AbortSignal.any([lifetime, wake.signal]),
+    );
+    const previous = runner.classified;
+    runner.classified = (async () => {
+      let queued = false;
+      try {
+        await previous;
+        const decided = await decision;
+        if (!sameRunner()) return;
+        // Given back first, so what it held is free for the job itself.
+        unreserve();
+        if (!live()) return;
+        const verdict = this.verdict(agent, controller, choice, decided);
+        if (verdict.type === "drop" || verdict.type === "handled") {
+          this.logDecision(controller, agent, trigger, verdict);
+          return;
+        }
+        if (trigger.type === "source") this.sourceJobs.delete(job);
+        queued =
+          verdict.type === "default"
+            ? this.proceed(runner, agent, job)
+            : this.enqueue(
+                runner,
+                verdict.note ? { ...job, note: verdict.note } : job,
+              );
+        if (!queued)
+          console.warn(
+            `Agent ${agent.name} could not queue a wake its controller passed`,
+          );
+      } finally {
+        unreserve();
+        if (trigger.type === "source" && !queued) {
+          this.sourceJobs.set(job, agent.key);
+          await this.settleSource(agent, job, live);
+        }
+      }
+    })();
+    return true;
   }
   /** Keeps a live event of a watch catching up until it has, as Janet stages
    * them. Past Janet's bounds the watch stops waiting: what it kept goes on
@@ -3299,25 +3576,25 @@ export class AgentRunners {
           });
       } finally {
         unreserve();
-        if (trigger.type === "source") {
-          this.sourceJobs.delete(job);
-          const object = job.matched?.object;
-          if (object && !live()) this.failedSources.add(object);
-          if (
-            object &&
-            sourceCompleted(this.host.record(agent.key).sourceRuns, object)
-          )
-            await this.completeSource(
-              agent.key,
-              object,
-              job.matched?.revision,
-            ).catch((error) =>
-              console.warn("Attention source completion was not saved", error),
-            );
-        }
+        if (trigger.type === "source")
+          await this.settleSource(agent, job, live);
       }
     })();
     return true;
+  }
+  /** Lets a source's run complete once no job of it is deciding. */
+  private async settleSource(agent: Agent, job: Job, live: () => boolean) {
+    this.sourceJobs.delete(job);
+    const object = job.matched?.object;
+    if (object && !live()) this.failedSources.add(object);
+    if (
+      object &&
+      sourceCompleted(this.host.record(agent.key).sourceRuns, object)
+    )
+      await this.completeSource(agent.key, object, job.matched?.revision).catch(
+        (error) =>
+          console.warn("Attention source completion was not saved", error),
+      );
   }
   /** The classifier's outcome for one event, or undefined when it does not
    * pass or should no longer be acted on. */
@@ -3718,8 +3995,15 @@ export class AgentRunners {
     const timers = this.dueTimers(runner, agent);
     wakes.push(...timers.filter((wake) => wake.state === "queued"));
     // One whose run ended has its result discarded: it never runs.
-    for (const [job, { live }] of runner.classifyingJobs)
-      if (live()) add(job, "held", "Its watch's classifier is checking it.");
+    for (const [job, { live, holder }] of runner.classifyingJobs)
+      if (live())
+        add(
+          job,
+          "held",
+          holder === "controller"
+            ? "The agent's controller is deciding it."
+            : "Its watch's classifier is checking it.",
+        );
     for (const { jobs } of runner.waiting.values())
       for (const job of jobs)
         add(job, "held", "Waits for its watch to finish catching up.");
