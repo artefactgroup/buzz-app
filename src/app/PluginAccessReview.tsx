@@ -359,7 +359,7 @@ function hostDeclarations(
             details: (
               <p className="m-0">
                 The plugin can show these to you, and could send them anywhere
-                it can reach. It can't change them.
+                it can reach. This permission only lets it read them.
               </p>
             ),
           },

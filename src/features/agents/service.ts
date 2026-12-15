@@ -5575,8 +5575,15 @@ export class AgentsService extends Service implements Agents {
     this.refuseInstructionReads();
     const ctx = this.ctx;
     const status = ctx.pluginStatus as Context["pluginStatus"] | undefined;
+    // A plugin's failure must not fail the change that notified it, such as
+    // a team save or another plugin starting.
     const notify = () => {
-      if (pluginCallerLive(ctx)) listener();
+      if (!pluginCallerLive(ctx)) return;
+      try {
+        listener();
+      } catch (error) {
+        console.error("Agent instructions listener failed", error);
+      }
     };
     // Plugin instructions change with plugin activation, not agent state.
     // The plugin's scope ends both when the plugin stops.

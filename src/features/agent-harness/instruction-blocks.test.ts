@@ -207,7 +207,12 @@ it("lists the sections the agent's next turn carries", async () => {
   await fiber.await();
   const heard = vi.fn();
   const live = vi.fn();
+  const failed = vi.spyOn(console, "error").mockImplementation(() => {});
   kept?.subscribeInstructions(heard);
+  // A listener that throws neither fails the save nor silences the others.
+  reader.subscribeInstructions(() => {
+    throw new Error("listener broke");
+  });
   reader.subscribeInstructions(live);
   await fiber.dispose();
   await expect(
@@ -220,6 +225,8 @@ it("lists the sections the agent's next turn carries", async () => {
   });
   await vi.waitFor(() => expect(live).toHaveBeenCalled());
   expect(heard).not.toHaveBeenCalled();
+  expect(failed).toHaveBeenCalled();
+  failed.mockRestore();
   // The grant counts only on an owner the plugin runtime issued, and a scope
   // that drops its owner is not taken for host code.
   for (const pluginOwner of [
