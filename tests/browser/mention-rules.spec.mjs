@@ -286,23 +286,25 @@ test("a DM sends outside people as references without asking", async ({
 });
 
 // The search's verified names land after its rows: the first placement must
-// still put the exact verified username first (README section 4 rule 3).
-test("a cold DM search lists the person whose verified username is the query first", async ({
-  page,
-}) => {
-  await page.goto(
-    "/tests/fixtures/mentions.html?nonmember-admission&dm&verified-search",
-  );
-  page.on(
-    "console",
-    (m) => m.text().startsWith("DBG") && console.log(m.text()),
-  );
-  const input = page.getByRole("textbox", { name: "Message #General" });
-  await input.pressSequentially("@kel");
-  const options = page.getByRole("option");
-  await expect(options).toHaveCount(6);
-  await expect(options.first()).toContainText("Kim Ellis");
-});
+// still put the exact verified username first (README section 4 rule 3),
+// whether the relay's search answers the verified head or a kind:0 prefix
+// query finds the person and a separate read verifies them.
+for (const [mode, name] of [
+  ["", "Kim Ellis"],
+  ["fallback", "Kelsey Ng"],
+])
+  test(`a cold DM search lists the person whose verified username is the query first${mode ? ` (${mode})` : ""}`, async ({
+    page,
+  }) => {
+    await page.goto(
+      `/tests/fixtures/mentions.html?nonmember-admission&dm&verified-search=${mode}`,
+    );
+    const input = page.getByRole("textbox", { name: "Message #General" });
+    await input.pressSequentially("@kel");
+    const options = page.getByRole("option");
+    await expect(options).toHaveCount(6);
+    await expect(options.first()).toContainText(name);
+  });
 
 // A DM adds agents in place, so an outside agent gets the same switch; a
 // person stays a reference, named in the notice.

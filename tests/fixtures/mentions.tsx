@@ -38,16 +38,42 @@ import { eventDto, type RelayEvent } from "../../src/features/relay/events";
 import { setNamePreference } from "../../src/features/profiles/name-preference";
 
 const showSettings = new URLSearchParams(location.search).has("settings");
-// The relay's people search finds a person, shown by full name, by their
-// verified username, beside agents whose names start with it.
-const verifiedSearch = new URLSearchParams(location.search).has(
+// People search finds a person, shown by full name and verified as `kel`,
+// beside agents whose names start with it. The relay's search finds them by
+// that username and answers with its verified head; with `=fallback`, a
+// kind:0 name prefix query finds them by their profile name `Kelsey`, and a
+// separate read verifies them.
+const verifiedSearch = new URLSearchParams(location.search).get(
   "verified-search",
 );
-if (verifiedSearch) setNamePreference("full-name");
+const kindZeroSearch = verifiedSearch === "fallback";
+if (verifiedSearch !== null) setNamePreference("full-name");
 const verifiedPerson = keypair();
+const verifiedName = kindZeroSearch ? "Kelsey Ng" : "Kim Ellis";
 const kelAgents = ["Kelp", "Kelvin", "Kelso", "Kelby", "Kelpie"].map(
   (name) => ({ name, key: keypair() }),
 );
+const verifiedHead = () =>
+  eventDto(
+    signed(relay, {
+      kind: 30382,
+      content: "",
+      tags: [
+        ["d", verifiedPerson.pubkey],
+        ["p", verifiedPerson.pubkey],
+        ["active", "true"],
+        ["display_name", verifiedName],
+        ["username", "kel"],
+        ["issuer_label", "Example"],
+        ["verified_at", "1000000"],
+        ["full_name", verifiedName],
+      ],
+    }),
+  );
+const kelProfiles = () => [
+  profile(verifiedPerson, { name: kindZeroSearch ? "Kelsey" : "Kim Ellis" }),
+  ...kelAgents.map(({ name, key }) => profile(key, { name, is_agent: true })),
+];
 const viewer = keypair(),
   relay = keypair(),
   first = keypair(),
@@ -202,40 +228,26 @@ const owner = createRelaySession(
               : [],
       };
     },
-    ...(verifiedSearch
+    ...(verifiedSearch !== null
       ? {
           verifiedProfiles: {
             pubkey: relay.pubkey,
             multipleIssuers: false,
-            searchable: true,
+            ...(kindZeroSearch ? {} : { searchable: true as const }),
           },
+        }
+      : {}),
+    ...(verifiedSearch === ""
+      ? {
           async searchProfiles(query: string) {
             const text = query.toLowerCase();
             return [
-              ...("kel".startsWith(text)
-                ? [
-                    profile(verifiedPerson, { name: "Kim Ellis" }),
-                    eventDto(
-                      signed(relay, {
-                        kind: 30382,
-                        content: "",
-                        tags: [
-                          ["d", verifiedPerson.pubkey],
-                          ["p", verifiedPerson.pubkey],
-                          ["active", "true"],
-                          ["display_name", "Kim Ellis"],
-                          ["username", "kel"],
-                          ["issuer_label", "Example"],
-                          ["verified_at", "1000000"],
-                          ["full_name", "Kim Ellis"],
-                        ],
-                      }),
-                    ),
-                  ]
-                : []),
-              ...kelAgents
-                .filter(({ name }) => name.toLowerCase().startsWith(text))
-                .map(({ name, key }) => profile(key, { name, is_agent: true })),
+              ...("kel".startsWith(text) ? [verifiedHead()] : []),
+              ...kelProfiles().filter(
+                (event) =>
+                  "kel".startsWith(text) ||
+                  JSON.parse(event.content).name.toLowerCase().startsWith(text),
+              ),
             ];
           },
         }
@@ -312,6 +324,7 @@ const owner = createRelaySession(
           }),
           secondProfile(),
           ...(admission ? [profile(outsider, { name: "Outside Person" })] : []),
+          ...(kindZeroSearch ? [...kelProfiles(), verifiedHead()] : []),
           ...(dmAgents
             ? [profile(ownAgent, { name: "Scout", is_agent: true })]
             : []),
