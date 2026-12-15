@@ -195,11 +195,9 @@ function CardContents({
     return targetKey(sidebarTarget(open)) === targetKey(target) ? open : target;
   });
   const [actionError, setActionError] = useState(false);
-  // The menu reads the latest items when it opens. Only a change in which
-  // items show rerenders the card, so a body that sets fresh callbacks on
-  // every render doesn't render itself again.
-  const menuItems = useRef<readonly SidebarCardMenuAction[]>([]);
-  const [menuShape, setMenuShape] = useState("[]");
+  const [menuItems, setMenuItems] = useState<readonly SidebarCardMenuAction[]>(
+    [],
+  );
   // Bad items fail the card wherever the body passes them, even from an
   // event handler, where a throw alone would never reach the card's boundary.
   const [menuError, setMenuError] = useState<{ error: unknown }>();
@@ -217,12 +215,7 @@ function CardContents({
         throw error;
       }
       if (!isActive.current()) return;
-      menuItems.current = [...actions];
-      setMenuShape(
-        JSON.stringify(
-          actions.map(({ id, label, icon }) => [id, label, iconKey(icon)]),
-        ),
-      );
+      setMenuItems([...actions]);
     },
     [],
   );
@@ -278,25 +271,42 @@ function CardContents({
     </p>
   );
   const Body = entry.component;
-  if (!Body) return null;
-  const body = (
-    <Card value={state}>
-      {/* A tall body scrolls inside its card instead of pushing the cards
+  // Publishing menu items rerenders the card but not its body: the same
+  // element bails out, so a body that publishes on every render doesn't loop.
+  const body = useMemo(
+    () =>
+      Body && (
+        <Card value={state}>
+          {/* A tall body scrolls inside its card instead of pushing the cards
           below it away. */}
-      <div className={styles.contributionCardBody} data-contribution-body="">
-        {/* A body that suspends waits in its own card, not the sidebar's. */}
-        <Suspense fallback={null}>
-          <Body
-            target={current}
-            open={openDestination}
-            active={active}
-            Row={SidebarCardRow}
-            {...(entry.header === false ? {} : { setMenuActions })}
-          />
-        </Suspense>
-      </div>
-    </Card>
+          <div
+            className={styles.contributionCardBody}
+            data-contribution-body=""
+          >
+            {/* A body that suspends waits in its own card, not the sidebar's. */}
+            <Suspense fallback={null}>
+              <Body
+                target={current}
+                open={openDestination}
+                active={active}
+                Row={SidebarCardRow}
+                {...(entry.header === false ? {} : { setMenuActions })}
+              />
+            </Suspense>
+          </div>
+        </Card>
+      ),
+    [
+      Body,
+      state,
+      current,
+      openDestination,
+      active,
+      entry.header,
+      setMenuActions,
+    ],
   );
+  if (!body) return null;
   const unpadded = entry.padding === false;
   if (entry.header === false)
     return (
@@ -315,30 +325,25 @@ function CardContents({
     />
   ));
   // The body's items follow Buzz's own Move up and Move down.
-  const menuActions =
-    menuShape !== "[]"
-      ? (dismiss: () => void) => (
-          <>
-            {titled.move && <MenuSeparator />}
-            {menuItems.current.map((action) => (
-              <MenuItem
-                key={action.id}
-                onClick={() => {
-                  dismiss();
-                  // The body's latest callback for this item.
-                  const latest = menuItems.current.find(
-                    ({ id }) => id === action.id,
-                  );
-                  if (latest) run(() => latest.onSelect());
-                }}
-              >
-                {action.icon && <MenuIcon>{action.icon}</MenuIcon>}
-                {action.label}
-              </MenuItem>
-            ))}
-          </>
-        )
-      : undefined;
+  const menuActions = menuItems.length
+    ? (dismiss: () => void) => (
+        <>
+          {titled.move && <MenuSeparator />}
+          {menuItems.map((action) => (
+            <MenuItem
+              key={action.id}
+              onClick={() => {
+                dismiss();
+                run(() => action.onSelect());
+              }}
+            >
+              {action.icon && <MenuIcon>{action.icon}</MenuIcon>}
+              {action.label}
+            </MenuItem>
+          ))}
+        </>
+      )
+    : undefined;
   return (
     <DroppableSidebarSection
       {...titled}
@@ -352,18 +357,6 @@ function CardContents({
       {body}
     </DroppableSidebarSection>
   );
-}
-
-// An icon's identity for the menu's shape: its element type and key, so
-// swapping icons shows at once but recreating the same icon doesn't rerender.
-const iconTypes = new WeakMap<object, number>();
-let iconTypeCount = 0;
-function iconKey(icon: SidebarCardMenuAction["icon"]) {
-  if (!icon) return null;
-  const { type, key } = icon;
-  if (typeof type === "string") return [type, key];
-  if (!iconTypes.has(type)) iconTypes.set(type, ++iconTypeCount);
-  return [iconTypes.get(type), key];
 }
 
 type CardPlace = {

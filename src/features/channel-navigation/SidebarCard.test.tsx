@@ -1128,14 +1128,18 @@ it("doesn't rerender a body that sets fresh menu actions on every render", async
     title: "Busy",
     component: function Busy({ setMenuActions }) {
       renders += 1;
-      const thisRender = renders;
+      const [clicks, setClicks] = useState(0);
       // A fresh list and callback on every render, with no dependencies.
       useEffect(() => {
         setMenuActions?.([
-          { id: "go", label: "Go", onSelect: () => select(thisRender) },
+          { id: "go", label: "Go", onSelect: () => select(clicks) },
         ]);
       });
-      return <p>Busy body</p>;
+      return (
+        <button type="button" onClick={() => setClicks((n) => n + 1)}>
+          Count
+        </button>
+      );
     },
     key: "fixture/busy",
     pluginId: "fixture",
@@ -1161,17 +1165,18 @@ it("doesn't rerender a body that sets fresh menu actions on every render", async
       />
     </ChannelSidebarDnd>,
   );
+  // Publishing its item doesn't render the body again.
+  expect(renders).toBe(1);
   const user = userEvent.setup();
+  await user.click(screen.getByRole("button", { name: "Count" }));
   await user.click(
     await screen.findByRole("button", { name: "More actions for Busy" }),
   );
   await user.click(await screen.findByRole("menuitem", { name: "Go" }));
   await waitFor(() => expect(select).toHaveBeenCalledOnce());
-  // One render, plus one when its item first appears.
-  expect(renders).toBeGreaterThan(1);
-  expect(renders).toBeLessThanOrEqual(3);
-  // The item runs the latest render's callback, not the first one's.
-  expect(select).toHaveBeenCalledWith(renders);
+  // The item runs the callback from the body's latest state.
+  expect(select).toHaveBeenCalledWith(1);
+  expect(renders).toBe(2);
 });
 
 it("drops a nested publisher's items when it unmounts, and fails the card on bad items from a handler", async () => {
@@ -1246,9 +1251,8 @@ it("drops a nested publisher's items when it unmounts, and fails the card on bad
   consoleError.mockRestore();
 });
 
-it("shows a swapped menu icon while the menu is open", async () => {
-  const Star = () => <span data-testid="star" />;
-  const Bolt = () => <span data-testid="bolt" />;
+it("shows a changed menu icon while the menu is open", async () => {
+  const Glyph = ({ name }: { name: string }) => <span data-testid={name} />;
   let swap: (() => void) | undefined;
   const entry: RegisteredSidebarCard = {
     id: "icons",
@@ -1261,7 +1265,18 @@ it("shows a swapped menu icon while the menu is open", async () => {
           {
             id: "go",
             label: "Go",
-            icon: bolt ? <Bolt /> : <Star />,
+            // The same icon component with new props.
+            icon: <Glyph name={bolt ? "bolt" : "star"} />,
+            onSelect: () => {},
+          },
+          {
+            id: "stop",
+            label: "Stop",
+            icon: (
+              <>
+                <span data-testid="fragment" />
+              </>
+            ),
             onSelect: () => {},
           },
         ]);
@@ -1298,6 +1313,7 @@ it("shows a swapped menu icon while the menu is open", async () => {
       await screen.findByRole("button", { name: "More actions for Icons" }),
     );
   expect(await screen.findByTestId("star")).toBeInTheDocument();
+  expect(screen.getByTestId("fragment")).toBeInTheDocument();
   act(() => swap?.());
   expect(await screen.findByTestId("bolt")).toBeInTheDocument();
 });

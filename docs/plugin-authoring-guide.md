@@ -1015,9 +1015,10 @@ When `sidebarSections.cardMenuActions === true`, the body also gets
 shows in the card header's More actions menu, in list order, after Buzz's own
 Move up and Move down; the menu shows even on a card that can't move. Ids
 start with a lowercase letter or digit, then use lowercase letters, digits,
-`.`, `_` and `-`, and must be unique; `icon` is a React element. Swapping an
-item's icon or label updates an open menu. Call it from an effect, and clear the items with `[]` in that
-effect's cleanup so they leave with the component that set them:
+`.`, `_` and `-`, and must be unique; `icon` is a React element. An open
+menu shows each new list at once. Call it from an effect, and clear the
+items with `[]` in that effect's cleanup so they leave with the component
+that set them:
 
 ```tsx
 useEffect(() => {
@@ -1028,9 +1029,9 @@ useEffect(() => {
 }, [setMenuActions]);
 ```
 
-`setMenuActions` keeps its identity for the body's lifetime, and Buzz always
-runs an item's latest `onSelect`, so passing fresh callbacks doesn't render
-the body again. Invalid items throw and fail the card into its Retry frame,
+`setMenuActions` keeps its identity for the body's lifetime, and setting
+items doesn't render the body again, so an effect that passes fresh
+callbacks on every render doesn't loop. Invalid items throw and fail the card into its Retry frame,
 wherever the call comes from. Buzz closes the menu before `onSelect` runs and
 reports a failure in the card's header. Use it for card-level commands such as
 editing a filter or refreshing, and keep header `actions` for the one or two
