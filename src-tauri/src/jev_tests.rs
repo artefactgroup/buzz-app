@@ -372,6 +372,27 @@ async fn adopting_with_no_community_keeps_the_old_key() {
 }
 
 #[test]
+fn erasing_deletes_the_old_key_and_its_record_before_each_community_key() {
+    let store = legacy("old");
+    let one = account(ONE).unwrap();
+    let two = account(TWO).unwrap();
+    for name in [ADOPTED_ACCOUNT, one.as_str(), two.as_str()] {
+        store.keys.lock().unwrap().insert(name.into(), "k".into());
+    }
+    // Listing fails after the old key and its record are gone, so no later
+    // adoption can give the old key out; the community keys wait for the
+    // next launch's erase.
+    assert!(erase_from(&store, || Err("locked".into())).is_err());
+    assert_eq!(saved(&store, KEY_ACCOUNT), None);
+    assert_eq!(saved(&store, ADOPTED_ACCOUNT), None);
+    assert!(saved(&store, &one).is_some() && saved(&store, &two).is_some());
+
+    erase_from(&store, || Ok(vec![one.clone(), two.clone()])).unwrap();
+    assert_eq!(saved(&store, &one), None);
+    assert_eq!(saved(&store, &two), None);
+}
+
+#[test]
 fn clearing_deletes_the_previous_item_first_and_stops_at_a_failure() {
     let mut deleted = Vec::new();
     clear_with(|service| {

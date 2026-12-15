@@ -267,10 +267,26 @@ fn fingerprint(key: Option<&str>) -> String {
     )
 }
 
-/// Deletes the saved key, under both services, for Sign out's erase, which
-/// runs before any `JevHost` exists. Deleting no key succeeds.
+/// Deletes every saved key for Sign out's erase, which runs before any
+/// `JevHost` exists: the old device-wide key under both services first, so no
+/// later `adopt` can give it out again, then the adoption record, then each
+/// community's key. Deleting no key succeeds.
 pub(crate) fn erase() -> Result<(), String> {
-    OsKeyStore.clear()
+    erase_from(&OsKeyStore, || OsKeyStore.communities())
+}
+
+/// `erase` over `store`, with `communities` listing the community accounts.
+/// A failure stops it; the next launch's erase starts over.
+fn erase_from(
+    store: &dyn KeyStore,
+    communities: impl FnOnce() -> Result<Vec<String>, String>,
+) -> Result<(), String> {
+    store.clear(KEY_ACCOUNT)?;
+    store.clear(ADOPTED_ACCOUNT)?;
+    for account in communities()? {
+        store.clear(&account)?;
+    }
+    Ok(())
 }
 
 /// The OS credential store: the login Keychain on macOS, the Secret Service on
@@ -350,6 +366,24 @@ mod platform {
             clear_with(delete)
         }
     }
+    impl OsKeyStore {
+        /// The accounts of every community's saved key. A debug build's
+        /// development credential helper serves exact items only and can't
+        /// list, so there this finds none and those keys stay; failing
+        /// instead would stop every launch at Sign out's erase.
+        pub(super) fn communities(&self) -> Result<Vec<String>, String> {
+            if cfg!(all(target_os = "macos", debug_assertions))
+                && std::env::var_os("BUZZ_DEV_CREDENTIAL_HELPER").is_some()
+            {
+                return Ok(Vec::new());
+            }
+            match credentials::list(KEY_SERVICE, &format!("{KEY_ACCOUNT}:")) {
+                Ok(accounts) => Ok(accounts),
+                Err(Error::Absent) => Ok(Vec::new()),
+                Err(e) => Err(error(e)),
+            }
+        }
+    }
 }
 
 // Native tests never touch an OS credential store.
@@ -365,6 +399,16 @@ impl KeyStore for OsKeyStore {
         Err("Secure storage is not available here".into())
     }
     fn clear(&self, _account: &str) -> Result<(), String> {
+        Err("Secure storage is not available here".into())
+    }
+}
+
+#[cfg(any(
+    not(any(target_os = "macos", target_os = "windows", target_os = "linux")),
+    test
+))]
+impl OsKeyStore {
+    fn communities(&self) -> Result<Vec<String>, String> {
         Err("Secure storage is not available here".into())
     }
 }
