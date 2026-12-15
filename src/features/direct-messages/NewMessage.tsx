@@ -695,26 +695,7 @@ export function NewMessage({
   }
   async function discard() {
     if (!pending || !record?.recovery) return;
-    // To may show other people's draft by now, and the draft to these people
-    // may have been edited since the send; either stays.
-    const own = draftKeyFor(pending.people);
-    const shown = own === draftKey;
-    const saved = readView<unknown>(scope, own, null);
-    const edited =
-      saved !== null &&
-      JSON.stringify(mentionDraft(restoreChatLinks(mentionDraft(saved)))) !==
-        JSON.stringify(mentionDraft(restoreChatLinks(pending.draft)));
     try {
-      // As after a send: views first, so a failed clear keeps Discard.
-      clearView(
-        scope,
-        "direct-message:pending",
-        ...(edited ? [] : [own, `${own}:files`]),
-        ...(shown && !edited
-          ? ["direct-message:recipients", NEW_MESSAGE_DRAFT_FOR]
-          : []),
-      );
-      if (!shown && !edited) clearAttachmentDraft(session, `${scope}:${own}`);
       await outbox?.dismiss(pending.id, record.recovery);
     } catch (reason) {
       setError(
@@ -725,9 +706,8 @@ export function NewMessage({
       return;
     }
     setError("");
-    if (!shown) return;
-    if (!edited) return retire(pending.id);
-    // The composer shows the newer draft in place of the send's.
+    // Only the send goes. Its draft stays editable, with any edits made
+    // since, to send anew if it is not in the conversation.
     setRestoredDraft(undefined);
     setDraftRevision((revision) => revision + 1);
   }
