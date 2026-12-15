@@ -12,7 +12,11 @@ import { newer, hasTag, tag, type RelayEvent } from "./events";
 import type { ChannelSummary } from "./contracts";
 import { channelIdentity } from "./channel-labels";
 import { freezeArray } from "../../shared/freeze-array.ts";
-import { metadataMembershipAuthority } from "./membership-authority";
+import {
+  firstListCounts,
+  listMembershipAuthority,
+  metadataMembershipAuthority,
+} from "./membership-authority";
 
 type Held = {
   event: RelayEvent;
@@ -173,9 +177,23 @@ export class DiscoveryState {
    * whether that key is its membership authority. Counted in the byte
    * budget. Never access; never saved. */
   private held = new Map<string, Map<string, Held>>();
-  /** NIP-MA: the membership authority each channel's metadata first named.
-   * The spec makes it permanent, so later metadata cannot change it. */
-  private authorities = new Map<string, string>();
+  /** NIP-MA: each channel's authority chain: the key that signs its lists,
+   * or null while the relay does. Until a list settles it, the channel's
+   * metadata names it. Once settled, signed lists move it: the authority's
+   * handoff to another key or back to the relay, or, while the relay holds
+   * the channel, an upgrade signed by an owner or the creator. Newer
+   * metadata naming another authority unsettles it again, since the relay
+   * stops serving a handoff once the next authority publishes, and a missed
+   * one can't be fetched. `upgraders`: while unsettled after the relay held
+   * the channel, its owners and creator, whose upgrade list a read asks for. */
+  private chains = new Map<
+    string,
+    {
+      authority: string | null;
+      settled: boolean;
+      upgraders?: readonly string[];
+    }
+  >();
   constructor(
     readonly viewer: string,
     readonly relayAuthor: string,
@@ -214,13 +232,81 @@ export class DiscoveryState {
         (event.created_at === rejected.created_at && event.id > rejected.id))
     );
   }
-  /** Who must sign this channel's roster: its membership authority when the
-   * relay supports NIP-MA and the channel's metadata named one, else the
-   * relay. Unknown metadata answers the relay. */
+  /** Who signs this channel's roster now: its membership authority when the
+   * relay supports NIP-MA and the channel has one, else the relay. Unknown
+   * metadata answers the relay. */
   rosterSigner(id: string): string {
     return (
-      (this.membershipAuthority && this.authorities.get(id)) || this.relayAuthor
+      (this.membershipAuthority && this.chains.get(id)?.authority) ||
+      this.relayAuthor
     );
+  }
+  /** The keys whose lists can count for this channel now, for a read's
+   * `authors`: its roster signer; the signer of the list it holds, which
+   * stays the list after a handoff until the next authority publishes; and,
+   * while metadata says an upgrade replaced the relay's list, the owners and
+   * creator who could have signed it. */
+  rosterAuthors(id: string): string[] {
+    const authors = new Set([this.rosterSigner(id)]);
+    const roster = this.rosters.get(id);
+    if (roster) authors.add(roster.pubkey);
+    const chain = this.membershipAuthority ? this.chains.get(id) : undefined;
+    for (const key of chain?.upgraders ?? []) authors.add(key);
+    return [...authors];
+  }
+  private creator(id: string): string | undefined {
+    const metadata = this.metadata.get(id);
+    const roster = this.rosters.get(id);
+    return (
+      (metadata && channelIdentity(metadata)?.creator) ||
+      (roster && channelIdentity(roster)?.creator) ||
+      undefined
+    );
+  }
+  /** Whether a 39002 counts for its channel, whose metadata is known: from
+   * its roster signer, or a step in the channel's authority chain. Whether
+   * it is newer than the list held is checked where it is stored. */
+  private counts(id: string, list: RelayEvent): boolean {
+    const chain = this.membershipAuthority ? this.chains.get(id) : undefined;
+    if (!chain) return list.pubkey === this.rosterSigner(id);
+    if (!chain.settled)
+      return firstListCounts(
+        this.metadata.get(id),
+        list,
+        this.relayAuthor,
+        true,
+      );
+    const roster = this.rosters.get(id);
+    // The list held counts again, such as a handoff the relay still serves.
+    if (roster?.id === list.id) return true;
+    const named = listMembershipAuthority(list);
+    if (named === false) return false;
+    if (list.pubkey === this.rosterSigner(id)) return true;
+    // An upgrade: while the relay holds the channel, a list from an owner
+    // of its current list, or from its creator, naming a key.
+    if (chain.authority !== null || !named || list.pubkey === this.relayAuthor)
+      return false;
+    return (
+      list.pubkey === this.creator(id) ||
+      (!!roster && this.parse(roster).owners.includes(list.pubkey))
+    );
+  }
+  /** After a list is taken: it settles the chain, and its
+   * `membership_authority`, when another key's list carries one, moves the
+   * channel to that key or back to the relay. */
+  private advance(id: string, list: RelayEvent) {
+    const chain = this.membershipAuthority ? this.chains.get(id) : undefined;
+    if (!chain || !this.metadata.has(id)) return;
+    chain.settled = true;
+    delete chain.upgraders;
+    const named =
+      list.pubkey === this.relayAuthor
+        ? undefined
+        : listMembershipAuthority(list);
+    if (named === undefined || named === false || named === chain.authority)
+      return;
+    chain.authority = named;
+    this.invalidateSummary(id);
   }
   private hold(id: string, held: Held): void {
     const signers = this.held.get(id) ?? new Map<string, Held>();
@@ -264,20 +350,21 @@ export class DiscoveryState {
     receivedAt: number | undefined,
   ): boolean {
     if (event.kind === 39000) return event.pubkey === this.relayAuthor;
-    if (this.metadata.has(id)) return event.pubkey === this.rosterSigner(id);
+    if (this.metadata.has(id)) return this.counts(id, event);
     if (event.pubkey === this.relayAuthor) return true;
     if (this.membershipAuthority)
       this.hold(id, { event, cached, observedAt, receivedAt });
     return false;
   }
-  /** A 39002 from the key that signs its channel's roster (`rosterSigner`). */
+  /** A 39002 from a key whose list can count for its channel
+   * (`rosterAuthors`). Taking it still checks the chain. */
   rosterSignedBy(event: RelayEvent): boolean {
     const id = event.kind === 39002 ? tag(event, "d") : undefined;
-    return !!id && event.pubkey === this.rosterSigner(id);
+    return !!id && this.rosterAuthors(id).includes(event.pubkey);
   }
-  /** Roster signers for these channels, for a read's `authors`. */
+  /** Roster authors for these channels, for a read's `authors`. */
   rosterSigners(ids: Iterable<string>): string[] {
-    return [...new Set([...ids].map((id) => this.rosterSigner(id)))];
+    return [...new Set([...ids].flatMap((id) => this.rosterAuthors(id)))];
   }
   /** Whether a roster is held for metadata that may name its signer. */
   holds(id: string): boolean {
@@ -301,29 +388,54 @@ export class DiscoveryState {
     if (event.kind !== 39000) return changed;
     const id = tag(event, "d");
     if (!id || !this.metadata.has(id)) return changed;
-    const named = this.membershipAuthority
-      ? metadataMembershipAuthority(this.metadata.get(id))
-      : undefined;
-    if (named && !this.authorities.has(id)) {
-      this.authorities.set(id, named);
+    // Until a list settles the chain, metadata names the authority. Newer
+    // metadata naming another one means this session missed the signed step.
+    const chain = this.chains.get(id);
+    const named = metadataMembershipAuthority(this.metadata.get(id)) ?? null;
+    if (
+      this.membershipAuthority &&
+      chain?.authority !== named &&
+      (!chain?.settled || this.metadata.get(id)?.id === event.id)
+    ) {
+      const roster = this.rosters.get(id);
+      const creator = this.creator(id);
+      const upgraders =
+        named !== null && chain?.authority === null && roster
+          ? [...this.parse(roster).owners, ...(creator ? [creator] : [])]
+          : chain?.settled
+            ? undefined
+            : chain?.upgraders;
+      this.chains.set(id, {
+        authority: named,
+        settled: false,
+        ...(upgraders?.length ? { upgraders } : {}),
+      });
       this.invalidateSummary(id);
     }
-    // Metadata decides the roster's signer: a roster from another key, taken
-    // before it arrived, never counted.
+    // A roster taken before the chain settled counts only if the chain the
+    // metadata names would take it. A settled chain took its roster itself.
     const roster = this.rosters.get(id);
-    if (roster && roster.pubkey !== this.rosterSigner(id)) {
-      const accessible = this.canAccess(id);
-      this.invalidateSummary(id);
-      this.retainedBytes -= cachedByteSize(roster);
-      this.rosters.delete(id);
-      this.rosterObservations.delete(id);
-      this.cached.delete(id);
-      if (accessible && !this.canAccess(id)) this.accessRevision++;
-      changed = true;
+    if (roster && !this.chains.get(id)?.settled) {
+      if (this.counts(id, roster)) this.advance(id, roster);
+      else {
+        const accessible = this.canAccess(id);
+        this.invalidateSummary(id);
+        this.retainedBytes -= cachedByteSize(roster);
+        this.rosters.delete(id);
+        this.rosterObservations.delete(id);
+        this.cached.delete(id);
+        if (accessible && !this.canAccess(id)) this.accessRevision++;
+        changed = true;
+      }
     }
-    const signer = this.rosterSigner(id);
-    for (const held of this.release(id))
-      if (held.event.pubkey === signer)
+    // Oldest first, since each list taken can move the chain to the next.
+    const released = this.release(id).sort(
+      (a, b) =>
+        a.event.created_at - b.event.created_at ||
+        (a.event.id < b.event.id ? 1 : -1),
+    );
+    for (const held of released)
+      if (this.counts(id, held.event))
         changed =
           this.acceptSigned(
             held.event,
@@ -407,6 +519,7 @@ export class DiscoveryState {
     if (event.kind === 39000 && !this.open(id))
       this.confirmedPreviews.delete(id);
     if (event.kind === 39002) {
+      this.advance(id, event);
       this.absent.delete(id);
       if (cached) this.cached.add(id);
       if (
@@ -723,7 +836,7 @@ export class DiscoveryState {
         : undefined;
     const identity = event && channelIdentity(event);
     const authority = this.membershipAuthority
-      ? this.authorities.get(id)
+      ? this.chains.get(id)?.authority
       : undefined;
     const ttlSeconds = event && channelTtl(event);
     // Legacy generated rooms lack creation proof. This is presentation only;
@@ -795,6 +908,7 @@ export class DiscoveryState {
       this.invalidateSummary(id);
       this.rosterObservations.delete(id);
       // Clearing must allow a fresh identical signed roster to regrant access.
+      this.chains.delete(id);
       for (const map of [this.rosters, this.metadata, this.creations]) {
         const event = map.get(id);
         if (event) this.retainedBytes -= cachedByteSize(event);

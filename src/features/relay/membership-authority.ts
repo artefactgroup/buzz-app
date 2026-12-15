@@ -29,6 +29,46 @@ export function rosterSigner(
   return (supported && metadataMembershipAuthority(metadata)) || relayAuthor;
 }
 
+/** NIP-MA: the `membership_authority` a kind:39002 carries, which moves its
+ * channel to another authority: the next key, `null` for `none` (back to the
+ * relay), `undefined` when it carries none, or `false` when the tag is
+ * malformed, which makes the whole list malformed. */
+export function listMembershipAuthority(
+  list: Pick<RelayEvent, "tags">,
+): string | null | undefined | false {
+  const tags = list.tags.filter(([name]) => name === "membership_authority");
+  const [entry] = tags;
+  if (!entry) return undefined;
+  if (tags.length > 1 || entry.length !== 2) return false;
+  const value = entry[1];
+  if (value === "none") return null;
+  return value && hexKey.test(value) ? value : false;
+}
+
+/** Whether a kind:39002 can be the first list taken for a channel whose
+ * metadata is `metadata`: one from the key `rosterSigner` names, or, on a
+ * NIP-MA relay, another key's list that names that same authority, or `none`
+ * for a channel back with the relay. That list is the upgrade or handoff that
+ * made it so, and the relay stops serving any other until the authority
+ * publishes. Before the first list, the relay's metadata is the only word on
+ * who the authority is, so this trusts the relay no further than that. */
+export function firstListCounts(
+  metadata: Pick<RelayEvent, "kind" | "tags"> | undefined,
+  list: Pick<RelayEvent, "pubkey" | "tags">,
+  relayAuthor: string,
+  supported: boolean,
+): boolean {
+  const signer = rosterSigner(metadata, relayAuthor, supported);
+  if (!supported) return list.pubkey === signer;
+  const named = listMembershipAuthority(list);
+  if (named === false) return false;
+  if (list.pubkey === signer) return true;
+  return (
+    list.pubkey !== relayAuthor &&
+    named === (metadataMembershipAuthority(metadata) ?? null)
+  );
+}
+
 /** NIP-MA: an `OK true` whose message starts `pending:` means the relay
  * stored a membership request for the channel's authority to decide, not
  * applied it. */
