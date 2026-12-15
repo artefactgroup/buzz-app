@@ -8,13 +8,18 @@ import {
   within,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, assert, expect, it, vi } from "vitest";
+import { afterEach, assert, expect, it, onTestFinished, vi } from "vitest";
 import { readSnapshot } from "../../features/agents/agent-share";
 import { agentAvatars } from "../../features/agents/avatar-packs";
 import foilTextureUrl from "../../features/agents/assets/card-foil.webp";
 import type { Agent, RegisteredAgentType } from "../../features/agents/service";
 import type { EventData } from "../../features/relay/events";
-import type { RelaySession } from "../../features/relay/session";
+import {
+  createRelaySession,
+  type RelaySession,
+} from "../../features/relay/session";
+import { keypair, profile, signed } from "../../features/relay/testing";
+import { eventDto } from "../../features/relay/events";
 import { ToastProvider } from "../../shared/design-system/ui/Toast";
 import { AgentShareDialog } from "./AgentShareDialog";
 
@@ -254,7 +259,7 @@ function community() {
         subscribeList: () => () => {},
       },
       media: (url: string) => url,
-      profiles: { snapshot: () => new Map() },
+      profiles: { snapshot: () => new Map(), subscribe: () => () => {} },
     } as unknown as RelaySession,
     heads,
     outbox,
@@ -1027,6 +1032,65 @@ it("sends each person a message with one uploaded copy of the agent", async () =
   expect(
     screen.queryByRole("region", { name: "Chosen" }),
   ).not.toBeInTheDocument();
+});
+
+it("names and sends to a person found only by their verified name, on a cold cache", async () => {
+  const user = userEvent.setup();
+  const { session, directMessages } = community();
+  const relay = keypair(),
+    rowan = keypair();
+  const head = signed(relay, {
+    kind: 30382,
+    created_at: 1_000,
+    content: "",
+    tags: [
+      ["d", rowan.pubkey],
+      ["p", rowan.pubkey],
+      ["active", "true"],
+      ["display_name", "Scout"],
+      ["username", "rvale"],
+      ["full_name", "Rowan Vale"],
+      ["issuer_label", "Example"],
+      ["verified_at", "1000"],
+    ],
+  });
+  // The real directory over a relay whose search finds Rowan by the verified
+  // head alone: Rowan has no kind:0, and nothing has named Rowan before.
+  const others = Array.from({ length: 15 }, (_, index) =>
+    eventDto(profile(keypair(), { name: `Other ${index}` })),
+  );
+  const owner = createRelaySession({
+    viewer: keypair().pubkey,
+    relayAuthor: relay.pubkey,
+    media: () => undefined,
+    query: async () => others,
+    searchProfiles: async () => [eventDto(head)],
+    verifiedProfiles: {
+      pubkey: relay.pubkey,
+      multipleIssuers: false,
+      searchable: true,
+    },
+  });
+  onTestFinished(() => owner.dispose());
+  const real = owner.session.directMessages;
+  Object.assign(session.directMessages, {
+    people: real.people,
+    verified: real.verified,
+  });
+  Object.assign(session.profiles, {
+    verifiedAuthority: owner.session.profiles.verifiedAuthority,
+  });
+  share(session);
+  await user.type(
+    screen.getByRole("searchbox", { name: "Search people and channels" }),
+    "rowan",
+  );
+  await user.click(await choice("Scout"));
+  await user.click(screen.getByRole("button", { name: /^Send to \d/ }));
+  expect(await screen.findByText("Sent Ada to Scout.")).toBeInTheDocument();
+  expect(directMessages.open.mock.calls.map(([people]) => people)).toEqual([
+    [rowan.pubkey],
+  ]);
 });
 
 it("keeps who it couldn't reach, then confirms their message instead of resending it", async () => {

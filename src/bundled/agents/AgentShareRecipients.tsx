@@ -1,8 +1,12 @@
 import { viewerMember } from "../../features/relay/membership";
 // Who Share sends an agent to: people by direct message, or a channel the
 // viewer belongs to, found with one search as Share access does.
-import { useSyncExternalStore, type Ref } from "react";
+import { useMemo, useSyncExternalStore, type Ref } from "react";
 import { usePeople } from "../../features/direct-messages/usePeople";
+import {
+  useVerifiedNames,
+  withVerifiedNames,
+} from "../../features/profiles/useVerifiedNames";
 import type { RelaySession } from "../../features/relay/session";
 import { avatarMedia } from "../../shared/avatar-source";
 import { SEARCH_MIN_CHARS } from "../../shared/search-debounce";
@@ -45,6 +49,17 @@ export function AgentShareRecipients({
   onChange(targets: ShareTarget[]): void;
 }) {
   const directory = usePeople(session, query);
+  // Searched people the community verified carry their verified names, as in
+  // New message.
+  const verified = useVerifiedNames(session, directory.people, {
+    key: query,
+    settled: !directory.loading,
+  });
+  const profiles = session.profiles.snapshot();
+  const named = useMemo(
+    () => withVerifiedNames(directory.people, verified, profiles),
+    [directory.people, verified, profiles],
+  );
   const list = useSyncExternalStore(
     session.channels.subscribeList,
     session.channels.list,
@@ -56,7 +71,7 @@ export function AgentShareRecipients({
   const atOpen = useCheckedAtOpen(chosen, `${sends}:${needle}`);
   const first = needle ? [] : atOpen;
   const listedFirst = new Set(first.map((target) => target.id));
-  const people: ShareTarget[] = directory.people
+  const people: ShareTarget[] = named
     .filter(
       (person) =>
         !person.isAgent &&
