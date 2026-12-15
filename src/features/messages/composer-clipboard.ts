@@ -3,7 +3,6 @@ import {
   Fragment,
   type Node as EditorNode,
 } from "prosemirror-model";
-import { DOCUMENT_RENDER_CELLS } from "../markdown/document-profile";
 import { parseBuzzLink } from "../navigation/buzz-links";
 import { profileKey, profileTarget } from "../profiles/target";
 import { safeLinkUrl, scanMarkdown } from "../relay/message-content";
@@ -816,6 +815,10 @@ function externalClipboardBody(html: string, plain?: string) {
 
 type TableGrid = (HTMLTableCellElement | undefined)[][];
 
+/** Larger tables paste as their copied text. Each cell takes a full Markdown
+ * round trip, and a cut-off table would silently drop what was copied. */
+export const PASTED_TABLE_CELLS = 1000;
+
 /** A clipboard that is exactly one visible HTML table, as a GFM table whose
  * first row is the header. Cells keep inline formatting and web links, never
  * Buzz identity metadata, and header cells are bold. */
@@ -861,15 +864,15 @@ function leastSourceLength(rows: TableGrid, plain: string): number {
 
 /** Rows padded to one width. Merged cells have no GFM form, and a lone row or
  * column reads better as the plain paste. Sizes are checked before any cell is
- * read, since the renderer shows a table over its cell budget as text anyway. */
+ * read. */
 function gfmRows(table: HTMLTableElement): TableGrid | undefined {
   // Counted without `table.rows`, which can spread every row onto the stack.
   const count = table.querySelectorAll("tr").length;
-  if (count < 2 || count * 2 > DOCUMENT_RENDER_CELLS) return;
+  if (count < 2 || count * 2 > PASTED_TABLE_CELLS) return;
   const { rows } = table;
   let width = 0;
   for (const row of rows) width = Math.max(width, row.cells.length);
-  if (width < 2 || count * width > DOCUMENT_RENDER_CELLS) return;
+  if (width < 2 || count * width > PASTED_TABLE_CELLS) return;
   const grid = Array.from(rows, (row) =>
     Array.from({ length: width }, (_, i) => row.cells[i]),
   );

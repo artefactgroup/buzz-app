@@ -5,12 +5,12 @@ import {
   composerClipboard,
   externalLinkMarkdown,
   externalTableMarkdown,
+  PASTED_TABLE_CELLS,
   pastedFiles,
 } from "./composer-clipboard";
 import { composerSchema } from "./composer-document";
 import { spoilerDelimiter } from "./selection-copy";
 import { profileTarget } from "../profiles/target";
-import { DOCUMENT_RENDER_CELLS } from "../markdown/document-profile";
 
 const { doc, paragraph, bullet_list, list_item, token } = composerSchema.nodes;
 
@@ -520,13 +520,20 @@ it("leaves the plain paste for anything but one whole, visible, unspanned table"
   expect(externalTableMarkdown(table, plain, 17)).toBeUndefined();
   expect(externalTableMarkdown(table, undefined)).toBeUndefined();
   expect(externalTableMarkdown(table, "")).toBeUndefined();
-  const over = Array.from({ length: Math.ceil(DOCUMENT_RENDER_CELLS / 3) + 1 });
+  const over = Array.from({ length: Math.ceil(PASTED_TABLE_CELLS / 3) + 1 });
   expect(
     externalTableMarkdown(
       `<table>${over.map(() => "<tr><td>a</td><td>b</td><td>c</td></tr>").join("")}</table>`,
       over.map(() => "a\tb\tc").join("\n"),
     ),
   ).toBeUndefined();
+  const full = Array.from({ length: PASTED_TABLE_CELLS / 2 });
+  expect(
+    externalTableMarkdown(
+      `<table>${full.map(() => "<tr><td>a</td><td>b</td></tr>").join("")}</table>`,
+      full.map(() => "a\tb").join("\n"),
+    ),
+  ).toBeDefined();
 });
 
 it("pastes a table only when each cell shows its field of the copied text", () => {
