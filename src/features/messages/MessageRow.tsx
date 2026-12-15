@@ -226,6 +226,8 @@ export type MessageRowProps = {
   onOpenLink(url: string, origin?: MessageLinkOrigin): boolean;
   day: boolean;
   retry: ((id: string) => void) | undefined;
+  /** Removes an unsent message from this device's outbox. */
+  discard?: ((id: string) => Promise<void>) | undefined;
   /** Pins this row in a virtualized list; returns the release. */
   keepMounted?: ((messageId: string) => () => void) | undefined;
   /** A details message in this row expanded or folded in place. */
@@ -392,6 +394,7 @@ function MessageRowContent({
   canOpenLink,
   day,
   retry,
+  discard,
   keepMounted,
   onExpandDetails,
   onAutoOpenDetails,
@@ -2099,7 +2102,7 @@ function MessageRowContent({
             </MessageTimestampHint>
           </div>
           {!reactionsInBubble && !withoutReactions && reactionContent}
-          <DeliveryNotice row={row} retry={retry} />
+          <DeliveryNotice row={row} retry={retry} discard={discard} />
           {session && scope && (
             <AgentDeclineNotes
               session={session}

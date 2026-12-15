@@ -244,9 +244,8 @@ it("retains a send acknowledged during a disconnect until channel metadata is fr
   } finally {
     acknowledgement.resolve();
   }
-  await vi.waitFor(() =>
-    expect(outbox.snapshot()[0]?.delivery).toBe("accepted"),
-  );
+  // An acknowledged message is delivered; it leaves the outbox.
+  await vi.waitFor(() => expect(outbox.snapshot()).toEqual([]));
   expect(ownerMentions.latest(source)).toBeNull();
   expect(ownerMentions.confirmedOwnerSends(source, [id])).toEqual([]);
 
@@ -504,8 +503,8 @@ it.each([false, true])(
       ["ms", expect.stringMatching(/^(0|[1-9]\d{0,2})$/)],
     ]);
     expect(h.sign).toHaveBeenCalledTimes(1);
-    // Actual publication acknowledgement is not execution completion.
-    expect(h.session.outbox?.snapshot()[0]?.delivery).toBe("accepted");
+    // An acknowledged message is delivered; it leaves the outbox.
+    expect(h.session.outbox?.snapshot()).toEqual([]);
   },
 );
 
@@ -616,12 +615,7 @@ it.each([
 
     replyInvocationIntents.delete(h.session);
     h.session.messages.retry(id);
-    await vi.waitFor(() =>
-      expect(
-        h.session.outbox?.snapshot().find((item) => item.event.id === id)
-          ?.delivery,
-      ).toBe("accepted"),
-    );
+    await vi.waitFor(() => expect(h.publish).toHaveBeenCalledTimes(2));
     expect(h.publish.mock.calls[1]?.[0]).toEqual(first);
     expect(h.sign).toHaveBeenCalledTimes(1);
 
@@ -739,6 +733,8 @@ it.each(["stream", "system"])(
       expect(delivery()?.delivery).toBe("failed");
       expect(h.publish).toHaveBeenCalledOnce();
       members(everyone, 1700000002 + index * 2);
+      // A failed message holds its conversation until it is discarded.
+      await h.session.outbox?.dismiss(pending);
     }
   },
 );
