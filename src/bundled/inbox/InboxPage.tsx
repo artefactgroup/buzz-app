@@ -154,7 +154,7 @@ type MenuTarget = {
 
 /** The thread a row's menu follows: its thread, or the one its top-level
  * message would start. None in a DM, for a reply whose root is unknown, for a
- * session's top-level timeline (several unrelated messages) or a patch, or
+ * session's top-level timeline (several unrelated messages), or
  * where a message's own menu offers none (a channel not joined or not
  * current). */
 function followRoot(item: InboxItem, channel: ChannelSummary | undefined) {
@@ -164,7 +164,6 @@ function followRoot(item: InboxItem, channel: ChannelSummary | undefined) {
     channel.cached ||
     (channel.readOnly && channel.viewerRole !== "guest") ||
     item.rootUnknown ||
-    item.diff ||
     // A session's top-level timeline, including its mention-only projection.
     item.timeline ||
     (channel.channelType === "solo" && !item.thread)
@@ -1325,9 +1324,17 @@ function InboxList({
    * made it. There is no undo: writing the opposite choice back can't restore
    * an automatic follow (from replying), and an explicit choice would then
    * outlast it. Unfollowing can drop the row, so focus moves on first. */
-  function saveFollow(item: InboxItem, rootId: string, following: boolean) {
+  function saveFollow(shownId: string, rootId: string, following: boolean) {
+    // The menu shows its snapshot; act only if the row still follows that
+    // root and the choice isn't already saved.
+    const item = listView.current.find((entry) => entry.id === shownId);
+    if (!item) return;
     const { channelId } = item;
-    if (session.unread.following(channelId, rootId) === following) return;
+    if (
+      followRoot(item, channelById.get(channelId)) !== rootId ||
+      session.unread.following(channelId, rootId) === following
+    )
+      return;
     // Captured at click: the successor, if this row held focus.
     const held = following ? null : focusAfter(item);
     session.unread.follow(channelId, rootId, following).then(
@@ -1707,7 +1714,7 @@ function InboxList({
                   <MenuItem
                     onClick={() =>
                       saveFollow(
-                        shownItem,
+                        shownItem.id,
                         shownFollow.rootId,
                         !shownFollow.following,
                       )

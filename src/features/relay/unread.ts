@@ -2269,9 +2269,6 @@ export function createUnread({
                 : representative.parentId
                   ? { rootUnknown: true as const }
                   : {}),
-              ...(target.kind === "message" && latest.event.kind === 40008
-                ? { diff: true as const }
-                : {}),
               ...(dm &&
               representative.rootId &&
               unread.every((entry) => entry.rootId === representative.rootId)

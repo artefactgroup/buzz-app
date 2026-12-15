@@ -56,9 +56,6 @@ export type InboxItem = Readonly<{
   /** A session's top-level timeline row: its explicit read is one
    * `markTimelineRead` over `messageIds`, and `readThrough` is empty. */
   timeline?: true;
-  /** A top-level row whose message is a patch (kind 40008), which starts no
-   * thread. */
-  diff?: true;
   /** Explicit prefixes; a thread prefix never acknowledges its top-level root. */
   readThrough: readonly Readonly<{ target: ReadTarget; messageId: string }>[];
 }>;
