@@ -115,7 +115,9 @@ Instead of a repository, an entry can name one artifact over HTTPS:
 ```
 
 `buzzodz plugin pack DIST_DIRECTORY FILE` writes the artifact. Buzz installs it only if
-it hashes to `sha256`, so publish each version at its own URL.
+it hashes to `sha256`, so publish each version at its own URL. To install one artifact on
+one computer, run `buzzodz plugin install URL SHA256`; Buzz saves it as a URL install, the
+same as **Add plugin** from a URL.
 
 Unknown fields are errors. A broken file recommends nothing; a broken entry is skipped
 while the rest apply. Both show their reason in Settings → Plugins.

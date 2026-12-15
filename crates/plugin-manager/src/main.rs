@@ -1,5 +1,6 @@
 use buzzodz_plugins::{
     automatic::Action,
+    imports,
     managed::{Install, Managed, ManagedSource, ManagedState, Update},
     pack_release, release_manifest, sign_policy, sign_release_saved,
     trust::{self, Publisher, Trust},
@@ -21,6 +22,8 @@ Commands:
   sign-policy FILE         Sign a managed plugin policy with the key in
                            BUZZ_MANAGED_PLUGINS_SIGNING_KEY; writes FILE.sig
   install DIRECTORY        Install a plugin (new plugins start disabled)
+  install URL SHA256       Install a plugin artifact from an HTTPS URL, only if it hashes
+                           to SHA256, as Add plugin does from a URL
   reload ID                Reload a folder plugin, preserving its enabled state
   list                     List installed pages and their enabled state
   managed [--apply]        Show the managed plugin sources policy and its status;
@@ -127,23 +130,27 @@ fn run() -> Result<()> {
     let manager = Manager::open(home, &profile, false)?;
     match (action.as_str(), rest) {
         ("install", [directory]) => {
+            if directory.starts_with("https://") {
+                return Err(
+                    "A URL install needs the artifact's SHA-256: buzzodz plugin install URL SHA256"
+                        .into(),
+                );
+            }
             let manifest = release_manifest(Path::new(directory))?;
             let catalog = manager.install(Path::new(directory))?;
-            let installed = catalog
-                .plugins
-                .iter()
-                .find(|p| p.manifest.id == manifest.id)
-                .ok_or("Installed plugin missing from catalog")?;
-            println!(
-                "Installed {} ({}) in profile {profile}. Publisher: {}",
-                installed.manifest.id,
-                if installed.enabled {
-                    "enabled"
-                } else {
-                    "disabled"
-                },
-                installed.publisher.as_deref().unwrap_or("unsigned")
-            );
+            print_installed(&catalog, &manifest.id, &profile)?;
+        }
+        ("install", [url, sha256]) => {
+            // Check both before downloading, so a mistyped digest costs no download.
+            let url = imports::plugin_url(url)?;
+            let sha256 = sha256.trim().to_ascii_lowercase();
+            if !imports::valid_sha256(&sha256) {
+                return Err("SHA256 must be 64 hexadecimal digits".into());
+            }
+            let prepared = imports::prepare_url(&url, &sha256, imports::download(&url)?)?;
+            let id = prepared.preview.candidates[0].manifest.id.clone();
+            let catalog = prepared.install(&manager, &prepared.preview.token, ".")?;
+            print_installed(&catalog, &id, &profile)?;
         }
         ("reload", [id]) => {
             let before = manager.catalog()?;
@@ -257,6 +264,24 @@ fn run() -> Result<()> {
             ))
         }
     }
+    Ok(())
+}
+fn print_installed(catalog: &Catalog, id: &str, profile: &str) -> Result<()> {
+    let installed = catalog
+        .plugins
+        .iter()
+        .find(|p| p.manifest.id == id)
+        .ok_or("Installed plugin missing from catalog")?;
+    println!(
+        "Installed {} ({}) in profile {profile}. Publisher: {}",
+        installed.manifest.id,
+        if installed.enabled {
+            "enabled"
+        } else {
+            "disabled"
+        },
+        installed.publisher.as_deref().unwrap_or("unsigned")
+    );
     Ok(())
 }
 fn print_catalog(catalog: &Catalog) -> Result<()> {

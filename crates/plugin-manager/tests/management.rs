@@ -2089,3 +2089,45 @@ fn bundled_docs_upgrade_preserves_the_signed_external_install_and_bundled_choice
         }
     }
 }
+
+#[test]
+fn cli_url_install_checks_the_url_and_digest_before_downloading() {
+    let home = tempfile::tempdir().unwrap();
+    let digest = "a".repeat(64);
+    // `.invalid` never resolves, so reaching the download would fail with a different error.
+    for (args, expected) in [
+        (
+            vec!["https://example.invalid/p.json"],
+            "needs the artifact's SHA-256",
+        ),
+        (
+            vec!["http://example.invalid/p.json", digest.as_str()],
+            "HTTPS plugin URL",
+        ),
+        (
+            vec!["https://example.invalid/p.json?v=1", digest.as_str()],
+            "HTTPS plugin URL",
+        ),
+        (
+            vec!["https://example.invalid/p.json", "not-a-digest"],
+            "64 hexadecimal digits",
+        ),
+    ] {
+        let output = std::process::Command::new(env!("CARGO_BIN_EXE_buzzodz"))
+            .args(["--home", home.path().to_str().unwrap(), "--profile", "test"])
+            .args(["plugin", "install"])
+            .args(&args)
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success(), "{args:?}");
+        assert!(stderr.contains(expected), "{args:?}: {stderr}");
+    }
+    let manager = Manager::open(Some(home.path().into()), "test", false).unwrap();
+    assert!(manager
+        .catalog()
+        .unwrap()
+        .plugins
+        .iter()
+        .all(|plugin| plugin.source != "external"));
+}
