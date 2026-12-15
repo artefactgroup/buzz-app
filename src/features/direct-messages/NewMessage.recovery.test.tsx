@@ -461,7 +461,16 @@ it("offers Discard once an unconfirmed first send is too old to retry", async ()
   const second = t.create();
   const resumed = t.mount(second);
   await t.user.click(await screen.findByRole("button", { name: "Retry send" }));
+  const remove = vi
+    .spyOn(Storage.prototype, "removeItem")
+    .mockImplementation(() => {
+      throw new Error("Storage unavailable");
+    });
   await t.user.click(await screen.findByRole("button", { name: "Discard" }));
+  await screen.findByText("Storage unavailable");
+  expect(t.records().some((item) => item.recovery)).toBe(true);
+  remove.mockRestore();
+  await t.user.click(screen.getByRole("button", { name: "Discard" }));
   await waitFor(() =>
     expect(t.records().some((item) => item.recovery)).toBe(false),
   );

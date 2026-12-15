@@ -696,6 +696,15 @@ export function NewMessage({
   async function discard() {
     if (!pending || !record?.recovery) return;
     try {
+      // As after a send: views first, so a failed clear keeps Discard.
+      clearView(
+        scope,
+        draftKey,
+        `${draftKey}:files`,
+        "direct-message:pending",
+        "direct-message:recipients",
+        NEW_MESSAGE_DRAFT_FOR,
+      );
       await outbox?.dismiss(pending.id, record.recovery);
     } catch (reason) {
       setError(
@@ -705,14 +714,6 @@ export function NewMessage({
       );
       return;
     }
-    clearView(
-      scope,
-      draftKey,
-      `${draftKey}:files`,
-      "direct-message:pending",
-      "direct-message:recipients",
-      NEW_MESSAGE_DRAFT_FOR,
-    );
     setError("");
     retire(pending.id);
   }
