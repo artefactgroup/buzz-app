@@ -932,7 +932,13 @@ companionTest(
       viewport.y + viewport.height / 2,
     );
     const visibleTop = Math.max(viewport.y, 0);
-    const visibleBottom = Math.min(viewport.y + viewport.height, 400);
+    // The scrollport ends above its bottom border, clear of the rounded corner.
+    const visibleBottom = Math.min(
+      await settingsPage.evaluate(
+        (el) => el.getBoundingClientRect().top + el.clientTop + el.clientHeight,
+      ),
+      400,
+    );
     for (let gesture = 0; gesture < 30; gesture++) {
       const toggle = await box(enabled);
       if (

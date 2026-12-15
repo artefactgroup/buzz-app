@@ -54,14 +54,16 @@
   }
   /* A popup that scrolls itself keeps its scrollbar inside the rounded corners:
      transparent block borders inset the scrollport, the padding keeps the
-     content box in place, and the outline draws the 1px edge. */
+     content box in place, and the outline draws the 1px edge. Alert and
+     stepped dialogs scroll only when their chrome overflows, which the full
+     padding hides, so they keep it. */
   .buzz-dialog:not(
     [data-stepped],
     [data-navigation],
     [data-presentation="search"],
-    [data-placement="right"]
-  ),
-  .buzz-dialog-step {
+    [data-placement="right"],
+    [role="alertdialog"]
+  ) {
     border-color: transparent;
     border-block-width: var(--dialog-scroll-inset);
     padding-block: var(--dialog-scroll-padding);
