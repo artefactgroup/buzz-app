@@ -829,12 +829,18 @@ export function externalTableMarkdown(
 ): string | undefined {
   const copied = plain ? copiedTable(html, plain, maxLength) : undefined;
   if (!copied) return;
-  const { table, rows } = copied;
+  const { table, rows, fields } = copied;
   keepOnlyWebLinks(table);
   emboldenHeaders(rows);
-  const line = (cells: (Element | undefined)[]) =>
-    `| ${cells.map((cell) => (cell ? tableCellMarkdown(cell) : "")).join(" | ")} |`;
-  const [header = [], ...records] = rows;
+  const cells = rows.map((row) =>
+    row.map((cell) => (cell ? tableCellMarkdown(cell) : "")),
+  );
+  const handlesKept = cells.every((row, r) =>
+    row.every((cell, i) => keepsHandles(cell, fields[r]?.[i])),
+  );
+  if (!handlesKept) return;
+  const line = (row: string[]) => `| ${row.join(" | ")} |`;
+  const [header = [], ...records] = cells;
   return [
     line(header),
     `|${" --- |".repeat(header.length)}`,
@@ -851,7 +857,10 @@ function copiedTable(html: string, plain: string, maxLength: number) {
   const rows = table && !nested.length ? gfmRows(table) : undefined;
   if (!table || !rows) return;
   if (leastSourceLength(rows, plain) > maxLength) return;
-  return showsOnlyPlainCells(body, rows, plain) ? { table, rows } : undefined;
+  const fields = tsvRows(plain);
+  return showsOnlyPlainCells(body, rows, fields)
+    ? { table, rows, fields }
+    : undefined;
 }
 
 /** Every visible character and each cell's pipe and spaces reach the source,
@@ -891,14 +900,13 @@ function merged(cell: HTMLTableCellElement | undefined): boolean {
 function showsOnlyPlainCells(
   body: HTMLElement,
   rows: TableGrid,
-  plain: string,
+  fields: string[][],
 ): boolean {
   const shown = rows.map((cells) =>
     cells.map((cell) => (cell ? cellText(cell) : "")),
   );
   const ink = (text: string) => text.replace(/\s+/g, "");
   if (ink(body.textContent ?? "") !== ink(shown.flat().join(""))) return false;
-  const fields = tsvRows(plain);
   const words = (field = "") => field.replace(/\s+/g, " ").trim();
   return (
     fields.length === shown.length &&
@@ -939,7 +947,8 @@ function partsWords(node: Node): boolean {
 }
 
 /** Spreadsheet TSV: a quoted field can hold tabs, line breaks and doubled
- * quotes. Every field is followed by a tab, a line break or the end. */
+ * quotes. Every field is followed by a tab, a line break or the end; text that
+ * doesn't parse gives no rows, rather than the rows before it. */
 function tsvRows(text: string): string[][] {
   const field = /(?:"((?:[^"]|"")*)"|([^\t\r\n]*))(\t|\r?\n|$)/gy;
   let row: string[] = [];
@@ -948,12 +957,24 @@ function tsvRows(text: string): string[][] {
     .replace(/\r?\n$/, "")
     .matchAll(field)) {
     row.push(quoted === undefined ? bare : quoted.replace(/""/g, '"'));
-    if (!end) break;
+    if (!end) return rows;
     if (end === "\t") continue;
     row = [];
     rows.push(row);
   }
-  return rows;
+  return [];
+}
+
+/** Formatting inside a handle, as in `@Robin**son**`, would mention someone
+ * other than the copied text names, so each handle must be a whole one there. */
+function keepsHandles(markdown: string, field = ""): boolean {
+  const copied = pastedHandles(field).map(({ name }) => name);
+  return pastedHandles(markdown).every(({ name }) => {
+    const index = copied.indexOf(name);
+    if (index < 0) return false;
+    copied.splice(index, 1);
+    return true;
+  });
 }
 
 /** Bold the `th` cells, wherever the source put them, or else the first row
@@ -985,31 +1006,57 @@ function keepOnlyWebLinks(root: Element) {
 }
 
 /** A link keeps its target only when its label shows what it is: something
- * visible, not a URL or host that could name another site, and not right after
- * `!`, which would make it Markdown image syntax. */
+ * visible on one line, since a link label joins its words; not a URL or host,
+ * alone or with the cell text around it, that could name another site; and
+ * not right after `!`, which would make it Markdown image syntax. */
 function honestLabel(anchor: Element): boolean {
   const label = anchor.textContent ?? "";
-  if (!/[^\s\p{Cf}\u2800]/u.test(label) || followsBang(anchor)) return false;
-  const linked = (parts: { url?: string }[]) => parts.some((part) => part.url);
-  return !linked(messageLinkParts(label)) && !linked(bareHostParts(label));
+  if (!/[^\s\p{Cf}\u2800]/u.test(label)) return false;
+  if ([...anchor.querySelectorAll("*")].some(partsWords)) return false;
+  const { before, after } = cellTextAround(anchor);
+  if (before.endsWith("!") || linkedSpans(label).length) return false;
+  const start = before.length;
+  const end = start + label.length;
+  return !linkedSpans(before + label + after).some(
+    ([from, to]) => from < end && to > start,
+  );
 }
 
-function followsBang(element: Element): boolean {
-  const cell = element.closest("td, th");
-  if (!cell) return false;
-  const before = element.ownerDocument.createRange();
-  before.setStart(cell, 0);
-  before.setEndBefore(element);
-  return before.toString().endsWith("!");
+function cellTextAround(element: Element) {
+  const cell = element.closest("td, th") ?? element;
+  const range = element.ownerDocument.createRange();
+  range.selectNodeContents(cell);
+  range.setEndBefore(element);
+  const before = range.toString();
+  range.selectNodeContents(cell);
+  range.setStartAfter(element);
+  return { before, after: range.toString() };
 }
 
-/** One GFM cell is one line, and an unescaped pipe would end it early. */
+/** Where text reads as a URL, a Markdown link or a bare host. */
+function linkedSpans(text: string): [number, number][] {
+  const spans: [number, number][] = [];
+  const add = (start: number, end: number) => {
+    spans.push([start, end]);
+  };
+  messageLinkParts(text, add, add);
+  let end = 0;
+  for (const part of bareHostParts(text)) {
+    end += part.text.length;
+    if (part.url) spans.push([end - part.text.length, end]);
+  }
+  return spans;
+}
+
+/** One GFM cell is one line, and an unescaped pipe would end it early. Each
+ * backslash run is matched once, since an unanchored run before `|` would
+ * rescan the rest of a long run at every position. */
 function tableCellMarkdown(cell: Element): string {
   return serializeNode(cell, "markdown")
     .replace(/\s+/g, " ")
     .trim()
-    .replace(/(\\*)\|/g, (match, slashes: string) =>
-      slashes.length % 2 ? match : `${slashes}\\|`,
+    .replace(/\\+\|?|\|/g, (run) =>
+      run.endsWith("|") && run.length % 2 ? `${run.slice(0, -1)}\\|` : run,
     );
 }
 

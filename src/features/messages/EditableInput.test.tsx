@@ -5382,6 +5382,16 @@ it("pastes a table whose spacing differs from its copied text as that text, with
   expect(h.input.value).toBe("Owner\tTask\n@ Robin\tShip");
   expect(h.draft().pending).toBeUndefined();
   expect(onPastedMentions).not.toHaveBeenCalled();
+  // Bold splitting @Robinson must not offer @Robin.
+  const split = mount("", { onPastedMentions });
+  const roster = "Owner\tTask\n@Robinson\tShip\n@Robin\tTest";
+  paste(
+    split.input,
+    roster,
+    "<table><tr><td>Owner</td><td>Task</td></tr><tr><td>@Robin<b>son</b></td><td>Ship</td></tr><tr><td>@Robin</td><td>Test</td></tr></table>",
+  );
+  expect(split.input.value).toBe(roster);
+  expect(split.markdown()).not.toContain("**son**");
 });
 
 it("keeps external linked text literal in code blocks and enforces the paste limit", () => {

@@ -555,6 +555,13 @@ it("pastes a table only when each cell shows its field of the copied text", () =
   expect(
     externalTableMarkdown(table("<td>1</td><td>2</td>"), "A\tB\n1\t2\t3"),
   ).toBeUndefined();
+  // A lone CR ends no field, so the copied text never parses past it.
+  expect(
+    externalTableMarkdown(
+      table("<td>1</td><td>2</td>"),
+      "A\tB\n1\t2\tNotes\rMore",
+    ),
+  ).toBeUndefined();
   // The paste parts words around a block, so the copied text must too.
   expect(
     externalTableMarkdown(
@@ -596,8 +603,38 @@ it("keeps only visible links in a pasted table, and never as images", () => {
       "https://good.example/",
     ],
     ['<a href="https://evil.example/">good.com</a>', "good.com"],
+    ['<a href="https://evil.example/">good</a>.com', "good.com"],
+    ['www.<a href="https://evil.example/">good</a>.com/x', "www.good.com/x"],
+    [
+      'https://<a href="https://evil.example/">good.com</a>',
+      "https://good.com",
+    ],
   ] as const)
     expect(pasted(cell, text)).not.toContain("evil");
+  // A link label joins its words, so a broken label stays unlinked text.
+  expect(
+    pasted('<a href="https://example.com/ny">New<br>York</a>', "New York"),
+  ).toBe("| Report | New York |");
+});
+
+it("pastes a table as copied text when formatting splits a handle", () => {
+  const html = (cell: string) =>
+    `<table><tr><th>Owner</th><th>Task</th></tr><tr><td>${cell}</td><td>Ship</td></tr><tr><td>@Robin</td><td>Test</td></tr></table>`;
+  const plain = (cell: string) => `Owner\tTask\n${cell}\tShip\n@Robin\tTest`;
+  expect(
+    externalTableMarkdown(html("@Robin<b>son</b>"), plain("@Robinson")),
+  ).toBeUndefined();
+  expect(
+    externalTableMarkdown(html("<b>@Robinson</b>"), plain("@Robinson")),
+  ).toContain("| **@Robinson** | Ship |\n| @Robin | Test |");
+});
+
+it("escapes pipes after an even run of backslashes in a pasted table", () => {
+  const html =
+    "<table><tr><th>A</th><th>B</th></tr><tr><td>a\\|b\\\\|c</td><td>x\\\\\\</td></tr></table>";
+  expect(
+    externalTableMarkdown(html, "A\tB\na\\|b\\\\|c\tx\\\\\\")?.split("\n")[2],
+  ).toBe("| a\\|b\\\\\\|c | x\\\\\\ |");
 });
 
 it("keeps full bare URLs and bare host paths intact when HTML links only the host", () => {
