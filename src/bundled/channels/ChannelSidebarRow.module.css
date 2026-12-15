@@ -27,7 +27,6 @@
 }
 /* The row's trailing buttons share the sidebar's action slot (SidebarFrame). */
 .row :is([data-channel-row-action], [data-solo-row-action]),
-.row [data-card-row-actions] > button,
 .row [data-solo-shared] {
   flex-shrink: 0;
   width: var(--sidebar-row-action-size);
@@ -66,7 +65,7 @@
   .row[data-row-action="card"] {
     --row-action-reserve: calc(
       var(--card-action-count, 1) *
-      var(--sidebar-row-action-size)
+      var(--size-control-sm)
     );
   }
   .row
@@ -80,8 +79,16 @@
     opacity: 0;
     pointer-events: none;
   }
+  .row [data-card-row-actions] {
+    inset-inline-end: calc(
+      var(--channel-row-fill-end, 0%) +
+      var(--sidebar-row-inset, var(--space-3)) -
+      (var(--size-control-sm) - 1rem) /
+      2
+    );
+  }
   .row[data-multiline] [data-card-row-actions] {
-    inset-block-start: var(--space-1);
+    inset-block-start: 0;
   }
   .row[data-row-action="channel"]:hover [data-channel-row-action],
   .row[data-row-action="solo"]:hover [data-solo-row-action],

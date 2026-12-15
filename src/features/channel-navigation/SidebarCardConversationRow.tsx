@@ -461,7 +461,7 @@ export function SidebarCardConversationRow({
               <IconButton
                 {...props}
                 variant="bare"
-                size="compact"
+                size="sm"
                 aria-label={`Actions for ${label ?? channel.name}`}
                 data-card-row-overflow=""
                 icon={<DotsThreeIcon size={15} strokeWidth={2.5} />}
@@ -786,7 +786,7 @@ function CardRowActionButton({
     return (
       <IconButton
         variant="bare"
-        size="compact"
+        size="sm"
         aria-label={action.label}
         title={action.label}
         icon={action.icon}
@@ -840,7 +840,7 @@ function CardRowActionButton({
           <IconButton
             ref={anchor}
             variant="bare"
-            size="compact"
+            size="sm"
             aria-label={action.label}
             title={action.label}
             icon={action.icon}
