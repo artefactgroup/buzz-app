@@ -871,6 +871,14 @@ function leastSourceLength(rows: TableGrid, plain: string): number {
   return plain.replace(/[\s"]/g, "").length + rows.length * (3 * width + 1);
 }
 
+/** Spacing is part of code's value, but a cell is one line with its spaces
+ * collapsed, so a run of spaces, a tab or a line break in code can't paste. */
+function hasSpacedCode(table: Element): boolean {
+  return [...table.querySelectorAll("code, pre")].some((code) =>
+    /\s\s|[^\S ]/.test(code.textContent ?? ""),
+  );
+}
+
 /** Rows padded to one width. Merged cells have no GFM form, and a lone row or
  * column reads better as the plain paste. Sizes are checked before any cell is
  * read. */
@@ -896,12 +904,13 @@ function merged(cell: HTMLTableCellElement | undefined): boolean {
 /** Every visible character sits in a cell that shows exactly its field of the
  * plain flavor, word breaks included. So the paste can't change values,
  * spacing (and with it mentions), or add text the plain flavor never showed,
- * such as a caption or CSS-hidden cell. */
+ * such as a caption or CSS-hidden cell. Nor can it collapse spaced code. */
 function showsOnlyPlainCells(
   body: HTMLElement,
   rows: TableGrid,
   fields: string[][],
 ): boolean {
+  if (hasSpacedCode(body)) return false;
   const shown = rows.map((cells) =>
     cells.map((cell) => (cell ? cellText(cell) : "")),
   );

@@ -575,6 +575,20 @@ it("pastes a table only when each cell shows its field of the copied text", () =
       "A\tB\none\t2",
     ),
   ).toBe("| **A** | **B** |\n| --- | --- |\n| one | 2 |");
+  // A one-line cell would collapse spacing that is part of code's value.
+  for (const code of ['"a  b"', "a\tb", "a\nb"])
+    expect(
+      externalTableMarkdown(
+        table(`<td><code>${code}</code></td><td>2</td>`),
+        `A\tB\n"${code.replaceAll('"', '""')}"\t2`,
+      ),
+    ).toBeUndefined();
+  expect(
+    externalTableMarkdown(
+      table("<td><code>a b</code></td><td>2</td>"),
+      "A\tB\na b\t2",
+    ),
+  ).toBe("| **A** | **B** |\n| --- | --- |\n| `a b` | 2 |");
 });
 
 it("keeps only visible links in a pasted table, and never as images", () => {
