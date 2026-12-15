@@ -2614,8 +2614,7 @@ it("follows and unfollows a row's thread from its menu", async () => {
     );
   };
   // Replying in a thread follows it; leaving drops its replies from Activity,
-  // and focus moves to the next row. Writing the opposite choice back couldn't
-  // restore the automatic follow, so there is no Undo.
+  // and focus moves to the next row.
   const next =
     rows()[
       rows().findIndex((item) =>
@@ -2625,10 +2624,6 @@ it("follows and unfollows a row's thread from its menu", async () => {
   row("A thread update").focus();
   await choose("A thread update", "Unfollow thread");
   await waitFor(() => expect(rows()).toHaveLength(2));
-  await screen.findByText("Unfollowed thread");
-  expect(
-    screen.queryByRole("button", { name: "Undo", hidden: true }),
-  ).not.toBeInTheDocument();
   if (next)
     await waitFor(() =>
       expect(
@@ -2637,7 +2632,9 @@ it("follows and unfollows a row's thread from its menu", async () => {
     );
   // A channel message offers to follow the thread it would start.
   await choose("Please review", "Follow thread");
-  await screen.findByText("Following thread");
+  await waitFor(() =>
+    expect(h.session.unread.following("room", h.mention.id)).toBe(true),
+  );
   fireEvent.contextMenu(row("Please review"));
   expect(
     await screen.findByRole("menuitem", { name: "Unfollow thread" }),
@@ -2694,12 +2691,13 @@ it("a stale Follow thread does nothing when the thread is already followed", asy
   const follow = await screen.findByRole("menuitem", { name: "Follow thread" });
   // Another window follows it while this menu is open.
   await h.session.unread.follow("room", h.mention.id, true);
+  const save = vi.spyOn(h.session.unread, "follow");
   fireEvent.click(follow);
   await waitFor(() =>
     expect(screen.queryByRole("menu")).not.toBeInTheDocument(),
   );
+  expect(save).not.toHaveBeenCalled();
   expect(h.session.unread.following("room", h.mention.id)).toBe(true);
-  expect(screen.queryByText("Following thread")).not.toBeInTheDocument();
 });
 
 it("with Unread off, Mark as read offers no Undo and keeps focus on its row", async () => {

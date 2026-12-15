@@ -1339,7 +1339,8 @@ function InboxList({
     const held = following ? null : focusAfter(item);
     session.unread.follow(channelId, rootId, following).then(
       () => {
-        notify(following ? "Following thread" : "Unfollowed thread", "success");
+        // Like Mark as read, a saved choice shows no toast: the menu's label
+        // already says what it does.
         if (held == null) return;
         const list = listView.current;
         if (list.some((entry) => entry.id === item.id))
