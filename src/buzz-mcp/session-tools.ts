@@ -53,10 +53,12 @@ export type AddedTool = Readonly<{
   /** A provider operation checked with these exact tool arguments. */
   operation?: AgentToolOperation;
   /** Whether the agent's sessions list the tool and may call it; absent,
-   * every agent's do. Asked as each turn starts and each call arrives: once it
-   * answers false, calls are refused at once and the next turn no longer lists
-   * the tool; once true, the next turn lists it. A `when` that throws or
-   * answers anything but true hides only this tool. Hosts without
+   * every agent's do. Asked as each turn starts and right before each call
+   * runs: once it answers false, calls are refused at once and the next turn
+   * no longer lists the tool; once true, the next turn lists it. A client that
+   * keeps a list it read earlier, such as an external app or a remote session,
+   * shows the change only when it lists again or restarts. A `when` that
+   * throws or answers anything but true hides only this tool. Hosts without
    * `ctx.agents.supportsToolWhen` ignore it, so keep checking the caller in
    * `call`. */
   when?: (agent: Agent) => boolean;
@@ -90,22 +92,27 @@ export const BUZZ_SESSION: BuzzSession = Object.freeze({
   ],
 });
 
-/** The added tools `agent` gets: those without `when`, and those whose
- * `when` answers true for it. With no agent, only those without `when`. */
+/** Whether `agent` gets `tool`: always without `when`, else only when its
+ * `when` answers true for it. With no agent, only a tool without `when`. */
+export const admitted = (
+  tool: Pick<AddedTool, "name" | "when">,
+  agent: Agent | undefined,
+) => {
+  if (!tool.when) return true;
+  if (!agent) return false;
+  try {
+    return tool.when(agent) === true;
+  } catch (error) {
+    console.warn("Agent tool failed to match", tool.name, error);
+    return false;
+  }
+};
+
+/** The added tools `agent` gets, as `admitted` decides. */
 export const toolsFor = <Added extends AddedTool>(
   added: readonly Added[],
   agent: Agent | undefined,
-) =>
-  added.filter((tool) => {
-    if (!tool.when) return true;
-    if (!agent) return false;
-    try {
-      return tool.when(agent) === true;
-    } catch (error) {
-      console.warn("Agent tool failed to match", tool.name, error);
-      return false;
-    }
-  });
+) => added.filter((tool) => admitted(tool, agent));
 
 const listed = ({ name, description, inputSchema }: AddedTool): Listed => ({
   name,

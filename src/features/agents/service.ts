@@ -321,6 +321,7 @@ import { AttentionSources, type AttentionProducer } from "./attention-sources";
 import type { ImportedAttention } from "./snapshot-attention";
 import {
   type AddedTool,
+  admitted,
   BUZZ_SESSION,
   toolsFor,
 } from "../../buzz-mcp/session-tools";
@@ -2613,6 +2614,7 @@ export class AgentsService extends Service implements Agents {
   /** Whether a plugin that shows Attention is on, so Attention may run. */
   private attentionShown = () => this.attentionControls.snapshot().length > 0;
   addTool(tool: AddedTool) {
+    const { name, when, call } = tool;
     if (
       !/^[a-z][a-z0-9_]{0,63}$/.test(tool.name ?? "") ||
       BUZZ_SESSION.tools.some((core) => core.name === tool.name) ||
@@ -2621,8 +2623,8 @@ export class AgentsService extends Service implements Agents {
       !tool.description ||
       tool.inputSchema?.type !== "object" ||
       !serializable(tool.inputSchema) ||
-      typeof tool.call !== "function" ||
-      (tool.when !== undefined && typeof tool.when !== "function")
+      typeof call !== "function" ||
+      (when !== undefined && typeof when !== "function")
     )
       throw new Error(
         "Agent tools need a lowercase name no Buzz tool has, a description, a JSON object inputSchema and call",
@@ -2631,7 +2633,18 @@ export class AgentsService extends Service implements Agents {
     // are not active yet, and the second to take a name must fail.
     if (this.toolNames.has(tool.name))
       throw new Error(`Another plugin adds agent tool ${tool.name}`);
-    this.addedTools.register(this.ctx, { ...tool, id: tool.name });
+    this.addedTools.register(this.ctx, {
+      ...tool,
+      id: name,
+      ...(when && {
+        when,
+        call: (client, context, args, proof) => {
+          if (!admitted({ name, when }, this.agent(client.key)))
+            throw new Error(`No tool ${name}`);
+          return call.call(tool, client, context, args, proof);
+        },
+      }),
+    });
     this.ctx.effect(() => {
       this.toolNames.add(tool.name);
       return () => this.toolNames.delete(tool.name);
@@ -3063,7 +3076,7 @@ export class AgentsService extends Service implements Agents {
     };
   }
   tools = (agent?: AgentKey) => {
-    const tools = agent ? this.toolsOf(agent) : this.addedTools.snapshot();
+    const tools = this.toolsOf(agent);
     if (!this.supportsMessageDelivery()) return tools;
     for (const tool of tools) {
       if (messageQueues.has(tool)) continue;
@@ -3092,8 +3105,11 @@ export class AgentsService extends Service implements Agents {
     return tools;
   };
 
-  private toolsOf(key: AgentKey) {
-    return toolsFor(this.addedTools.snapshot(), this.agent(key));
+  private toolsOf(key: AgentKey | undefined) {
+    return toolsFor(
+      this.addedTools.snapshot(),
+      key === undefined ? undefined : this.agent(key),
+    );
   }
 
   private supportsMessageDelivery() {

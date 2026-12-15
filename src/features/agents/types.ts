@@ -1805,7 +1805,8 @@ export type Agents = {
   /** A provider keeps the resolver and shares only its operation descriptor. */
   createToolOperation(id: string): AgentToolProvider;
   /** The tools active plugins add now. A name is only ever one plugin's.
-   * Given an agent, only those it gets, as `AddedTool.when` decides. */
+   * Given an agent, only those it gets, as `AddedTool.when` decides; without
+   * one, only those with no `when`. */
   tools(agent?: AgentKey): readonly AddedTool[];
   /** Check `=== true` before relying on `AddedTool.when`: older hosts ignore
    * it and list the tool to every agent. */

@@ -146,9 +146,11 @@ Agent tool names match `/^[a-z][a-z0-9_]{0,63}$/` and are unique across plugins;
 
 An added tool's `when(agent)` gives it only to the agents it answers `true`
 for: other agents' sessions neither list nor call it. The host asks again as
-each turn starts and each call arrives: once it answers false, calls are
-refused at once and the next turn no longer lists the tool; once true, the
-next turn lists it. A `when` that throws hides only that tool. Check
+each turn starts and right before each call runs: once it answers false, calls
+are refused at once and the next turn no longer lists the tool; once true, the
+next turn lists it. A client that keeps a list it read earlier, such as an
+external app or a remote session, shows the change only when it lists again or
+restarts. A `when` that throws hides only that tool. Check
 `ctx.agents.supportsToolWhen === true` before relying on it. Older hosts
 ignore `when` and list the tool to every agent, so keep checking the caller
 in `call`.

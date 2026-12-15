@@ -44,7 +44,6 @@ import {
   type AddedTool,
   addedKey,
   sessionHint,
-  toolsFor,
   turnNote,
   isFinalMessage,
 } from "../../buzz-mcp/session-tools";
@@ -419,22 +418,15 @@ export class ClaudeRuntime {
       reads,
     );
   }
-  private readonly spareTools = () => toolsFor(this.added(), undefined);
   /** One process started ahead of need, for any agent's next new conversation. */
   private readonly spare = new Spare(
     // Started ahead of need, it never stops a conversation to make room.
     (id, options) => this.spawn(id, agentEnv(id, options)),
     (_conversation, message) =>
-      respond(
-        undefined,
-        {},
-        message,
-        this.spareTools(),
-        listing(this.spareTools()),
-      ),
+      respond(undefined, {}, message, this.added(), listing(this.added())),
     undefined,
     // A spare started with old credentials is not handed over either.
-    () => JSON.stringify([addedKey(this.spareTools()), this.credentials]),
+    () => JSON.stringify([addedKey(this.added()), this.credentials]),
     async () => {
       const check = this.checks().inheritedHeaders;
       if (!check) throw new Error("No headers check here");
@@ -467,7 +459,7 @@ export class ClaudeRuntime {
       remote?: boolean,
     ) => Config = config,
     /** The tools plugins add to the agent's sessions now; with no agent,
-     * every tool. */
+     * those every agent gets. */
     private readonly added: (
       agent?: AgentKey,
     ) => readonly AddedTool[] = () => [],
@@ -2534,7 +2526,7 @@ export class ClaudeRuntime {
               take: async (where: Parameters<Spare["take"]>[0]) =>
                 (await hasOwnEnv(agent)) === false &&
                 !mcpOf(entry.config, entry.handle) &&
-                addedKey(this.added(agent)) === addedKey(this.spareTools())
+                addedKey(this.added(agent)) === addedKey(this.added())
                   ? this.spare.take(where)
                   : undefined,
             },

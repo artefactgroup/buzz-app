@@ -42,6 +42,8 @@ import type { AgentModelSettingsContext } from "./model-settings";
 import type { AgentToolAuthority, AgentToolProof } from "./tool-operation";
 import { callAttentionTool } from "../../buzz-mcp/attention";
 import { callSessionTool } from "../../buzz-mcp/session-tools";
+import { apply as applyPluginDevelopment } from "../../bundled/plugin-development";
+import type { ProtectionAction } from "../agent-protection/service";
 import { callTool } from "../../buzz-mcp/tools";
 import type { LocalWork, WorkOutcome } from "./local-activity";
 import { createHash } from "node:crypto";
@@ -20178,32 +20180,116 @@ it("adds plugins' tools to every session, each name once", async () => {
   ]);
 });
 
-it("lists and calls an added tool only for the agents its when accepts", async () => {
+it("lists and runs a tool with when only for the agents it accepts, checked as each call runs", async () => {
   const { service, ctx } = await setup();
-  const add = (plugin: string, name: string, agentName: string) =>
-    ctx
-      .extend({
-        pluginOwner: Object.freeze({ id: plugin, revision: "bundled" }),
-      })
-      .agents.addTool({
-        name,
-        description: "Does it.",
-        inputSchema: { type: "object" },
-        when: (agent) => agent.name === agentName,
-        call: async () => name,
-      });
-  add("buzz.crm", "crm_account_owner", "Echo");
-  add("buzz.helpdesk", "helpdesk_ticket", "Desk");
+  let granted = true;
+  const ran = vi.fn();
+  class AccountOwner {
+    name = "crm_account_owner";
+    description = "Does it.";
+    inputSchema = { type: "object" };
+    call = async () => {
+      ran();
+      return "owner";
+    };
+    when(agent: Agent) {
+      return granted && agent.name === "Echo";
+    }
+  }
+  class Ticket {
+    name = "helpdesk_ticket";
+    description = "Does it.";
+    inputSchema = { type: "object" };
+    call = async () => "ticket";
+    when() {
+      return false;
+    }
+  }
+  const owner = (id: string) =>
+    ctx.extend({ pluginOwner: Object.freeze({ id, revision: "bundled" }) });
+  owner("buzz.crm").agents.addTool(new AccountOwner());
+  owner("buzz.helpdesk").agents.addTool(new Ticket());
   const agent = await service.create({ type: "example/echo", name: "Echo" });
   const added = service.tools(agent.key);
   expect(added.map(({ name }) => name)).toEqual(["crm_account_owner"]);
-  const client = {} as BuzzClient;
+  let release = () => {};
+  const held = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const client = {
+    key: agent.key,
+    protect: async (action: ProtectionAction) => {
+      if (action.kind === "tool") await held;
+    },
+  } as unknown as BuzzClient;
+  const call = callSessionTool(client, {}, "crm_account_owner", {}, added);
+  granted = false;
+  release();
+  await expect(call).rejects.toThrow("No tool crm_account_owner");
+  expect(ran).not.toHaveBeenCalled();
+  granted = true;
   expect(
-    await callSessionTool(client, {}, "crm_account_owner", {}, added),
-  ).toBe("crm_account_owner");
+    await callSessionTool(
+      client,
+      {},
+      "crm_account_owner",
+      {},
+      service.tools(agent.key),
+    ),
+  ).toBe("owner");
   await expect(
     callSessionTool(client, {}, "helpdesk_ticket", {}, added),
   ).rejects.toThrow("No tool helpdesk_ticket");
+});
+
+it("leaves a tool with when out of plugin_status", async () => {
+  const { service, ctx } = await setup();
+  const owner = (id: string) =>
+    ctx.extend({ pluginOwner: Object.freeze({ id, revision: "bundled" }) });
+  const tool = {
+    description: "Does it.",
+    inputSchema: { type: "object" },
+    call: async () => "done",
+  };
+  const crm = owner("buzz.crm").agents;
+  crm.addTool({ ...tool, name: "crm_notes" });
+  crm.addTool({ ...tool, name: "crm_account_owner", when: () => true });
+  const plugin = {
+    manifest: { id: "buzz.crm", name: "CRM", apiVersion: 1 },
+    source: "bundled",
+    enabled: true,
+    revision: "bundled",
+    previous: null,
+    reloadable: false,
+    error: null,
+  };
+  applyPluginDevelopment({
+    agents: owner("buzz.plugin-development").agents,
+    pages: { snapshot: () => [] },
+    panels: { snapshot: () => [] },
+    pluginDevelopment: {
+      plugins: () => ({
+        snapshot: () => ({
+          configuration: {
+            status: "ready",
+            externalPluginsPaused: false,
+            catalog: { plugins: [plugin] },
+          },
+          activation: {},
+        }),
+      }),
+    },
+  } as unknown as Context);
+  const reply = await callSessionTool(
+    {} as BuzzClient,
+    {},
+    "plugin_status",
+    { id: "buzz.crm" },
+    service.tools(),
+  );
+  expect(JSON.parse(reply as string).registered.agentTools).toEqual([
+    "crm_notes",
+  ]);
 });
 
 it("reserves a tool name while its plugin is still starting", async () => {
