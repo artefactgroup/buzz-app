@@ -11491,16 +11491,13 @@ it("edits in the same composer, cancels without persisting edit text, and restor
 });
 
 it.each([
-  { enabled: false, metaKey: false, eligible: true, newestMounted: true },
-  { enabled: false, metaKey: true, eligible: true, newestMounted: true },
-  { enabled: true, metaKey: false, eligible: true, newestMounted: true },
-  { enabled: true, metaKey: false, eligible: false, newestMounted: true },
-  { enabled: false, metaKey: false, eligible: true, newestMounted: false },
-  { enabled: false, metaKey: true, eligible: true, newestMounted: false },
-  { enabled: true, metaKey: false, eligible: true, newestMounted: false },
+  { enabled: false, metaKey: false, eligible: true },
+  { enabled: false, metaKey: true, eligible: true },
+  { enabled: true, metaKey: false, eligible: true },
+  { enabled: true, metaKey: false, eligible: false },
 ])(
   "uses the Up Arrow preference with a message list: %j",
-  ({ enabled, metaKey, eligible, newestMounted }) => {
+  ({ enabled, metaKey, eligible }) => {
     setEditWithUpArrowPreference(enabled);
     const base = mount({}, undefined, first.pubkey);
     base.unmount();
@@ -11513,9 +11510,7 @@ it.each([
     const list = document.createElement("ol");
     list.innerHTML =
       '<li data-message-id="older"><div data-layout="timeline">Older</div></li>' +
-      (newestMounted
-        ? '<li data-message-id="newest"><div data-layout="timeline">Newest</div></li>'
-        : "");
+      '<li data-message-id="newest"><div data-layout="timeline">Newest</div></li>';
     document.body.append(list);
     const unregister = registerMessageList(list, {
       row: (id) => ({ id }) as ChannelMessage,
@@ -11556,14 +11551,9 @@ it.each([
         expect(input).toHaveValue(eligible ? row.content : "");
         return;
       }
-      if (newestMounted) {
-        expect(
-          list.querySelector('[data-message-id="newest"] > div'),
-        ).toHaveFocus();
-      } else {
-        expect(input).toHaveFocus();
-        expect(input).toHaveValue("");
-      }
+      expect(
+        list.querySelector('[data-message-id="newest"] > div'),
+      ).toHaveFocus();
       expect(input).not.toHaveAccessibleName("Edit message");
       // Without a connected list, Up keeps editing the last own message.
       list.remove();

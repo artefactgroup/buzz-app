@@ -2222,8 +2222,7 @@ function ThreadMessages({
     // following there; a later pass must not take that back.
     let left = false;
     const restore = () => {
-      if (left || intent.current !== since || controller.mode === "jumping")
-        return;
+      if (left || intent.current !== since) return;
       controller.repinBottom();
       left = !controller.following;
     };

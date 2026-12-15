@@ -23,11 +23,7 @@ export type LayoutItem = Readonly<{
   kind?: UnitEstimateKind | undefined;
 }>;
 
-export type ThreadScrollMode =
-  | "positioning"
-  | "following"
-  | "reading"
-  | "jumping";
+export type ThreadScrollMode = "positioning" | "following" | "reading";
 
 export type ThreadReplyItem = Readonly<{
   /** Top-level reply.id, or main's first-member run key (group.ids[0]). */

@@ -39,7 +39,7 @@ import { LayerAddressContext, layerInView } from "./view-layer";
 import { retireReplyTarget, threadDraftKey } from "./reply-target";
 import { useEffectEvent } from "react";
 import { useMessageEditScope } from "./MessageEditScope";
-import { messageListOf, selectNewestMessage } from "./message-selection";
+import { selectNewestMessage } from "./message-selection";
 import { useMessageDeletion } from "./MessageManagement";
 import { animate, useReducedMotion } from "motion/react";
 import {
@@ -5613,13 +5613,13 @@ function Composer({
                   ) {
                     // The default selects the newest message; the preference
                     // and ⌘↑ edit using the same conversation-scoped lookup.
-                    if (!event.metaKey && !editWithUpArrow) {
-                      const list = editScope?.list.current;
-                      if (selectNewestMessage(list)) {
-                        event.preventDefault();
-                        return;
-                      }
-                      if (list?.isConnected && messageListOf(list)) return;
+                    if (
+                      !event.metaKey &&
+                      !editWithUpArrow &&
+                      selectNewestMessage(editScope?.list.current)
+                    ) {
+                      event.preventDefault();
+                      return;
                     }
                     const target = lastEditableMessage(session, editableRows());
                     if (target) {

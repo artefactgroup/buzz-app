@@ -70,7 +70,6 @@ const EMPTY_FRAME: ThreadVirtualFrame = {
 
 const EMPTY_PINS: ReadonlySet<string> = new Set();
 const NEAR_BOTTOM_PX = 80;
-const JUMP_SAFETY_MS = 1000;
 const identity = (fn: () => void) => fn();
 
 function setsEqual(a: ReadonlySet<string>, b: ReadonlySet<string>): boolean {
@@ -130,7 +129,6 @@ export class ThreadScrollController {
   private appliedHeight = 0;
   private dragDeferredGeometry = false;
   private upward = 0;
-  private jumpTimer = 0;
   private wasActive = false;
   private hadLayout = false;
   private dirty = false;
@@ -216,10 +214,7 @@ export class ThreadScrollController {
           this.dragDeferredGeometry ||
           this.mode !== "following";
         this.flushShift();
-        if (this.mode === "jumping") {
-          this.clearJumpTimer();
-          this.enterFollowing(false);
-        } else if (needsReconcile) {
+        if (needsReconcile) {
           this.reconcile();
         } else {
           this.publish();
@@ -268,7 +263,6 @@ export class ThreadScrollController {
 
     return () => {
       this.intentGen++;
-      this.clearJumpTimer();
       cancelAnimationFrame(contentResizeRaf);
       contentResizeRaf = 0;
       events.abort();
@@ -408,37 +402,7 @@ export class ThreadScrollController {
     const el = this.pane;
     if (!el || !this.shown()) return;
     el.focus({ preventScroll: true });
-    this.onNavigate?.();
-    this.flushShift();
-
-    const maxScroll = this.max();
-    const distance = Math.max(0, maxScroll - this.legal());
-    const reduced =
-      typeof window !== "undefined" &&
-      (window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ??
-        false);
-
-    if (
-      reduced ||
-      distance <= 1 ||
-      (el.clientHeight > 0 && distance > 2 * el.clientHeight)
-    ) {
-      this.enterFollowing(false);
-      return;
-    }
-
-    this.navigate("jumping");
-    this._positioned = true;
-    const intent = this.intentGen;
-    this.publish();
-    this.writeScroll("smooth", maxScroll);
-    this.motion?.(intent);
-    this.clearJumpTimer();
-    this.jumpTimer = window.setTimeout(() => {
-      this.jumpTimer = 0;
-      if (this.intentGen !== intent || this.mode !== "jumping") return;
-      this.enterFollowing(false);
-    }, JUMP_SAFETY_MS);
+    this.enterFollowing(true);
   };
 
   /**
@@ -543,7 +507,6 @@ export class ThreadScrollController {
     if (!el) return;
     this.onNavigate?.();
     this.intentGen++;
-    this.clearJumpTimer();
     this.flushShift();
     this.activeInput = false;
     this.dragDeferredGeometry = false;
@@ -554,7 +517,7 @@ export class ThreadScrollController {
     this._positioned = true;
     this.layout.freezeCalibration();
     this.ledger = { physical: el.scrollTop, maxScroll: this.max() };
-    if (this.mode === "positioning" || this.mode === "jumping") {
+    if (this.mode === "positioning") {
       this.mode = "reading";
     }
     this.capture(anchorRow, false);
@@ -621,11 +584,7 @@ export class ThreadScrollController {
   upwardGesture = (): void => {
     if (!this.visible) return;
     this.beginInput();
-    if (this.mode === "following" || this.mode === "jumping") {
-      if (this.mode === "jumping") {
-        this.clearJumpTimer();
-        this.writeScroll("cancel", this.legal());
-      }
+    if (this.mode === "following") {
       this.mode = "reading";
       this.unreadSettling = false;
       this.capture();
@@ -636,8 +595,6 @@ export class ThreadScrollController {
 
   dropFollow = (): void => {
     this.intentGen++;
-    this.clearJumpTimer();
-    if (this.mode === "jumping") this.writeScroll("cancel", this.legal());
     this.flushShift();
     this.mode = "reading";
     this.unreadSettling = false;
@@ -745,13 +702,6 @@ export class ThreadScrollController {
     this.publish();
   }
 
-  private clearJumpTimer(): void {
-    if (this.jumpTimer) {
-      window.clearTimeout(this.jumpTimer);
-      this.jumpTimer = 0;
-    }
-  }
-
   private max(): number {
     return this.pane
       ? Math.max(0, this.pane.scrollHeight - this.pane.clientHeight)
@@ -818,22 +768,13 @@ export class ThreadScrollController {
     return true;
   }
 
-  private writeScroll(
-    kind: "correct" | "instant" | "smooth" | "cancel",
-    target: number,
-  ): void {
+  private writeScroll(kind: "correct" | "instant", target: number): void {
     const el = this.pane;
     if (!el || !this.shown()) return;
     const maxScroll = this.max();
     const next = Math.min(maxScroll, Math.max(0, Math.round(target)));
     const currentLegal = this.legal();
-    if (kind === "cancel") {
-      el.scrollTo?.({ top: next, behavior: "instant" });
-    } else if (kind === "smooth") {
-      if (next !== Math.round(currentLegal)) {
-        el.scrollTo?.({ top: next, behavior: "smooth" });
-      }
-    } else if (
+    if (
       next !== Math.round(currentLegal) ||
       (kind === "instant" && next === maxScroll && el.scrollTop < maxScroll)
     ) {
@@ -862,7 +803,6 @@ export class ThreadScrollController {
     this.ledger = { physical, maxScroll };
     if (!delta || reshown || this.mode === "positioning") return 0;
     this.motion?.(this.intentGen);
-    if (this.mode === "jumping" && delta > 0) return 0;
     this.readerMovement(delta, this.effectiveRemaining(), hadInputBefore);
     return delta;
   }
@@ -905,12 +845,7 @@ export class ThreadScrollController {
   }
 
   private capture(preferred?: HTMLElement, line = false): void {
-    if (
-      !this.pane ||
-      !this.visible ||
-      this.mode === "positioning" ||
-      this.mode === "jumping"
-    ) {
+    if (!this.pane || !this.visible || this.mode === "positioning") {
       return;
     }
     this.anchor = preferred
@@ -1273,12 +1208,6 @@ export class ThreadScrollController {
   private beginInput(): void {
     this.layout.freezeCalibration();
     this.remounted = undefined;
-    if (this.mode === "jumping") {
-      this.clearJumpTimer();
-      this.writeScroll("cancel", this.legal());
-      this.mode = "reading";
-      this.capture();
-    }
     if (this.mode === "positioning") {
       this.mode = "reading";
       this.positioningTargetId = undefined;
@@ -1294,8 +1223,6 @@ export class ThreadScrollController {
 
   private navigate(mode: ThreadScrollMode): void {
     this.intentGen++;
-    this.clearJumpTimer();
-    if (this.mode === "jumping") this.writeScroll("cancel", this.legal());
     this.flushShift();
     this.mode = mode;
     this.activeInput = false;
@@ -1384,7 +1311,6 @@ export class ThreadScrollController {
     }
 
     const showJump =
-      this.mode !== "jumping" &&
       this.mode !== "positioning" &&
       this.effectiveRemaining() >= NEAR_BOTTOM_PX;
 

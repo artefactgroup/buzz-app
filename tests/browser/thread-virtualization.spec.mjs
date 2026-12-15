@@ -11,7 +11,6 @@ import {
 import { settle, virtuaIdle, wheel } from "./timeline.mjs";
 
 const MAX_BOUNDED_TOP_LEVEL = 60;
-const SELECT_ALL = process.platform === "darwin" ? "Meta+a" : "Control+a";
 
 test.use({
   productionBroker: true,
@@ -155,11 +154,10 @@ async function jumpToBottom(page, scroller, latestId) {
   await settle(page, scroller);
 }
 
-test("bounded DOM on a 200-reply thread, gapless scrolling, and instant vs smooth Jump to latest", async ({
+test("bounded DOM on a 200-reply thread, gapless scrolling, and direct Jump to latest", async ({
   page,
   app,
 }) => {
-  await page.emulateMedia({ reducedMotion: "no-preference" });
   const { scroller, topLevelIds } = await openLongThread(page, app, {
     replies: 200,
   });
@@ -198,7 +196,7 @@ test("bounded DOM on a 200-reply thread, gapless scrolling, and instant vs smoot
     expect(state.visibleRows).toBeGreaterThan(0);
   }
 
-  // Far Jump to latest (> 2 viewports away): instant directly into following.
+  // Far Jump to latest (> 2 viewports away): jumps directly into following.
   await scroller.evaluate((el) => {
     el.scrollTop = 0;
   });
@@ -206,20 +204,6 @@ test("bounded DOM on a 200-reply thread, gapless scrolling, and instant vs smoot
   const beforeFar = await readMountedState(scroller, topLevelIds);
   expect(beforeFar.remaining).toBeGreaterThan(2 * beforeFar.clientHeight);
 
-  const farObserver = await scroller.evaluateHandle((el) => {
-    const modes = [];
-    const observer = new MutationObserver(() => {
-      modes.push(el.dataset.scrollMode);
-    });
-    observer.observe(el, {
-      attributes: true,
-      attributeFilter: ["data-scroll-mode"],
-    });
-    return {
-      modes,
-      disconnect: () => observer.disconnect(),
-    };
-  });
   await scroller.locator("[data-jump-to-latest]").click();
   await expect(
     scroller.locator(`[data-message-id="${latestId}"]`),
@@ -232,16 +216,9 @@ test("bounded DOM on a 200-reply thread, gapless scrolling, and instant vs smoot
     )
     .toBeLessThan(4);
   await settle(page, scroller);
-  const farModes = await farObserver.evaluate((obs) => {
-    obs.disconnect();
-    return obs.modes;
-  });
-  await farObserver.dispose();
-  expect(farModes).not.toContain("jumping");
   expect(await scroller.getAttribute("data-scroll-mode")).toBe("following");
 
-  // Near Jump to latest (<= 1.5 viewports away): smooth jump through "jumping".
-  await scroller.hover();
+  // Near Jump to latest (~1 viewport away): also jumps directly into following.
   const nearTargetDistance = await scroller.evaluate((el) =>
     Math.round(el.clientHeight * 1.0),
   );
@@ -251,25 +228,8 @@ test("bounded DOM on a 200-reply thread, gapless scrolling, and instant vs smoot
   await settle(page, scroller);
   const beforeNear = await readMountedState(scroller, topLevelIds);
   expect(beforeNear.remaining).toBeGreaterThanOrEqual(80);
-  expect(beforeNear.remaining).toBeLessThanOrEqual(
-    beforeNear.clientHeight * 1.5,
-  );
   await expect(scroller.locator("[data-jump-to-latest]")).toBeVisible();
 
-  const nearObserver = await scroller.evaluateHandle((el) => {
-    const modes = [];
-    const observer = new MutationObserver(() => {
-      modes.push(el.dataset.scrollMode);
-    });
-    observer.observe(el, {
-      attributes: true,
-      attributeFilter: ["data-scroll-mode"],
-    });
-    return {
-      modes,
-      disconnect: () => observer.disconnect(),
-    };
-  });
   await scroller.locator("[data-jump-to-latest]").click();
   await expect
     .poll(() =>
@@ -283,18 +243,11 @@ test("bounded DOM on a 200-reply thread, gapless scrolling, and instant vs smoot
     scroller.locator(`[data-message-id="${latestId}"]`),
   ).toBeInViewport();
   await settle(page, scroller);
-  const nearModes = await nearObserver.evaluate((obs) => {
-    obs.disconnect();
-    return obs.modes;
-  });
-  await nearObserver.dispose();
-  expect(nearModes).toContain("jumping");
-  expect(nearModes.at(-1)).toBe("following");
 
   expectNoThreadErrors(app);
 });
 
-test("offscreen focus hold keeps focused row mounted and empty-composer ArrowUp guard skips edit until Meta+ArrowUp", async ({
+test("offscreen focus hold keeps focused row mounted until focus leaves", async ({
   page,
   app,
 }) => {
@@ -338,24 +291,6 @@ test("offscreen focus hold keeps focused row mounted and empty-composer ArrowUp 
   await expect(composer).toBeFocused();
   await settle(page, scroller);
   await expect(ownRow).toHaveCount(0);
-
-  // Still scrolled far up with newest reply unmounted: plain ArrowUp must NOT enter Edit message.
-  expect(await scroller.evaluate((el) => el.scrollTop)).toBeLessThan(200);
-  await page.keyboard.press("ArrowUp");
-  await settle(page, scroller);
-  await expect(
-    thread.getByRole("textbox", { name: "Edit message", exact: true }),
-  ).toHaveCount(0);
-  await expect(composer).toBeFocused();
-
-  // Meta+ArrowUp explicitly opens Edit message for the viewer's own reply.
-  await page.keyboard.press("Meta+ArrowUp");
-  const editBox = thread.getByRole("textbox", {
-    name: "Edit message",
-    exact: true,
-  });
-  await expect(editBox).toBeVisible();
-  await expect(editBox).toContainText("My reply");
 
   expectNoThreadErrors(app);
 });
@@ -486,176 +421,6 @@ test("offscreen playing inline video holds its row mounted until paused", async 
   });
   await expect(videoRow).toHaveCount(0);
 
-  expectNoThreadErrors(app);
-});
-
-test("grow-only cross-row text selection preserves traversed rows and Cmd+A stays bounded", async ({
-  page,
-  app,
-}) => {
-  const START_INDEX = 2;
-  const SPAN_COUNT = 25;
-  const END_INDEX = START_INDEX + SPAN_COUNT;
-  const START_MARKER = "Selection anchor start marker alpha.";
-  const END_MARKER = "Selection focus end marker omega.";
-
-  const { scroller, topLevelIds } = await openLongThread(page, app, {
-    replies: 160,
-    mutateReplies: ({ root, replies, channelId }) => {
-      const topIndices = replies
-        .map((event, index) => ({ event, index }))
-        .filter(
-          ({ event }) =>
-            !event.tags.some(
-              ([key, , , marker]) => key === "e" && marker === "root",
-            ),
-        )
-        .map(({ index }) => index);
-      const replaceTop = (topPos, content) => {
-        const listIdx = topIndices[topPos];
-        const prev = replies[listIdx];
-        const author = generateSecretKey();
-        app.serveProfile(author, { name: `Marker Author ${topPos}` });
-        replies[listIdx] = finalizeEvent(
-          {
-            kind: 9,
-            created_at: prev.created_at,
-            content,
-            tags: [
-              ["h", channelId],
-              ["e", root.id, "", "reply"],
-            ],
-          },
-          author,
-        );
-      };
-      replaceTop(START_INDEX, START_MARKER);
-      replaceTop(END_INDEX, END_MARKER);
-    },
-  });
-
-  const startId = topLevelIds[START_INDEX];
-  const endId = topLevelIds[END_INDEX];
-  const expectedSpan = topLevelIds.slice(START_INDEX, END_INDEX + 1);
-
-  // Anchor a non-collapsed text selection inside startId.
-  const startRow = scroller.locator(`[data-message-id="${startId}"]`);
-  await expect(startRow).toBeVisible();
-  await startRow.evaluate((row) => {
-    const paragraph = row.querySelector("[data-message-action-anchor] p");
-    const walker = document.createTreeWalker(paragraph, NodeFilter.SHOW_TEXT);
-    const text = walker.nextNode();
-    const selection = window.getSelection();
-    selection.setBaseAndExtent(text, 0, text, Math.min(12, text.length));
-  });
-
-  // Scroll downward in steps, extending selection onto newly visible rows until endId is reached.
-  for (let step = 0; step < 60; step++) {
-    const reached = await scroller.evaluate((el, targetId) => {
-      const endNode = el.querySelector(
-        `[data-message-id="${targetId}"] [data-message-action-anchor] p`,
-      );
-      const selection = window.getSelection();
-      if (endNode) {
-        const walker = document.createTreeWalker(endNode, NodeFilter.SHOW_TEXT);
-        let lastText = null;
-        for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-          lastText = node;
-        }
-        if (lastText) {
-          selection.extend(lastText, lastText.length);
-          return true;
-        }
-      }
-      const port = el.getBoundingClientRect();
-      const visible = Array.from(
-        el.querySelectorAll(
-          "ol > li[data-owner] [data-message-action-anchor] p",
-        ),
-      ).filter((p) => {
-        const rect = p.getBoundingClientRect();
-        return (
-          rect.height > 0 && rect.bottom > port.top && rect.top < port.bottom
-        );
-      });
-      const lowest = visible.at(-1);
-      if (lowest) {
-        const walker = document.createTreeWalker(lowest, NodeFilter.SHOW_TEXT);
-        let lastText = null;
-        for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-          lastText = node;
-        }
-        if (lastText) selection.extend(lastText, lastText.length);
-      }
-      el.scrollTop += Math.round(el.clientHeight * 0.45);
-      return false;
-    }, endId);
-    await settle(page, scroller);
-    if (reached) break;
-  }
-
-  // Ensure startRow has scrolled far past overscan while remaining mounted.
-  const spanState = await scroller.evaluate(
-    (el, [spanIds, firstId]) => {
-      const mounted = new Set(
-        Array.from(el.querySelectorAll("ol > li[data-owner]")).map(
-          (node) => node.dataset.owner,
-        ),
-      );
-      const firstNode = el.querySelector(`ol > li[data-owner="${firstId}"]`);
-      const port = el.getBoundingClientRect();
-      const aboveViewportPx = firstNode
-        ? port.top - firstNode.getBoundingClientRect().bottom
-        : 0;
-      return {
-        allMounted: spanIds.every((id) => mounted.has(id)),
-        mountedCount: mounted.size,
-        aboveViewportPx,
-        selectedText: window.getSelection()?.toString() ?? "",
-      };
-    },
-    [expectedSpan, startId],
-  );
-  expect(spanState.allMounted, "every traversed row remains mounted").toBe(
-    true,
-  );
-  expect(
-    spanState.aboveViewportPx,
-    "start row scrolled past overscan while held",
-  ).toBeGreaterThan(1500);
-  expect(spanState.selectedText).toContain(START_MARKER);
-  expect(spanState.selectedText).toContain(END_MARKER);
-
-  // Clearing the selection releases the grow-only hold and restores bounded DOM.
-  await page.evaluate(() => {
-    window.getSelection()?.removeAllRanges();
-  });
-  await settle(page, scroller);
-  await expect(startRow).toHaveCount(0);
-  const afterClear = await readMountedState(scroller, topLevelIds);
-  expect(afterClear.attrMounted).toBe(afterClear.domMounted);
-  expect(afterClear.domMounted).toBeLessThanOrEqual(MAX_BOUNDED_TOP_LEVEL);
-
-  // Cmd+A / Ctrl+A and pane-spanning selection must never mount the full thread.
-  await scroller.focus();
-  await page.keyboard.press(SELECT_ALL);
-  await settle(page, scroller);
-  const afterSelectAll = await readMountedState(scroller, topLevelIds);
-  expect(afterSelectAll.totalTopLevel).toBeGreaterThan(100);
-  expect(afterSelectAll.domMounted).toBeLessThanOrEqual(MAX_BOUNDED_TOP_LEVEL);
-
-  await scroller.evaluate((el) => {
-    const selection = window.getSelection();
-    selection.removeAllRanges();
-    selection.selectAllChildren(el);
-  });
-  await settle(page, scroller);
-  const afterPaneSelect = await readMountedState(scroller, topLevelIds);
-  expect(afterPaneSelect.domMounted).toBeLessThanOrEqual(MAX_BOUNDED_TOP_LEVEL);
-
-  await page.evaluate(() => {
-    window.getSelection()?.removeAllRanges();
-  });
   expectNoThreadErrors(app);
 });
 

@@ -49,7 +49,6 @@ function makeThreadDom(mountedIds: readonly string[] = []) {
 }
 
 afterEach(() => {
-  document.getSelection()?.removeAllRanges();
   document.body.innerHTML = "";
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
@@ -111,83 +110,6 @@ describe("createBrowserHoldCollector", () => {
     expect([...holds.collect(layout, ownerOf)]).toEqual([4]);
     portalMenu.remove();
     expect([...holds.collect(layout, ownerOf)]).toEqual([]);
-    ac.abort();
-  });
-
-  it("grows a non-collapsed list-anchored selection without mounting unmounted rows on overshoot or Cmd+A", () => {
-    // Only indices 5..7 are currently mounted out of 50 loaded items.
-    const { pane, rootRow, list, endElement } = makeThreadDom([
-      "m5",
-      "m6",
-      "m7",
-    ]);
-    const layout = new ThreadGeometry();
-    layout.update(500, makeModel(50).items);
-    const ac = new AbortController();
-    const onChange = vi.fn();
-    const holds = createBrowserHoldCollector(pane, list, onChange, ac.signal);
-    const selection = document.getSelection();
-    expect(selection).not.toBeNull();
-
-    // Collapsed selection (caret) holds nothing and does not wake the controller.
-    const m5Text = list.querySelector('[data-owner="m5"] article')?.firstChild;
-    const m6Text = list.querySelector('[data-owner="m6"] article')?.firstChild;
-    const m7Text = list.querySelector('[data-owner="m7"] article')?.firstChild;
-    if (!m5Text || !m6Text || !m7Text) throw new Error("missing text nodes");
-
-    const caret = document.createRange();
-    caret.setStart(m5Text, 1);
-    caret.setEnd(m5Text, 1);
-    selection?.removeAllRanges();
-    selection?.addRange(caret);
-    document.dispatchEvent(new Event("selectionchange"));
-    expect(onChange).not.toHaveBeenCalled();
-    expect([...holds.collect(layout)]).toEqual([]);
-
-    // Non-collapsed selection anchored in m5..m6 holds [5, 6].
-    const r1 = document.createRange();
-    r1.setStart(m5Text, 0);
-    r1.setEnd(m6Text, 4);
-    selection?.removeAllRanges();
-    selection?.addRange(r1);
-    expect([...holds.collect(layout)]).toEqual([5, 6]);
-
-    // Pane-edge overshoot (endContainer outside list) only holds currently mounted intersecting rows,
-    // NEVER jumping to 49 (no instant full-thread mount).
-    const overshoot = document.createRange();
-    overshoot.setStart(m5Text, 0);
-    overshoot.setEnd(endElement, 0);
-    selection?.removeAllRanges();
-    selection?.addRange(overshoot);
-    expect([...holds.collect(layout)]).toEqual([5, 6, 7]);
-
-    // Shrinking back to m5..m6 while still anchored in m5 keeps 5..7 mounted (grow-only).
-    const shrink = document.createRange();
-    shrink.setStart(m5Text, 0);
-    shrink.setEnd(m6Text, 2);
-    selection?.removeAllRanges();
-    selection?.addRange(shrink);
-    expect([...holds.collect(layout)]).toEqual([5, 6, 7]);
-
-    // Cmd+A anchored outside the list (on pane/root) clears the span and holds nothing.
-    const selectAll = document.createRange();
-    selectAll.setStart(rootRow, 0);
-    selectAll.setEnd(endElement, 0);
-    selection?.removeAllRanges();
-    selection?.addRange(selectAll);
-    document.dispatchEvent(new Event("selectionchange"));
-    expect([...holds.collect(layout)]).toEqual([]);
-
-    // Editable input selection is ignored.
-    const textarea = document.createElement("textarea");
-    textarea.value = "editing";
-    list.firstElementChild?.append(textarea);
-    const editRange = document.createRange();
-    editRange.selectNodeContents(textarea);
-    selection?.removeAllRanges();
-    selection?.addRange(editRange);
-    expect([...holds.collect(layout)]).toEqual([]);
-
     ac.abort();
   });
 });
