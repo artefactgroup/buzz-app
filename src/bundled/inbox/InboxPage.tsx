@@ -840,21 +840,9 @@ function InboxList({
   const listView = useRef(visible);
   // The view a read's success is judged against, not the one it was clicked in.
   const readView = useRef({ unreadOnly, selectedId });
-  // After an Unfollow saves: the row that holds focus if the unfollowed row
-  // leaves, judged once against the next list.
-  const unfollowed = useRef<{
-    id: string;
-    next: string;
-    list: readonly InboxItem[];
-  }>(undefined);
   useLayoutEffect(() => {
     listView.current = visible;
     readView.current = { unreadOnly, selectedId };
-    const left = unfollowed.current;
-    if (!left || left.list === visible) return;
-    unfollowed.current = undefined;
-    if (!visible.some((entry) => entry.id === left.id) && rowOwnsFocus(left.id))
-      focusRow.current = left.next;
   });
   useLayoutEffect(() => {
     const list = scroller.current;
@@ -1350,12 +1338,15 @@ function InboxList({
     session.unread.follow(channelId, rootId, following).then(
       () => {
         // Like Mark as read, a saved choice shows no toast: the menu's label
-        // already says what it does.
-        if (held == null) return;
-        const list = listView.current;
-        if (list.some((entry) => entry.id === item.id))
-          unfollowed.current = { id: item.id, next: held, list };
-        else if (rowOwnsFocus(item.id)) moveFocus(held);
+        // already says what it does. Follow publishes the new inbox before it
+        // resolves, so the list has already re-rendered; a row still listed
+        // (a mention keeps it) keeps focus.
+        if (
+          held != null &&
+          !listView.current.some((entry) => entry.id === item.id) &&
+          rowOwnsFocus(item.id)
+        )
+          moveFocus(held);
       },
       () => notify("Couldn't save thread follow", "error"),
     );
