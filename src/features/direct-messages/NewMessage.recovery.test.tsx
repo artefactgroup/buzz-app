@@ -34,6 +34,7 @@ import {
   bounds,
 } from "../relay/testing";
 import {
+  OLD_EVENT_NOT_FOUND,
   PublishRejected,
   type OutboxStorage,
   type OutgoingEvent,
@@ -439,6 +440,43 @@ it("recovers an uncertain first send after localStorage failure and session rest
     screen.queryByRole("button", { name: "Remove Avery" }),
   ).not.toBeInTheDocument();
   expect(send()).toBeDisabled();
+});
+
+it("offers Discard once an unconfirmed first send is too old to retry", async () => {
+  const t = setup();
+  t.publish.mockRejectedValueOnce(new Error("Receipt lost"));
+  const first = t.create();
+  const page = t.mount(first);
+  await t.compose();
+  await t.user.click(send());
+  await screen.findByRole("alert");
+  await waitFor(() =>
+    expect(t.records().find((item) => item.recovery)?.delivery).toBe("unknown"),
+  );
+  page.unmount();
+  first.dispose();
+  // The desktop host refuses a resend past the relay's age limit when the
+  // event cannot be read back.
+  t.publish.mockRejectedValue(new PublishRejected(OLD_EVENT_NOT_FOUND));
+  const second = t.create();
+  const resumed = t.mount(second);
+  await t.user.click(await screen.findByRole("button", { name: "Retry send" }));
+  await t.user.click(await screen.findByRole("button", { name: "Discard" }));
+  await waitFor(() =>
+    expect(t.records().some((item) => item.recovery)).toBe(false),
+  );
+  expect(screen.getByRole("combobox")).toBeEnabled();
+  expect(screen.getByRole("textbox")).toHaveProperty("value", "");
+  expect(
+    screen.queryByRole("button", { name: "Retry send" }),
+  ).not.toBeInTheDocument();
+  resumed.unmount();
+  second.dispose();
+  t.mount(t.create());
+  await waitFor(() => expect(screen.getByRole("combobox")).toBeEnabled());
+  expect(
+    screen.queryByRole("button", { name: "Remove Avery" }),
+  ).not.toBeInTheDocument();
 });
 
 it("removing a failed operation in Diagnostics unlocks the preserved draft on reopening", async () => {

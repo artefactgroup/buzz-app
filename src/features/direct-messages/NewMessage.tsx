@@ -36,6 +36,7 @@ import {
   type AttachmentDraft,
 } from "../messages/attachment-draft";
 import { MessageComposer } from "../messages/MessageComposer";
+import { TOO_OLD_TO_RETRY, tooOldToRetry } from "../messages/delivery";
 import {
   hasDraftContent,
   mentionDraft,
@@ -328,6 +329,13 @@ export function NewMessage({
   const failed =
     pending && session.directMessages.delivery(pending.id) === "failed";
   const locked = !ready || !!busy || (!!pending && !failed);
+  // Past the relay's age limit an unconfirmed send can be neither confirmed
+  // nor resent, so Retry would refuse it forever; only removing it is left.
+  const record =
+    pending && operations.find((item) => item.event.id === pending.id);
+  const stale =
+    !!record &&
+    tooOldToRetry({ delivery: record.delivery, deliveryError: record.error });
   const keeping = { session, scope, channel: draftChannel };
   // Attaching saves no text, so files alone get a record of their own, or
   // Drafts & sent would not list the draft.
@@ -685,6 +693,29 @@ export function NewMessage({
       if (attempt.current === controller) attempt.current = null;
     }
   }
+  async function discard() {
+    if (!pending || !record?.recovery) return;
+    try {
+      await outbox?.dismiss(pending.id, record.recovery);
+    } catch (reason) {
+      setError(
+        reason instanceof Error
+          ? reason.message
+          : "Could not discard the message. Try again.",
+      );
+      return;
+    }
+    clearView(
+      scope,
+      draftKey,
+      `${draftKey}:files`,
+      "direct-message:pending",
+      "direct-message:recipients",
+      NEW_MESSAGE_DRAFT_FOR,
+    );
+    setError("");
+    retire(pending.id);
+  }
   const existing = useMemo(() => {
     if (!recipients.length || !session.viewer) return undefined;
     const agents = new Set(
@@ -804,7 +835,8 @@ export function NewMessage({
             Starting direct messages is unavailable on this connection.
           </p>
         )}
-        {pending && !failed && !busy && !error && (
+        {stale && !busy && !error && <p role="status">{TOO_OLD_TO_RETRY}</p>}
+        {pending && !failed && !stale && !busy && !error && (
           <Button
             type="button"
             onClick={() => pending && void send(pending.draft)}
@@ -815,7 +847,7 @@ export function NewMessage({
         {error && (
           <div role="alert">
             <p>{error}</p>
-            {pending && !failed && (
+            {pending && !failed && !stale && (
               <Button
                 type="button"
                 disabled={!!busy}
@@ -825,6 +857,11 @@ export function NewMessage({
               </Button>
             )}
           </div>
+        )}
+        {stale && !busy && (
+          <Button type="button" onClick={() => void discard()}>
+            Discard
+          </Button>
         )}
       </div>
       <DraftMentionRoster.Provider value={roster}>
