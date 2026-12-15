@@ -433,6 +433,24 @@ it("names a pasted pull request link by its repository and number, then the titl
   );
 });
 
+it("names a pasted link to a pull request's changes as the pull request", async () => {
+  const { links, github } = renderers();
+  const raw = "https://github.com/block/buzz-app/pull/8/changes";
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(
+      async () =>
+        new Response(JSON.stringify({ title: "Fix the lab", state: "open" })),
+    ),
+  );
+  pasted([links, github], raw);
+  const anchor = screen.getByRole("link", { name: "buzz-app#8" });
+  expect(anchor).toHaveAttribute("href", raw);
+  await waitFor(() =>
+    expect(anchor).toHaveAccessibleName("buzz-app#8 · Fix the lab"),
+  );
+});
+
 it("names a pasted issue link by its repository and number, then the title read with its state", async () => {
   const { links, github } = renderers();
   const raw = "https://github.com/block/buzz-app/issues/12";

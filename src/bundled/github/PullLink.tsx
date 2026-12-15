@@ -22,6 +22,11 @@ import type { PullStates } from "./pull-states";
 import { parseGitHubReference } from "./references";
 import styles from "./GitHub.module.css";
 
+// A pull request's changes page is the same link to a reader, so it is named
+// as the pull request.
+const changesPage =
+  /^(https:\/\/github\.com\/[^/?#]+\/[^/?#]+\/pull\/[^/?#]+)\/changes\/?(?=[?#]|$)/;
+
 /** A pull request or issue link in a message: the Links label with its state
  * as its icon, in place of the GitHub logo, and a pasted link named by its
  * repository, number and title. */
@@ -38,7 +43,7 @@ export function PullLink({ url, states }: { url: string; states: PullStates }) {
   );
   const read = useSyncExternalStore(subscribe, () => states.get(identity));
   const state = typeof read === "object" ? read : undefined;
-  const reference = parseGitHubReference(url);
+  const reference = parseGitHubReference(url.replace(changesPage, "$1"));
   const issue = reference?.kind === "issue";
   // The plain pull request or issue glyph until read, and when it can't be,
   // so the icon doesn't swap when the state arrives. An issue's shows why it
