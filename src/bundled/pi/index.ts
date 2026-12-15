@@ -33,7 +33,7 @@ export const apply: PluginModule["apply"] = (ctx) => {
       agents.conversationReads?.(key) ??
       ownerReads(agents.relay(key), pubkeyOf(key)),
     (key, signal) => agents.core(key, signal),
-    () => agents.tools(),
+    (key) => agents.tools(key),
     repositoriesContext,
     (key) => agents.handle(key),
     async (agent, session, event, input) => {

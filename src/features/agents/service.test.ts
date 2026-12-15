@@ -20161,6 +20161,7 @@ it("adds plugins' tools to every session, each name once", async () => {
     { ...tool, inputSchema: { type: "object", default: 1n } },
     { ...tool, name: "owner_channel_list" },
     { ...tool, name: "owner_message_list" },
+    { ...tool, when: true as never },
   ])
     expect(() => tasks.agents.addTool(bad)).toThrow(/Agent tools need/);
   expect(service.tools()).toHaveLength(1);
@@ -20175,6 +20176,34 @@ it("adds plugins' tools to every session, each name once", async () => {
     { name: "notes_add", pluginId: "example" },
     { name: "tasks_create", pluginId: "buzz.tasks" },
   ]);
+});
+
+it("lists and calls an added tool only for the agents its when accepts", async () => {
+  const { service, ctx } = await setup();
+  const add = (plugin: string, name: string, agentName: string) =>
+    ctx
+      .extend({
+        pluginOwner: Object.freeze({ id: plugin, revision: "bundled" }),
+      })
+      .agents.addTool({
+        name,
+        description: "Does it.",
+        inputSchema: { type: "object" },
+        when: (agent) => agent.name === agentName,
+        call: async () => name,
+      });
+  add("buzz.crm", "crm_account_owner", "Echo");
+  add("buzz.helpdesk", "helpdesk_ticket", "Desk");
+  const agent = await service.create({ type: "example/echo", name: "Echo" });
+  const added = service.tools(agent.key);
+  expect(added.map(({ name }) => name)).toEqual(["crm_account_owner"]);
+  const client = {} as BuzzClient;
+  expect(
+    await callSessionTool(client, {}, "crm_account_owner", {}, added),
+  ).toBe("crm_account_owner");
+  await expect(
+    callSessionTool(client, {}, "helpdesk_ticket", {}, added),
+  ).rejects.toThrow("No tool helpdesk_ticket");
 });
 
 it("reserves a tool name while its plugin is still starting", async () => {

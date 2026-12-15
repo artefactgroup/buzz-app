@@ -26,7 +26,7 @@ export type ExternalBridgeDeps = Readonly<{
   agent(key: AgentKey): Agent | undefined;
   subscribe(listener: () => void): () => void;
   types(): readonly RegisteredAgentType[];
-  tools(): readonly AddedTool[];
+  tools(key: AgentKey): readonly AddedTool[];
 }>;
 
 /** Authorizes and bridges a local desktop MCP server for an external client acting as an agent. */
@@ -149,7 +149,7 @@ export async function connectExternalAgent(
         return (message) => {
           check();
           return respondExternal(client, message, connected, scopes, () =>
-            deps.tools(),
+            deps.tools(key),
           );
         };
       },

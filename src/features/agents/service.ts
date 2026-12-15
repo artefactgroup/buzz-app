@@ -319,7 +319,11 @@ import {
 } from "./auto-resume";
 import { AttentionSources, type AttentionProducer } from "./attention-sources";
 import type { ImportedAttention } from "./snapshot-attention";
-import { type AddedTool, BUZZ_SESSION } from "../../buzz-mcp/session-tools";
+import {
+  type AddedTool,
+  BUZZ_SESSION,
+  toolsFor,
+} from "../../buzz-mcp/session-tools";
 import { nameSoloChat } from "./solo-chat-name";
 import { visibleTeams } from "./visible-teams";
 import {
@@ -2617,7 +2621,8 @@ export class AgentsService extends Service implements Agents {
       !tool.description ||
       tool.inputSchema?.type !== "object" ||
       !serializable(tool.inputSchema) ||
-      typeof tool.call !== "function"
+      typeof tool.call !== "function" ||
+      (tool.when !== undefined && typeof tool.when !== "function")
     )
       throw new Error(
         "Agent tools need a lowercase name no Buzz tool has, a description, a JSON object inputSchema and call",
@@ -3057,8 +3062,8 @@ export class AgentsService extends Service implements Agents {
       sources.stop();
     };
   }
-  tools = () => {
-    const tools = this.addedTools.snapshot();
+  tools = (agent?: AgentKey) => {
+    const tools = agent ? this.toolsOf(agent) : this.addedTools.snapshot();
     if (!this.supportsMessageDelivery()) return tools;
     for (const tool of tools) {
       if (messageQueues.has(tool)) continue;
@@ -3086,6 +3091,10 @@ export class AgentsService extends Service implements Agents {
     }
     return tools;
   };
+
+  private toolsOf(key: AgentKey) {
+    return toolsFor(this.addedTools.snapshot(), this.agent(key));
+  }
 
   private supportsMessageDelivery() {
     return (
@@ -3262,7 +3271,7 @@ export class AgentsService extends Service implements Agents {
     relay: (key) => this.relay(key),
     reads: (key) => this.conversationReads(key),
     core: (key) => this.core(key),
-    added: () => this.tools(),
+    added: (key) => this.tools(key),
     repositories: repositoriesContext,
   });
   readonly ui: NonNullable<Agents["ui"]> = Object.freeze({
@@ -3272,6 +3281,7 @@ export class AgentsService extends Service implements Agents {
     useOpenTranscript,
   });
   readonly supportsGuardedWake = true as const;
+  readonly supportsToolWhen = true as const;
   canDeliverMention(key: AgentKey): boolean {
     return !!this.ready(key) && runnersOf(this).runs(key);
   }
@@ -3692,7 +3702,7 @@ export class AgentsService extends Service implements Agents {
         agent: (target) => this.agent(target),
         subscribe: (listener) => this.subscribe(listener),
         types: () => this.types(),
-        tools: () => this.addedTools.snapshot(),
+        tools: (target) => this.toolsOf(target),
       },
       key,
       signal,

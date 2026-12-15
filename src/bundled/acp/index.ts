@@ -31,7 +31,7 @@ export const apply: PluginModule["apply"] = (ctx) => {
     host,
     agents.relay,
     (pubkey, signal) => agents.core(pubkey, signal),
-    () => agents.tools(),
+    (key) => agents.tools(key),
     cache,
     localStorage,
     agents.storage,

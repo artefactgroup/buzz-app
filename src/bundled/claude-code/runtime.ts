@@ -44,6 +44,7 @@ import {
   type AddedTool,
   addedKey,
   sessionHint,
+  toolsFor,
   turnNote,
   isFinalMessage,
 } from "../../buzz-mcp/session-tools";
@@ -418,15 +419,22 @@ export class ClaudeRuntime {
       reads,
     );
   }
+  private readonly spareTools = () => toolsFor(this.added(), undefined);
   /** One process started ahead of need, for any agent's next new conversation. */
   private readonly spare = new Spare(
     // Started ahead of need, it never stops a conversation to make room.
     (id, options) => this.spawn(id, agentEnv(id, options)),
     (_conversation, message) =>
-      respond(undefined, {}, message, this.added(), listing(this.added())),
+      respond(
+        undefined,
+        {},
+        message,
+        this.spareTools(),
+        listing(this.spareTools()),
+      ),
     undefined,
     // A spare started with old credentials is not handed over either.
-    () => JSON.stringify([addedKey(this.added()), this.credentials]),
+    () => JSON.stringify([addedKey(this.spareTools()), this.credentials]),
     async () => {
       const check = this.checks().inheritedHeaders;
       if (!check) throw new Error("No headers check here");
@@ -458,8 +466,11 @@ export class ClaudeRuntime {
       raw: unknown,
       remote?: boolean,
     ) => Config = config,
-    /** The tools plugins add to every session now. */
-    private readonly added: () => readonly AddedTool[] = () => [],
+    /** The tools plugins add to the agent's sessions now; with no agent,
+     * every tool. */
+    private readonly added: (
+      agent?: AgentKey,
+    ) => readonly AddedTool[] = () => [],
     /** Desktop-local repository instructions; standalone hosts keep their own layout. */
     private readonly repositories: (scope: string | undefined) => string = () =>
       "",
@@ -2493,8 +2504,8 @@ export class ClaudeRuntime {
           client,
           context,
           message,
-          this.added(),
-          listing(this.added()),
+          this.added(agent),
+          listing(this.added(agent)),
         );
         const call = message as {
           method?: string;
@@ -2514,14 +2525,16 @@ export class ClaudeRuntime {
     entry.sessions = new AgentSessions({
       spawn: (id, options) => this.spawn(id, agentEnv(id, options, agent)),
       room: () => this.room(),
-      // The spare has no agent's own variables: an agent with its own, or
-      // whose list can't be read, starts fresh. Checked at each handover.
+      // The spare has no agent's own variables or tools: an agent with its
+      // own, or whose list can't be read, starts fresh. Checked at each
+      // handover.
       ...(!this.target
         ? {
             spare: {
               take: async (where: Parameters<Spare["take"]>[0]) =>
                 (await hasOwnEnv(agent)) === false &&
-                !mcpOf(entry.config, entry.handle)
+                !mcpOf(entry.config, entry.handle) &&
+                addedKey(this.added(agent)) === addedKey(this.spareTools())
                   ? this.spare.take(where)
                   : undefined,
             },
@@ -2597,7 +2610,7 @@ export class ClaudeRuntime {
           entry.team,
           entry.name,
           entry.memory,
-          addedKey(this.added()),
+          addedKey(this.added(agent)),
           this.credentials,
         ]),
       // A change gives the session the new prompt at its next turn.

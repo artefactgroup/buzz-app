@@ -138,8 +138,8 @@ type Sources = Readonly<{
   relay(key: AgentKey): RelayData | undefined;
   reads?(key: AgentKey): AgentReads | undefined;
   core(key: AgentKey): Promise<string | null | undefined>;
-  /** The tools plugins add to every session now. */
-  added(): readonly AddedTool[];
+  /** The tools plugins add to the agent's sessions now. */
+  added(key: AgentKey): readonly AddedTool[];
   /** The repositories folder section for a relay's partition. */
   repositories(partition: string | undefined): string;
 }>;
@@ -536,7 +536,7 @@ export function harnessKit(sources: Sources): HarnessKit {
             },
           });
         };
-        const added = sources.added();
+        const added = sources.added(agent.key);
         return respond(client, context, message, added, {
           instructions: sessionHint(added),
         });

@@ -754,8 +754,10 @@ export class CodexRuntime {
       raw: unknown,
       remote?: boolean,
     ) => Config = config,
-    /** The tools plugins add to every thread now. */
-    private readonly added: () => readonly AddedTool[] = () => [],
+    /** The tools plugins add to the agent's threads now. */
+    private readonly added: (
+      agent: AgentKey,
+    ) => readonly AddedTool[] = () => [],
     /** Desktop-local repository instructions; standalone hosts keep their own layout. */
     private readonly repositories: (scope: string | undefined) => string = () =>
       "",
@@ -3555,7 +3557,7 @@ export class CodexRuntime {
         {
           ...params,
           ephemeral: true,
-          dynamicTools: dynamicTools(this.added()),
+          dynamicTools: dynamicTools(this.added(agent.key)),
         },
       );
       once.threadId = started.thread.id;
@@ -4036,7 +4038,9 @@ export class CodexRuntime {
     if (
       !turn ||
       call.namespace !== "buzz" ||
-      !sessionTools(this.added()).some((tool) => tool.name === call.tool)
+      !sessionTools(
+        this.added((active?.reply ?? (once as Once)).agent.key),
+      ).some((tool) => tool.name === call.tool)
     )
       throw new Error("No active Buzz tool for this thread and turn");
     const signal = active
@@ -4168,7 +4172,7 @@ export class CodexRuntime {
       context,
       call.tool,
       args,
-      this.added(),
+      this.added(agent.key),
     ).catch((error) => {
       if (final)
         for (const taken of settling)
@@ -4657,7 +4661,7 @@ export class CodexRuntime {
     try {
       // Resume restores the thread's tools, so one started with other added
       // tools starts fresh.
-      const added = this.added();
+      const added = this.added(agent.key);
       const tools = addedKey(added);
       const same =
         existing?.workspace === workspace && (existing.tools ?? "") === tools;

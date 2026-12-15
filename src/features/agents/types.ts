@@ -1793,7 +1793,8 @@ export type Agents = {
     slug: string,
     expected: string,
   ): Promise<MemoryDelete>;
-  /** Adds a tool to every agent session in the app, beside the Buzz tools.
+  /** Adds a tool to every agent session in the app, or to those of the
+   * agents its `when` accepts, beside the Buzz tools.
    * The tool acts as the agent, like the rest of a trusted plugin's code
    * acts as its owner. A session lists
    * the tools there are when it starts, and one that cannot take a changed
@@ -1803,8 +1804,12 @@ export type Agents = {
   readonly messageDelivery?: AgentMessageDelivery | undefined;
   /** A provider keeps the resolver and shares only its operation descriptor. */
   createToolOperation(id: string): AgentToolProvider;
-  /** The tools active plugins add now. A name is only ever one plugin's. */
-  tools(): readonly AddedTool[];
+  /** The tools active plugins add now. A name is only ever one plugin's.
+   * Given an agent, only those it gets, as `AddedTool.when` decides. */
+  tools(agent?: AgentKey): readonly AddedTool[];
+  /** Check `=== true` before relying on `AddedTool.when`: older hosts ignore
+   * it and list the tool to every agent. */
+  readonly supportsToolWhen?: true;
   /** Adds standing instructions to every turn of the agents this copy of the
    * app runs, or of those `when` accepts, while the plugin is on. Each turn
    * shows them in a `<plugin-instructions>` section that names the plugin. */

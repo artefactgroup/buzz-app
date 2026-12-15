@@ -144,6 +144,15 @@ if (typeof ctx.notifications?.dockBadge === "function") {
 ```
 Agent tool names match `/^[a-z][a-z0-9_]{0,63}$/` and are unique across plugins; prefix them with your plugin. Changing a tool's name, description or schema restarts some agent sessions. `addInstructions` text is sent on every turn, so keep it short.
 
+An added tool's `when(agent)` gives it only to the agents it answers `true`
+for: other agents' sessions neither list nor call it. The host asks again as
+each turn starts and each call arrives: once it answers false, calls are
+refused at once and the next turn no longer lists the tool; once true, the
+next turn lists it. A `when` that throws hides only that tool. Check
+`ctx.agents.supportsToolWhen === true` before relying on it. Older hosts
+ignore `when` and list the tool to every agent, so keep checking the caller
+in `call`.
+
 Check `ctx.agents.supportsGuardedWake === true` before passing a third
 argument to `wake`: `{ current, signal? }`. The host calls `current()` and
 checks the signal when it admits the wake and again just before it hands the

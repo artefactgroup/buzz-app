@@ -267,8 +267,10 @@ export class AcpRuntime {
     private readonly relay: (key: AgentKey) => RelayData | undefined,
     /** The agent's `core` memory as the host keeps it (`Agents.core`). */
     private readonly core: Agents["core"],
-    /** The tools plugins add to every session now. */
-    private readonly added: () => readonly AddedTool[] = () => [],
+    /** The tools plugins add to the agent's sessions now. */
+    private readonly added: (
+      agent: AgentKey,
+    ) => readonly AddedTool[] = () => [],
     /** Each launch's models, fed by its sessions' option state. */
     private readonly cache?: ModelCache,
     /** Where saved conversations are kept on this device. */
@@ -1019,13 +1021,13 @@ export class AcpRuntime {
           }),
         };
       const context = place?.context ?? {};
-      return respond(client, context, message, this.added());
+      return respond(client, context, message, this.added(agent));
     };
     const snap = (): Snap => ({
       config: entry.config,
       team: entry.team,
       ...(entry.name ? { name: entry.name } : {}),
-      added: addedKey(this.added()),
+      added: addedKey(this.added(agent)),
       ...(entry.syncedModel ? { syncedModel: true } : {}),
       saved: entry.saved,
       mcp: JSON.stringify([

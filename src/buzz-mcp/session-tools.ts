@@ -13,6 +13,7 @@ import {
   pluginInstructions,
 } from "../features/agent-harness/plugin-instructions";
 import type { AgentHandle } from "../features/agents/service";
+import type { Agent } from "../features/agents/types";
 import {
   ATTENTION_TOOLS,
   callAttentionTool,
@@ -41,15 +42,24 @@ import {
   type Tool,
 } from "./tools";
 
-/** A tool a plugin adds to every agent session in the app, listed after
- * the Buzz tools under the same server and loaded on search. Its name should
- * start with its plugin's, as `notes_get` does; no two tools share one. */
+/** A tool a plugin adds to every agent session in the app, or to those of
+ * the agents `when` accepts, listed after the Buzz tools under the same server
+ * and loaded on search. Its name should start with its plugin's, as
+ * `notes_get` does; no two tools share one. */
 export type AddedTool = Readonly<{
   name: string;
   description: string;
   inputSchema: Readonly<Record<string, unknown>>;
   /** A provider operation checked with these exact tool arguments. */
   operation?: AgentToolOperation;
+  /** Whether the agent's sessions list the tool and may call it; absent,
+   * every agent's do. Asked as each turn starts and each call arrives: once it
+   * answers false, calls are refused at once and the next turn no longer lists
+   * the tool; once true, the next turn lists it. A `when` that throws or
+   * answers anything but true hides only this tool. Hosts without
+   * `ctx.agents.supportsToolWhen` ignore it, so keep checking the caller in
+   * `call`. */
+  when?: (agent: Agent) => boolean;
   /** Runs as the agent in `context`. Use `client.signal` to cancel waits and
    * check it before external writes. A throw is a tool error for the agent. */
   call(
@@ -79,6 +89,23 @@ export const BUZZ_SESSION: BuzzSession = Object.freeze({
     ...BESTIE_TOOLS,
   ],
 });
+
+/** The added tools `agent` gets: those without `when`, and those whose
+ * `when` answers true for it. With no agent, only those without `when`. */
+export const toolsFor = <Added extends AddedTool>(
+  added: readonly Added[],
+  agent: Agent | undefined,
+) =>
+  added.filter((tool) => {
+    if (!tool.when) return true;
+    if (!agent) return false;
+    try {
+      return tool.when(agent) === true;
+    } catch (error) {
+      console.warn("Agent tool failed to match", tool.name, error);
+      return false;
+    }
+  });
 
 const listed = ({ name, description, inputSchema }: AddedTool): Listed => ({
   name,

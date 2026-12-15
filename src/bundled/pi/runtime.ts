@@ -340,8 +340,10 @@ export class PiRuntime {
     private readonly reads: (key: AgentKey) => AgentReads | undefined,
     /** The agent's `core` memory as the host keeps it (`Agents.core`). */
     private readonly core: Agents["core"],
-    /** The tools plugins add to every conversation now. */
-    private readonly added: () => readonly AddedTool[] = () => [],
+    /** The tools plugins add to the agent's conversations now. */
+    private readonly added: (
+      agent: AgentKey,
+    ) => readonly AddedTool[] = () => [],
     /** Desktop-local repository instructions; standalone hosts keep their own layout. */
     private readonly repositories: (scope: string | undefined) => string = () =>
       "",
@@ -1428,7 +1430,7 @@ export class PiRuntime {
         call.context,
         call.name,
         call.arguments,
-        this.added(),
+        this.added(call.agent),
       );
       const final = isFinalMessage(call.name, call.arguments);
       // A run spanning destinations ends once each has its final reply.
@@ -1785,8 +1787,8 @@ export class PiRuntime {
         ...(tokens && { compactAt: tokens }),
         // Whichever host runs the agent fills in its tools' credential.
         ...(handle && { as: { pubkey: handle.pubkey, relay: handle.relay } }),
-        tools: sessionTools(this.added()),
-        hint: sessionHint(this.added()),
+        tools: sessionTools(this.added(agent)),
+        hint: sessionHint(this.added(agent)),
         ...(mcp && { mcp }),
       },
     );

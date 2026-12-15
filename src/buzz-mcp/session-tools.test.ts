@@ -8,9 +8,11 @@ import {
   addedKey,
   sessionHint,
   sessionTools,
+  toolsFor,
 } from "./session-tools";
 import { TOOL_TITLES, toolTitle } from "./tool-titles";
 import type { ProtectionAction } from "../features/agent-protection/service";
+import type { Agent } from "../features/agents/types";
 import {
   createToolOperation,
   nativeToolClient,
@@ -21,6 +23,29 @@ const tool = (name: string, description = "Does it."): AddedTool => ({
   description,
   inputSchema: { type: "object" },
   call: async () => "done",
+});
+
+it("hides only the tool whose when throws, and every tool with when from no agent", () => {
+  const added = [
+    tool("notes_add"),
+    {
+      ...tool("crm_account_owner"),
+      when: (each: Agent) => each.type === "crm",
+    },
+    {
+      ...tool("tasks_create"),
+      when: () => {
+        throw new Error("broken");
+      },
+    },
+  ];
+  const names = (each: Agent | undefined) =>
+    toolsFor(added, each).map(({ name }) => name);
+  expect(names({ key: "crm-agent", type: "crm" } as Agent)).toEqual([
+    "notes_add",
+    "crm_account_owner",
+  ]);
+  expect(names(undefined)).toEqual(["notes_add"]);
 });
 
 it("keys the added tools whatever order plugins started in", () => {
