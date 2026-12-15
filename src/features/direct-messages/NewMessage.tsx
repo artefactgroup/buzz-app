@@ -695,6 +695,8 @@ export function NewMessage({
   }
   async function discard() {
     if (!pending || !record?.recovery) return;
+    // Without a saved draft, the recovered text shown is its only copy.
+    const saved = readView<unknown>(scope, draftKey, null) !== null;
     try {
       await outbox?.dismiss(pending.id, record.recovery);
     } catch (reason) {
@@ -708,6 +710,7 @@ export function NewMessage({
     setError("");
     // Only the send goes. Its draft stays editable, with any edits made
     // since, to send anew if it is not in the conversation.
+    if (!saved) return;
     setRestoredDraft(undefined);
     setDraftRevision((revision) => revision + 1);
   }
