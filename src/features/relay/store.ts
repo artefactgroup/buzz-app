@@ -5116,18 +5116,16 @@ export function createChannelStore(
     for (const state of windows.values()) {
       if (disposed || generation !== epoch) return;
       if (!authorized(state.channelId)) continue;
-      const ids = new Set([
-        ...state.events.map((event) => event.id),
-        ...state.traffic.keys(),
-      ]);
+      const ids = new Set(state.events.map((event) => event.id));
       const incomingIds = new Set<string>();
       const held = (id: string) => ids.has(id) || incomingIds.has(id);
+      const shown = (id: string) => held(id) || state.traffic.has(id);
       const incoming: RelayEvent[] = [];
       let changed = true;
       while (changed && incomingIds.size < events.length) {
         changed = false;
         for (const event of events) {
-          if (held(event.id) || !reaches(event, state.channelId, held))
+          if (held(event.id) || !reaches(event, state.channelId, shown))
             continue;
           // Rows above a detached segment would show past its gap.
           if (

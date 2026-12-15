@@ -738,6 +738,38 @@ it("a reconnect catch-up head newer than every loaded row pages back until it re
   }
 });
 
+it("a row that arrived live before its channel first opened still anchors a reconnect catch-up", async () => {
+  // The live row seeds the window's traffic; the head read repeating it must
+  // still hold it as a row a catch-up has to reach.
+  const h = reconnectHarness();
+  try {
+    const seen = message(h.alice, "c", "seen", 10),
+      between = message(h.alice, "c", "between", 20),
+      missed = message(h.alice, "c", "missed", 30);
+    await h.list();
+    h.live.state({ status: "connected", routes: [] });
+    h.live.established("c");
+    h.live.receive([seen]);
+    await flush();
+    await h.open(seen);
+    await h.dropAndReplay([]);
+    h.read().respond(h.page("head", [missed], missed));
+    await flush();
+    expect(h.rows()).toEqual([seen.id, missed.id]);
+    const older = h.read();
+    expect(older.filters[0]).toMatchObject({
+      until: 30,
+      before_id: missed.id,
+    });
+    older.respond(h.page(h.cursor(missed), [between, seen], seen));
+    await flush();
+    expect(h.rows()).toEqual([seen.id, between.id, missed.id]);
+    expect(h.window().freshness).toBe("verified");
+  } finally {
+    h.owner.dispose();
+  }
+});
+
 it("a reconnect catch-up that never reaches a loaded row drops it and continues from its last page", async () => {
   const h = reconnectHarness();
   try {
