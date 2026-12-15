@@ -334,7 +334,7 @@ export function NewMessage({
   const record =
     pending && operations.find((item) => item.event.id === pending.id);
   const stale =
-    !!record &&
+    record?.delivery === "unknown" &&
     tooOldToRetry({ delivery: record.delivery, deliveryError: record.error });
   const keeping = { session, scope, channel: draftChannel };
   // Attaching saves no text, so files alone get a record of their own, or
@@ -890,6 +890,7 @@ export function NewMessage({
               !!busy ||
               !recipients.length ||
               typed ||
+              stale ||
               !session.directMessages.available,
             submit: (
               draft,

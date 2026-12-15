@@ -466,7 +466,10 @@ it("offers Discard once an unconfirmed first send is too old to retry", async ()
     .mockImplementation(() => {
       throw new Error("Storage unavailable");
     });
-  await t.user.click(await screen.findByRole("button", { name: "Discard" }));
+  const discard = await screen.findByRole("button", { name: "Discard" });
+  // Send would retry the same refused event, so only Discard is offered.
+  expect(send()).toBeDisabled();
+  await t.user.click(discard);
   await screen.findByText("Storage unavailable");
   expect(t.records().some((item) => item.recovery)).toBe(true);
   remove.mockRestore();
@@ -485,6 +488,25 @@ it("offers Discard once an unconfirmed first send is too old to retry", async ()
   await waitFor(() => expect(screen.getByRole("combobox")).toBeEnabled());
   expect(
     screen.queryByRole("button", { name: "Remove Avery" }),
+  ).not.toBeInTheDocument();
+});
+
+it("keeps a failed send editable without Discard once its retry is too old", async () => {
+  const t = setup();
+  t.publish.mockRejectedValueOnce(new PublishRejected("Not sent"));
+  t.mount(t.create());
+  await t.compose();
+  await t.user.click(send());
+  await waitFor(() =>
+    expect(t.records().find((item) => item.recovery)?.delivery).toBe("failed"),
+  );
+  t.publish.mockRejectedValue(new PublishRejected(OLD_EVENT_NOT_FOUND));
+  await t.user.click(send());
+  await screen.findByText(OLD_EVENT_NOT_FOUND, { exact: false });
+  // To stays editable, so Discard could clear another recipient's draft.
+  expect(screen.getByRole("button", { name: "Remove Avery" })).toBeEnabled();
+  expect(
+    screen.queryByRole("button", { name: "Discard" }),
   ).not.toBeInTheDocument();
 });
 
