@@ -33,9 +33,15 @@ import type { SidebarCardBodyProps } from "../../src/features/channel-navigation
 import type { PanelProps } from "../../src/features/panels/service";
 import type { NotificationInput } from "../../src/features/notifications/service";
 
+const fixtureBuilds = [
+  { id: "main", label: "main", status: "Passing" },
+  { id: "release", label: "release/1.2", status: "Failing" },
+  { id: "docs", label: "docs-refresh", status: "Passing" },
+];
+
 /** A card body that offers "Edit filter…" from its header's menu. */
-function MenuCardFixture({ setMenuActions }: SidebarCardBodyProps) {
-  const [filter, setFilter] = useState("Everything");
+function MenuCardFixture({ Row, setMenuActions }: SidebarCardBodyProps) {
+  const [failingOnly, setFailingOnly] = useState(false);
   const [editing, setEditing] = useState(false);
   useEffect(() => {
     setMenuActions?.([
@@ -45,7 +51,22 @@ function MenuCardFixture({ setMenuActions }: SidebarCardBodyProps) {
   }, [setMenuActions]);
   return (
     <>
-      <p>Showing: {filter}</p>
+      <p>Showing: {failingOnly ? "Failing only" : "All builds"}</p>
+      {fixtureBuilds
+        .filter((build) => !failingOnly || build.status === "Failing")
+        .map((build) => (
+          <Row
+            key={build.id}
+            label={build.label}
+            trailing={build.status}
+            destination={{
+              version: 1,
+              kind: "page",
+              pluginId: "buzz.channels",
+              pageId: "channels",
+            }}
+          />
+        ))}
       <Dialog
         open={editing}
         onOpenChange={setEditing}
@@ -53,15 +74,15 @@ function MenuCardFixture({ setMenuActions }: SidebarCardBodyProps) {
         actions={
           <Button
             onClick={() => {
-              setFilter("Unread only");
+              setFailingOnly(true);
               setEditing(false);
             }}
           >
-            Unread only
+            Failing only
           </Button>
         }
       >
-        <p>Choose what this card shows.</p>
+        <p>Choose which builds this card shows.</p>
       </Dialog>
     </>
   );
@@ -522,8 +543,8 @@ export const fixturePlugins: readonly BundledPlugin[] = [
           });
         if (window.fixtureMenuCard)
           ctx.reflect.get("sidebarSections")?.registerCard?.({
-            id: "filtered",
-            title: "Filtered",
+            id: "builds",
+            title: "Builds",
             component: MenuCardFixture,
           });
         if (window.fixtureUnpaddedCards) {

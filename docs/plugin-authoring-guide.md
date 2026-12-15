@@ -1011,12 +1011,12 @@ tokens. A card is as tall as its body up to a limit, and a taller body
 scrolls inside the card.
 
 When `sidebarSections.cardMenuActions === true`, the body also gets
-`setMenuActions(actions)`. Each action (`id`, `label`, `icon?`, `onSelect`)
-shows in the card header's More actions menu, in list order, after Buzz's own
-Move up and Move down; the menu shows even on a card that can't move. Ids
-start with a lowercase letter or digit, then use lowercase letters, digits,
-`.`, `_` and `-`, and must be unique; `icon` is a React element. An open
-menu shows each new list at once. Call it from an effect, and clear the
+`setMenuActions(actions)`. Each action describes an item (`id`, `label`,
+`onSelect`), and Buzz draws it as one of its own items in the card header's
+More actions menu, in list order, after Move up and Move down; the menu shows
+even on a card that can't move. Ids start with a lowercase letter or digit,
+then use lowercase letters, digits, `.`, `_` and `-`, and must be unique. An
+open menu shows each new list at once. Call it from an effect, and clear the
 items with `[]` in that effect's cleanup so they leave with the component
 that set them:
 

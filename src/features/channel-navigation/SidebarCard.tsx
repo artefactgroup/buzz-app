@@ -12,11 +12,7 @@ import {
 } from "react";
 import { Button } from "../../shared/design-system/ui/Button";
 import { IconButton } from "../../shared/design-system/ui/IconButton";
-import {
-  MenuIcon,
-  MenuItem,
-  MenuSeparator,
-} from "../../shared/design-system/ui/Menu";
+import { MenuItem, MenuSeparator } from "../../shared/design-system/ui/Menu";
 import { SpringLoadedNavigationItem } from "./SpringLoadedNavigationItem";
 import { OwnedContribution } from "../../plugins/OwnedContribution";
 import styles from "../../bundled/channels/Channels.module.css";
@@ -337,7 +333,6 @@ function CardContents({
                 run(() => action.onSelect());
               }}
             >
-              {action.icon && <MenuIcon>{action.icon}</MenuIcon>}
               {action.label}
             </MenuItem>
           ))}

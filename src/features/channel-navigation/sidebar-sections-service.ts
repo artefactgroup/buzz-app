@@ -3,12 +3,7 @@ import type {
   RegisteredSidebarContext,
 } from "../sidebar/contracts";
 import { Service, type Context } from "@deepseek-ai/cordis";
-import {
-  isValidElement,
-  type ComponentType,
-  type ReactElement,
-  type ReactNode,
-} from "react";
+import type { ComponentType, ReactElement, ReactNode } from "react";
 import type { OpenTarget } from "../navigation/targets";
 import { isBundledOwner } from "../../plugins/provenance";
 import type {
@@ -66,11 +61,13 @@ export type SidebarCardRowProps = Readonly<{
   destination: OpenTarget;
 }>;
 
-/** An item a card puts in its header's More actions menu. */
+/**
+ * An item a card puts in its header's More actions menu. It describes the
+ * item; Buzz draws it as one of its own menu items.
+ */
 export type SidebarCardMenuAction = Readonly<{
   id: string;
   label: string;
-  icon?: ReactElement;
   onSelect: () => void | Promise<void>;
 }>;
 
@@ -220,7 +217,6 @@ export function checkCardMenuActions(
       ids.has(action.id) ||
       typeof action.label !== "string" ||
       !action.label.trim() ||
-      (action.icon !== undefined && !isValidElement(action.icon)) ||
       typeof action.onSelect !== "function"
     )
       throw invalidMenuActions();
@@ -229,9 +225,7 @@ export function checkCardMenuActions(
 }
 
 const invalidMenuActions = () =>
-  new Error(
-    "Sidebar card menu actions need unique ids, labels and onSelect, and an icon only as a React element",
-  );
+  new Error("Sidebar card menu actions need unique ids, labels and onSelect");
 
 export class SidebarSectionsService extends Service implements SidebarSections {
   private readonly cards;

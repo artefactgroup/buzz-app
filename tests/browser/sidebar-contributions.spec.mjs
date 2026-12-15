@@ -245,11 +245,11 @@ test.describe("plugin sidebar contributions", () => {
       await openPage(page, "Messages");
 
       const card = page.locator(
-        '[data-sidebar-section="plugin:fixture.sidebar-sections/filtered"]',
+        '[data-sidebar-section="plugin:fixture.sidebar-sections/builds"]',
       );
-      await expect(card.getByText("Showing: Everything")).toBeVisible();
-      await clickSidebarHeadingAction(moreActionsButton(card, "Filtered"));
-      const menu = openMenu(page, "More actions for Filtered");
+      await expect(card.getByText("Showing: All builds")).toBeVisible();
+      await clickSidebarHeadingAction(moreActionsButton(card, "Builds"));
+      const menu = openMenu(page, "More actions for Builds");
       await menu.getByRole("menuitem", { name: "Edit filter…" }).click();
 
       // The menu closes first, so the dialog the item opens keeps focus.
@@ -260,13 +260,17 @@ test.describe("plugin sidebar contributions", () => {
           dialog.evaluate((node) => node.contains(document.activeElement)),
         )
         .toBe(true);
-      await dialog.getByRole("button", { name: "Unread only" }).click();
+      await dialog.getByRole("button", { name: "Failing only" }).click();
       await expect(dialog).toBeHidden();
-      await expect(card.getByText("Showing: Unread only")).toBeVisible();
+      await expect(card.getByText("Showing: Failing only")).toBeVisible();
+      await expect(
+        card.getByRole("button", { name: /release\/1\.2/ }),
+      ).toBeVisible();
+      await expect(card.getByRole("button", { name: /^main/ })).toHaveCount(0);
 
       // By keyboard too, and closing the dialog returns focus to the menu's
       // button.
-      const more = moreActionsButton(card, "Filtered");
+      const more = moreActionsButton(card, "Builds");
       await more.focus();
       await page.keyboard.press("Enter");
       await expect(
