@@ -695,16 +695,19 @@ export function NewMessage({
   }
   async function discard() {
     if (!pending || !record?.recovery) return;
+    // To may show other people's draft by now; that one stays.
+    const own = draftKeyFor(pending.people);
+    const shown = own === draftKey;
     try {
       // As after a send: views first, so a failed clear keeps Discard.
       clearView(
         scope,
-        draftKey,
-        `${draftKey}:files`,
+        own,
+        `${own}:files`,
         "direct-message:pending",
-        "direct-message:recipients",
-        NEW_MESSAGE_DRAFT_FOR,
+        ...(shown ? ["direct-message:recipients", NEW_MESSAGE_DRAFT_FOR] : []),
       );
+      if (!shown) clearAttachmentDraft(session, `${scope}:${own}`);
       await outbox?.dismiss(pending.id, record.recovery);
     } catch (reason) {
       setError(
@@ -715,7 +718,7 @@ export function NewMessage({
       return;
     }
     setError("");
-    retire(pending.id);
+    if (shown) retire(pending.id);
   }
   const existing = useMemo(() => {
     if (!recipients.length || !session.viewer) return undefined;
