@@ -22,8 +22,15 @@ afterEach(() => {
 function mount(
   owner: RelaySession,
   url = source,
-  metadata?: typeof dimensions,
-  thumbnail?: string,
+  {
+    metadata,
+    thumbnail,
+    preview,
+  }: {
+    metadata?: typeof dimensions | undefined;
+    thumbnail?: string;
+    preview?: string | undefined;
+  } = {},
 ) {
   return render(
     <AttachmentImage
@@ -35,6 +42,7 @@ function mount(
       }}
       source={url}
       thumbnail={thumbnail}
+      preview={preview}
     />,
   );
 }
@@ -83,10 +91,14 @@ it("keeps compact geometry through decoding and unavailable sources", async () =
   expect(view.getByRole("status")).toHaveStyle(square);
 });
 
-for (const metadata of [undefined, { width: 700, height: 900 }]) {
-  it(`retains learned geometry across media disposal with ${metadata ? "wrong" : "missing"} metadata, but still decodes pixels`, async () => {
+for (const [metadata, preview] of [
+  [undefined, undefined],
+  [{ width: 700, height: 900 }, undefined],
+  [undefined, "https://image.test/one.medium.webp"],
+] as const) {
+  it(`retains learned geometry across media disposal with ${metadata ? "wrong" : "missing"} metadata${preview ? " for a timeline copy" : ""}, but still decodes pixels`, async () => {
     const owner = session();
-    const first = mount(owner, source, metadata);
+    const first = mount(owner, source, { metadata, preview });
     const pending = decode(first);
     expect(first.getByRole("link")).not.toHaveAttribute("data-image-ready");
     await pending.release();
@@ -96,7 +108,7 @@ for (const metadata of [undefined, { width: 700, height: 900 }]) {
     });
     first.unmount();
     createMediaPreparation().dispose();
-    const next = mount(owner, source, metadata);
+    const next = mount(owner, source, { metadata, preview });
     expect(next.getByRole("link")).toHaveStyle({
       width: "360px",
       aspectRatio: "360 / 30",
@@ -105,6 +117,9 @@ for (const metadata of [undefined, { width: 700, height: 900 }]) {
     expect(next.container.querySelector("img")).toHaveStyle({
       visibility: "hidden",
     });
+    // A timeline copy that fails to decode hands over to the original,
+    // covered on its own below.
+    if (preview) return;
     const retry = decode(next);
     await retry.fail();
     expect(next.getByRole("link")).toHaveStyle({ aspectRatio: "360 / 30" });
@@ -225,7 +240,7 @@ const thumbnailOf = (view: ReturnType<typeof render>) =>
   view.container.querySelector<HTMLImageElement>("img[data-thumbnail]");
 
 it("shows the thumbnail once it loads and drops it when the original decodes", async () => {
-  const view = mount(session(), relaySource, undefined, relayThumbnail);
+  const view = mount(session(), relaySource, { thumbnail: relayThumbnail });
   const thumbnail = thumbnailOf(view);
   expect(thumbnail).toHaveAttribute("src", relayThumbnail);
   expect(thumbnail).toHaveAttribute("loading", "lazy");
@@ -264,11 +279,11 @@ it("requests no thumbnail for third-party images", () => {
 
 it("requests no thumbnail for a re-adopted original", async () => {
   const owner = session();
-  const first = mount(owner, relaySource, undefined, relayThumbnail);
+  const first = mount(owner, relaySource, { thumbnail: relayThumbnail });
   await decode(first).release();
   const original = first.container.querySelector("img");
   first.unmount();
-  const next = mount(owner, relaySource, undefined, relayThumbnail);
+  const next = mount(owner, relaySource, { thumbnail: relayThumbnail });
   expect(next.container.querySelector("img")).toBe(original);
   expect(next.container.querySelectorAll("img")).toHaveLength(1);
   expect(thumbnailOf(next)).toBeNull();

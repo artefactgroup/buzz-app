@@ -83,10 +83,10 @@ export function AttachmentImage({
   const previewFailed = useCallback(() => setFailedPreview(preview), [preview]);
   const onDecoded = useCallback(
     (dimensions: NonNullable<Attachment["dimensions"]>) => {
-      if (!source) return;
-      // The cache holds the original's size, which a timeline copy doesn't.
-      if (pixels === source)
-        rememberImageDimensions(session, source, dimensions);
+      if (!pixels) return;
+      // Keyed by the file decoded, so a timeline copy's size isn't taken for
+      // the original's.
+      rememberImageDimensions(session, pixels, dimensions);
       setDecoded({ source, session, dimensions });
     },
     [source, session, pixels],
@@ -95,7 +95,7 @@ export function AttachmentImage({
     decoded.source === source && decoded.session === session
       ? decoded.dimensions
       : undefined;
-  const knownDimensions = decodedDimensions ?? imageDimensions(session, source);
+  const knownDimensions = decodedDimensions ?? imageDimensions(session, pixels);
   const dimensions = knownDimensions ?? attachment.dimensions;
   const width = dimensions
     ? Math.min(
