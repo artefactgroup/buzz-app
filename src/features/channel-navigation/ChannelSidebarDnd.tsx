@@ -249,7 +249,11 @@ const headerOf = (id: string) => {
   );
   // A headerless body may hold a summary of its own.
   if (card?.hasAttribute("data-sidebar-headerless")) return card;
-  return card?.querySelector<HTMLElement>("summary") ?? card;
+  return (
+    card?.querySelector<HTMLElement>(
+      "summary, [data-sidebar-static-heading]",
+    ) ?? card
+  );
 };
 
 /**

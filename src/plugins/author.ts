@@ -118,7 +118,12 @@ export type {
 export type {
   SidebarCardBodyProps,
   SidebarCardContribution,
+  SidebarCardConversation,
+  SidebarCardRowAction,
+  SidebarCardRowActionMenuItem,
   SidebarCardRowProps,
+  SidebarCardState,
+  SidebarCardStateSource,
   SidebarSectionAction,
   SidebarSectionContribution,
   SidebarSectionRow,

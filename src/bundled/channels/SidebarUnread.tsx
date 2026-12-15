@@ -77,6 +77,7 @@ function unreadEdges(list: HTMLElement): Edges {
   for (const row of rows) {
     const channelId =
       row.dataset.channelId ??
+      row.dataset.sidebarChannelId ??
       (isCardPage ? row.dataset.soloChannelId : undefined);
     if (!channelId) continue;
     // A collapsed section represents its hidden rows at the summary.
@@ -328,6 +329,7 @@ export function SidebarUnread({
         "data-channel-needs-you",
         "data-channel-type",
         "data-channel-id",
+        "data-sidebar-channel-id",
         "data-moving",
         "data-card-clipped",
         "data-card-leaving",

@@ -5818,3 +5818,115 @@ it("retries a workspace's failed All filter under its saved key", async () => {
     ).getByRole("menuitemradio", { name: "All" }),
   ).toHaveAttribute("aria-checked", "true");
 });
+
+it("omits hidden plugin cards from visible order while preserving saved placement on return", async () => {
+  const stateListeners = new Set<() => void>();
+  let hidden = false;
+  const firstCard: RegisteredSidebarCard = {
+    id: "queue",
+    title: "Review queue",
+    collapsible: false,
+    state: {
+      snapshot: () => ({ hidden, metadata: hidden ? undefined : "1" }),
+      subscribe(listener) {
+        stateListeners.add(listener);
+        return () => stateListeners.delete(listener);
+      },
+    },
+    component: ({ Row }) => (
+      <Row
+        conversation={{
+          channelId: "alpha",
+          open: { threadRootId: "e".repeat(64) },
+        }}
+        subtitle="Waiting for review"
+        trailing="5m"
+      />
+    ),
+    key: "fixture/queue",
+    pluginId: "fixture",
+    revision: "one",
+  };
+  const secondCard: RegisteredSidebarCard = {
+    id: "notes",
+    title: "Quick notes",
+    component: () => <p>Saved notes</p>,
+    key: "fixture/notes",
+    pluginId: "fixture",
+    revision: "one",
+  };
+  const cards = [firstCard, secondCard];
+  const sidebarSections: SidebarSections = {
+    version: 1,
+    conversationRows: true,
+    cardLifecycle: true,
+    snapshot: () => cards,
+    subscribe: () => () => {},
+    register: () => {},
+    registerCard: () => {},
+  };
+  const h = fixture(
+    undefined,
+    "ready",
+    [
+      { id: "alpha", name: "alpha", channelType: "stream" },
+      { id: "beta", name: "beta", channelType: "stream" },
+    ],
+    sidebarSections,
+  );
+  const user = userEvent.setup();
+  render(h.view("beta"));
+
+  const sectionOrder = () =>
+    [...document.querySelectorAll("[data-sidebar-section]")].map((el) =>
+      el.getAttribute("data-sidebar-section"),
+    );
+
+  // Move Review queue above Quick notes / verify initial placement and host-drawn conversation row.
+  await screen.findByText("Review queue");
+  const initialOrder = sectionOrder();
+  const queueIndex = initialOrder.indexOf("plugin:fixture/queue");
+  const notesIndex = initialOrder.indexOf("plugin:fixture/notes");
+  expect(queueIndex).toBeGreaterThanOrEqual(0);
+  expect(notesIndex).toBeGreaterThan(queueIndex);
+
+  // Host-drawn conversation row inside ChannelInventory gets live title, subtitle, trailing, and native menu.
+  const cardRow = document.querySelector<HTMLButtonElement>(
+    '[data-sidebar-section="plugin:fixture/queue"] button[data-sidebar-row-id="alpha"]',
+  );
+  expect(cardRow).not.toBeNull();
+  expect(cardRow).toHaveAttribute("data-sidebar-channel-id", "alpha");
+  expect(cardRow).toHaveTextContent("alpha");
+  expect(cardRow).toHaveTextContent("Waiting for review");
+  expect(cardRow).toHaveTextContent("5m");
+
+  const cardOverflow = document.querySelector<HTMLButtonElement>(
+    '[data-sidebar-section="plugin:fixture/queue"] button[data-card-row-overflow]',
+  );
+  expect(cardOverflow).not.toBeNull();
+  if (!cardOverflow) throw new Error("expected card overflow button");
+  await user.click(cardOverflow);
+  expect(
+    await screen.findByRole("menuitem", { name: "Open channel" }),
+  ).toBeVisible();
+  expect(screen.getByRole("menuitem", { name: "Copy link" })).toBeVisible();
+  fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
+
+  // Hide the card via state observable: omitted from DOM, then returns in its preserved slot.
+  act(() => {
+    hidden = true;
+    for (const listener of stateListeners) listener();
+  });
+  expect(screen.queryByText("Review queue")).toBeNull();
+  expect(sectionOrder()).not.toContain("plugin:fixture/queue");
+
+  act(() => {
+    hidden = false;
+    for (const listener of stateListeners) listener();
+  });
+  expect(await screen.findByText("Review queue")).toBeVisible();
+  const restoredOrder = sectionOrder();
+  expect(restoredOrder.indexOf("plugin:fixture/queue")).toBeLessThan(
+    restoredOrder.indexOf("plugin:fixture/notes"),
+  );
+});

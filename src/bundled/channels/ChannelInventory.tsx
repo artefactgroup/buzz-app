@@ -180,7 +180,11 @@ import {
   recentAt,
 } from "./sidebar-sections";
 import { activityTranscript } from "./working-agents";
-import { SidebarCard } from "../../features/channel-navigation/SidebarCard";
+import {
+  SidebarCard,
+  useHiddenSidebarCardKeys,
+  type SidebarCardConversationHost,
+} from "../../features/channel-navigation/SidebarCard";
 import { DEFAULT_SIZE, useSidebarCardWindow } from "./SidebarCardResize";
 import { useUnreadState } from "./UnreadBadge";
 import {
@@ -1716,8 +1720,11 @@ export function ChannelInventory({
       .map((region) => ({ key: `solo-region:${region.key}` })),
     sidebar.contributionOrder,
   ).map(({ key }) => key);
+  const hiddenCardKeys = useHiddenSidebarCardKeys(orderedContributions);
   const visibleCardKeys = new Set([
-    ...orderedContributions.map(({ key }) => contributedSidebarSectionKey(key)),
+    ...orderedContributions
+      .map(({ key }) => contributedSidebarSectionKey(key))
+      .filter((key) => !hiddenCardKeys.has(key)),
     ...soloCards.map(({ key }) => `solo-region:${key}`),
   ]);
   const orderedCardKeys = orderContributedSidebarSections(
@@ -1884,10 +1891,15 @@ export function ChannelInventory({
     channel: ChannelSummary,
     sectionKey: string,
     surface?: ChannelMenuSurface,
+    options?: {
+      includeRowOnly?: boolean;
+      onRename?: (() => void) | undefined;
+    },
   ) => {
     const actions: ReactNode[] = [];
+    const includeRowOnly = !surface || options?.includeRowOnly;
     if (
-      !surface &&
+      includeRowOnly &&
       (channel.channelType === "stream" || channel.channelType === "forum")
     )
       actions.push(
@@ -1897,7 +1909,7 @@ export function ChannelInventory({
           channelId={channel.id}
         />,
       );
-    if (!surface && channel.channelType === "solo") {
+    if (includeRowOnly && channel.channelType === "solo") {
       actions.push(
         <SoloChatMenuItems
           key="chat-tools"
@@ -1909,7 +1921,7 @@ export function ChannelInventory({
           onConvert={() => openChatTool(channel, "convert")}
           onRename={
             canEditLifetime(queries, channel)
-              ? () => setRenamingChat(channel.id)
+              ? (options?.onRename ?? (() => setRenamingChat(channel.id)))
               : undefined
           }
         >
@@ -2175,7 +2187,7 @@ export function ChannelInventory({
         communityOrigin={splitPartition(queries.scope)?.communityOrigin}
       />,
     );
-    if (!surface && !channel.archived) {
+    if (includeRowOnly && !channel.archived) {
       actions.push(
         <ChannelLifecycleMenu
           key="lifecycle"
@@ -2516,6 +2528,57 @@ export function ChannelInventory({
       setRowFocus(channelId);
       closeRowMenu();
     });
+  const buildCardRowMenuItemsRef = useRef<
+    NonNullable<SidebarCardConversationHost["menuItems"]>
+  >(() => []);
+  buildCardRowMenuItemsRef.current = (channel, options) => {
+    if (cached || channel.cached || relay.snapshot().session !== queries)
+      return [];
+    if (channel.readOnly && channel.viewerRole !== "guest")
+      return [
+        <ChannelCopyLinkMenuItem
+          key="copy-link"
+          channelId={channel.id}
+          communityOrigin={splitPartition(queries.scope)?.communityOrigin}
+        />,
+      ];
+    const placement = sections.find((section) =>
+      section.rows.some((row) => row.id === channel.id),
+    );
+    return rowActions(channel, placement?.key ?? "channels", options.surface, {
+      includeRowOnly: true,
+      onRename: options.onRename,
+    });
+  };
+  const cardConversationHost = useMemo<SidebarCardConversationHost>(
+    () => ({
+      session: queries,
+      channels,
+      dmProfiles,
+      dmAgents,
+      workingChannels,
+      chatIcon,
+      pendingClick: pendingChatClick,
+      onOpenThread: openActivityThread,
+      onOpenMessage: openActivityMessage,
+      onOpenWorkingAgent: openWorkingAgent,
+      onOpenAgentActivity: openAgentActivity,
+      menuItems: (channel, options) =>
+        buildCardRowMenuItemsRef.current(channel, options),
+    }),
+    [
+      queries,
+      channels,
+      dmProfiles,
+      dmAgents,
+      workingChannels,
+      chatIcon,
+      openActivityThread,
+      openActivityMessage,
+      openWorkingAgent,
+      openAgentActivity,
+    ],
+  );
   // Publish presentation callbacks, not a second mutation owner. Header renders
   // these elements under its own MenuRoot; a portal here would lose that context.
   const menuActions = handoff?.menuActions;
@@ -3340,46 +3403,52 @@ export function ChannelInventory({
                 />
               ),
             })),
-            ...orderedContributions.map((entry) => {
-              const sectionKey = contributedSidebarSectionKey(entry.key);
-              const reorderable = shownOrder.length > 1;
-              const isSoloRegion = !!soloRegionCardToken(entry);
-              return {
-                id: sectionKey,
-                title: entry.title,
-                defaultPosition: shownOrder.indexOf(sectionKey),
-                element: isSoloRegion ? (
-                  <SoloRegionCard
-                    key={entry.key}
-                    entry={entry}
-                    session={queries}
-                    scope={scope}
-                    navigator={navigator}
-                    target={target}
-                    sidebar={sidebar}
-                    pendingClick={pendingChatClick}
-                    groupIndex={indexOf(sectionKey)}
-                    reorderable={reorderable}
-                    move={reorderable ? sectionMove(sectionKey) : undefined}
-                  />
-                ) : (
-                  <SidebarCard
-                    key={entry.key}
-                    entry={entry}
-                    scope={scope}
-                    registry={contributedSections ?? emptySidebarSections}
-                    navigator={navigator}
-                    target={target}
-                    open={!sidebar.collapsed.includes(sectionKey)}
-                    onToggle={(open) => sidebar.toggle(sectionKey, open)}
-                    groupIndex={indexOf(sectionKey)}
-                    reorderable={reorderable}
-                    onRowsCommitted={sidebar.retryReveal}
-                    move={reorderable ? sectionMove(sectionKey) : undefined}
-                  />
-                ),
-              };
-            }),
+            ...orderedContributions
+              .filter(
+                (entry) =>
+                  !hiddenCardKeys.has(contributedSidebarSectionKey(entry.key)),
+              )
+              .map((entry) => {
+                const sectionKey = contributedSidebarSectionKey(entry.key);
+                const reorderable = shownOrder.length > 1;
+                const isSoloRegion = !!soloRegionCardToken(entry);
+                return {
+                  id: sectionKey,
+                  title: entry.title,
+                  defaultPosition: shownOrder.indexOf(sectionKey),
+                  element: isSoloRegion ? (
+                    <SoloRegionCard
+                      key={entry.key}
+                      entry={entry}
+                      session={queries}
+                      scope={scope}
+                      navigator={navigator}
+                      target={target}
+                      sidebar={sidebar}
+                      pendingClick={pendingChatClick}
+                      groupIndex={indexOf(sectionKey)}
+                      reorderable={reorderable}
+                      move={reorderable ? sectionMove(sectionKey) : undefined}
+                    />
+                  ) : (
+                    <SidebarCard
+                      key={entry.key}
+                      entry={entry}
+                      scope={scope}
+                      registry={contributedSections ?? emptySidebarSections}
+                      navigator={navigator}
+                      target={target}
+                      open={!sidebar.collapsed.includes(sectionKey)}
+                      onToggle={(open) => sidebar.toggle(sectionKey, open)}
+                      groupIndex={indexOf(sectionKey)}
+                      reorderable={reorderable}
+                      onRowsCommitted={sidebar.retryReveal}
+                      move={reorderable ? sectionMove(sectionKey) : undefined}
+                      conversationHost={cardConversationHost}
+                    />
+                  ),
+                };
+              }),
           ]}
         >
           {children}

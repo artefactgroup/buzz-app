@@ -480,6 +480,31 @@
   overflow: hidden;
   white-space: nowrap;
 }
+.sectionStaticHeading {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  gap: var(--space-1);
+  width: 100%;
+  min-width: 0;
+  min-height: var(--size-control-sm);
+  padding: var(--space-half) var(--space-2);
+  color: var(--text-standard);
+  font-size: var(--text-label-sm);
+  font-weight: var(--type-weight-medium);
+  line-height: var(--text-label-sm--line-height);
+  letter-spacing: var(--text-label-sm--letter-spacing);
+  -webkit-user-select: none;
+  user-select: none;
+}
+.sectionMetadata {
+  color: var(--text-metadata);
+  font-size: var(--text-caption);
+  line-height: var(--text-caption--line-height);
+  letter-spacing: var(--text-caption--letter-spacing);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
 /* Collapsed headings stand in for their hidden rows: bold for backlog or for
    anything that needs you. Muted destinations stay quiet. */
 .channelSection:has(

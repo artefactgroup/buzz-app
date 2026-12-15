@@ -245,7 +245,7 @@ it("scopes soloRegion sidebar cards to the owning plugin's non-composing handle"
       soloRegion: owned.handle,
       component: () => null,
     } as never),
-  ).toThrow(/component, actions, header or padding/);
+  ).toThrow(/component, actions, state, collapsible, header or padding/);
   expect(() =>
     alphaCtx.sidebarSections?.registerCard?.({
       id: "unpadded-solo",
@@ -253,7 +253,23 @@ it("scopes soloRegion sidebar cards to the owning plugin's non-composing handle"
       soloRegion: owned.handle,
       padding: false,
     } as never),
-  ).toThrow(/component, actions, header or padding/);
+  ).toThrow(/component, actions, state, collapsible, header or padding/);
+  expect(() =>
+    alphaCtx.sidebarSections?.registerCard?.({
+      id: "stateful-solo",
+      title: "Board",
+      soloRegion: owned.handle,
+      state: { snapshot: () => ({}), subscribe: () => () => {} },
+    } as never),
+  ).toThrow(/component, actions, state, collapsible, header or padding/);
+  expect(() =>
+    alphaCtx.sidebarSections?.registerCard?.({
+      id: "fixed-solo",
+      title: "Board",
+      soloRegion: owned.handle,
+      collapsible: false,
+    } as never),
+  ).toThrow(/component, actions, state, collapsible, header or padding/);
 
   const active = vi
     .spyOn(solo.root.pluginStatus, "isActive")
@@ -342,6 +358,61 @@ it("accepts padding: false on titled and headerless cards and rejects other valu
   expect(registry.snapshot()).toMatchObject([
     { id: "titled-bleed", padding: false },
     { id: "headerless-bleed", header: false, padding: false },
+  ]);
+  await root.fiber.dispose();
+});
+
+it("publishes conversationRows and cardLifecycle markers and validates state and collapsible", async () => {
+  const root = rootContext();
+  const registry = new SidebarSectionsService(root);
+  expect(registry.conversationRows).toBe(true);
+  expect(registry.cardLifecycle).toBe(true);
+  const scope = root.extend({
+    pluginOwner: { id: "example.plugin", revision: "one" },
+  });
+  const Body = () => null;
+  const state = {
+    snapshot: () => ({ hidden: false, metadata: "3" }),
+    subscribe: () => () => {},
+  };
+  const fiber = scope.plugin((ctx) => {
+    ctx.sidebarSections?.registerCard?.({
+      id: "queue",
+      title: "Review queue",
+      collapsible: false,
+      state,
+      component: Body,
+    });
+    for (const collapsible of [true, "never", 0, null]) {
+      expect(() =>
+        ctx.sidebarSections?.registerCard?.({
+          id: "bad-collapse",
+          title: "Bad collapse",
+          collapsible,
+          component: Body,
+        } as never),
+      ).toThrow(/collapsible must be false or left out/);
+    }
+    for (const badState of [
+      null,
+      {},
+      { snapshot: () => ({}) },
+      { subscribe: () => () => {} },
+    ]) {
+      expect(() =>
+        ctx.sidebarSections?.registerCard?.({
+          id: "bad-state",
+          title: "Bad state",
+          state: badState,
+          component: Body,
+        } as never),
+      ).toThrow(/state needs snapshot and subscribe functions/);
+    }
+  });
+  await fiber.await();
+
+  expect(registry.snapshot()).toMatchObject([
+    { id: "queue", collapsible: false, state },
   ]);
   await root.fiber.dispose();
 });

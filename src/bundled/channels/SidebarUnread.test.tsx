@@ -519,3 +519,26 @@ it("shows faces only for 1:1 DMs", () => {
   );
   expect([...previews.keys()]).toEqual(["dm"]);
 });
+
+it("counts offscreen plugin card conversation rows via data-sidebar-channel-id", async () => {
+  render(
+    <SidebarUnread dmPreviews={new Map([["dm", preview("Alice")]])}>
+      <button
+        type="button"
+        data-sidebar-row-id="dm"
+        data-sidebar-channel-id="dm"
+        data-top={420}
+      >
+        Alice
+        <span data-channel-unread="" />
+        <span data-channel-needs-you="" aria-hidden="true" />
+      </button>
+    </SidebarUnread>,
+  );
+  await measure();
+  const pill = screen.getByRole("button", {
+    name: "1 unread conversation below",
+  });
+  expect(pill).toBeInTheDocument();
+  expect(avatars(pill)).toEqual(["dm"]);
+});

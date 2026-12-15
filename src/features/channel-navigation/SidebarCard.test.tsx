@@ -9,15 +9,19 @@ import {
 import "@testing-library/jest-dom/vitest";
 import userEvent from "@testing-library/user-event";
 import { afterEach, expect, it, vi } from "vitest";
+import { MenuItem } from "../../shared/design-system/ui/Menu";
 import type { Navigation } from "../navigation/controller";
 import type { OpenTarget } from "../navigation/targets";
+import type { ChannelSummary } from "../relay/contracts";
+import type { RelaySession } from "../relay/session";
 import type {
   RegisteredSidebarCard,
+  SidebarCardState,
   SidebarSectionContribution,
   SidebarSectionRow,
   SidebarSections,
 } from "./sidebar-sections-service";
-import { SidebarCard } from "./SidebarCard";
+import { SidebarCard, type SidebarCardConversationHost } from "./SidebarCard";
 import { adjacentConversation } from "../../bundled/channels/conversation-rows";
 import { relayPartition } from "../relay/partition";
 import { sidebarRowsCard } from "./SidebarRowsCard";
@@ -1000,4 +1004,465 @@ it("marks the drag preview unpadded only for unpadded headerless cards", async (
   fireEvent.pointerUp(document);
   // dnd-kit itself swallows clicks for 50 ms after a drag ends.
   await act(() => new Promise((resolve) => setTimeout(resolve, 60)));
+});
+
+function conversationHostFixture(
+  channels: readonly ChannelSummary[],
+  {
+    attentionChannelId,
+    menuItemLabel = "Native action",
+    onNativeAction = vi.fn(),
+  }: {
+    attentionChannelId?: string;
+    menuItemLabel?: string;
+    onNativeAction?: () => void;
+  } = {},
+): SidebarCardConversationHost {
+  const noTyping = Object.freeze([]);
+  const profiles = new Map();
+  const prefs = { data: { muted: [] as string[] } };
+  const agentSnap = {
+    status: "listening" as const,
+    records: [],
+    turns: [],
+    typing: [],
+    trimmed: 0,
+  };
+  const inboxSnap = {
+    status: "ready" as const,
+    items: attentionChannelId
+      ? [
+          {
+            channelId: attentionChannelId,
+            messageId: "d".repeat(64),
+            kind: "mention" as const,
+            unreadCount: 1,
+            createdAt: 1,
+          },
+        ]
+      : [],
+    freshness: "observed" as const,
+  };
+  const unreadByChannel = new Map<
+    string,
+    ReturnType<RelaySession["unread"]["snapshot"]>
+  >();
+  const activityByChannel = new Map<
+    string,
+    ReturnType<RelaySession["unread"]["activity"]>
+  >();
+  for (const channel of channels) {
+    unreadByChannel.set(channel.id, {
+      target: { kind: "channel", channelId: channel.id },
+      observedCount: channel.id === attentionChannelId ? 2 : 0,
+      attentionCount: channel.id === attentionChannelId ? 1 : 0,
+      coverage: "observed",
+      freshness: "observed",
+      manual: "none",
+    });
+    activityByChannel.set(channel.id, {
+      channelId: channel.id,
+      items: [],
+      coverage: "observed",
+      freshness: "observed",
+    });
+  }
+  const session = {
+    channels: { prepare: vi.fn() },
+    channelDetails: {
+      available: true,
+      snapshot: () => undefined,
+      subscribe: () => () => {},
+      load: vi.fn().mockImplementation(async (id: string) => {
+        const channel = channels.find((item) => item.id === id);
+        return {
+          id,
+          name: channel?.name ?? id,
+          channelType: channel?.channelType ?? "solo",
+          visibility: "private" as const,
+          canEdit: true,
+          labels: [],
+          revision: 1,
+        };
+      }),
+      update: vi.fn().mockResolvedValue(undefined),
+    },
+    sidebarPreferences: {
+      snapshot: () => prefs,
+      subscribe: () => () => {},
+    },
+    agentActivity: {
+      subscribe: () => () => {},
+      snapshot: () => agentSnap,
+    },
+    media: (url: string) => url,
+    profiles: {
+      snapshot: () => profiles,
+      subscribe: () => () => {},
+    },
+    typing: { snapshot: () => noTyping, subscribe: () => () => {} },
+    unread: {
+      snapshot: (t: { channelId: string }) => unreadByChannel.get(t.channelId),
+      subscribe: () => () => {},
+      activity: (channelId: string) => activityByChannel.get(channelId),
+      inbox: () => inboxSnap,
+      subscribeInbox: () => () => {},
+      subscribeActivity: () => () => {},
+    },
+  } as unknown as RelaySession;
+
+  return {
+    session,
+    channels,
+    dmProfiles: new Map(),
+    dmAgents: new Map(),
+    workingChannels: new Set(),
+    menuItems: (channel, { onRename }) => [
+      ...(onRename
+        ? [
+            <MenuItem key="rename" onClick={onRename}>
+              Rename
+            </MenuItem>,
+          ]
+        : []),
+      <MenuItem
+        key="native"
+        onClick={() => {
+          onNativeAction();
+        }}
+      >
+        {`${menuItemLabel} ${channel.name}`}
+      </MenuItem>,
+    ],
+  };
+}
+
+it("hides and reveals a card from its state observable, renders header metadata, and handles collapsible: false", () => {
+  let stateValue: SidebarCardState = { hidden: true, metadata: "0" };
+  const listeners = new Set<() => void>();
+  const entry: RegisteredSidebarCard = {
+    id: "queue",
+    title: "Review queue",
+    collapsible: false,
+    state: {
+      // Return a fresh object every time to verify snapshot caching never loops.
+      snapshot: () => ({ ...stateValue }),
+      subscribe(listener) {
+        listeners.add(listener);
+        return () => listeners.delete(listener);
+      },
+    },
+    component: () => <p>Active items</p>,
+    key: "fixture/queue",
+    pluginId: "fixture",
+    revision: "one",
+  };
+  const registry = { snapshot: () => [entry] };
+
+  render(
+    <ChannelSidebarDnd
+      writable={false}
+      onMove={() => {}}
+      onReorder={() => {}}
+      overlay={() => null}
+    >
+      <SidebarCard
+        entry={entry}
+        registry={registry}
+        navigator={navigatorAt(target)}
+        target={target}
+        // Even when persisted as collapsed, collapsible: false stays expanded.
+        open={false}
+        onToggle={() => {}}
+        groupIndex={0}
+        reorderable
+        move={{}}
+      />
+    </ChannelSidebarDnd>,
+  );
+
+  expect(screen.queryByText("Review queue")).toBeNull();
+  expect(screen.queryByText("Active items")).toBeNull();
+
+  act(() => {
+    stateValue = { hidden: false, metadata: "3" };
+    for (const listener of listeners) listener();
+  });
+
+  expect(screen.getByText("Review queue")).toBeVisible();
+  expect(screen.getByText("Active items")).toBeVisible();
+  expect(screen.getByText("3")).toHaveAttribute("data-card-metadata");
+  const card = document.querySelector(
+    '[data-sidebar-section="plugin:fixture/queue"]',
+  );
+  expect(card?.querySelector("details > summary")).toBeNull();
+  expect(card?.querySelector("[data-sidebar-static-heading]")).not.toBeNull();
+});
+
+it("degrades safely when a card state snapshot throws", () => {
+  const entry: RegisteredSidebarCard = {
+    id: "faulty-state",
+    title: "Resilient card",
+    state: {
+      snapshot() {
+        throw new Error("state failed");
+      },
+      subscribe: () => () => {},
+    },
+    component: () => <p>Still visible</p>,
+    key: "fixture/faulty-state",
+    pluginId: "fixture",
+    revision: "one",
+  };
+  render(
+    <ChannelSidebarDnd
+      writable={false}
+      onMove={() => {}}
+      onReorder={() => {}}
+      overlay={() => null}
+    >
+      <SidebarCard
+        entry={entry}
+        registry={{ snapshot: () => [entry] }}
+        navigator={navigatorAt(target)}
+        target={target}
+        open
+        onToggle={() => {}}
+        groupIndex={0}
+        reorderable={false}
+        move={{}}
+      />
+    </ChannelSidebarDnd>,
+  );
+
+  expect(screen.getByText("Resilient card")).toBeVisible();
+  expect(screen.getByText("Still visible")).toBeVisible();
+});
+
+it("renders host-drawn conversation rows with subtitle, trailing slot, deep-link Open channel, hover actions, and native menu", async () => {
+  const viewer = "a".repeat(64);
+  const communityOrigin = "https://relay.example";
+  const scope = relayPartition(communityOrigin, viewer);
+  const threadRootId = "b".repeat(64);
+  const messageId = "c".repeat(64);
+  const current: OpenTarget = {
+    version: 1,
+    kind: "conversation",
+    channelId: "alpha",
+    scope: { viewer, communityOrigin },
+  };
+  const open = vi.fn().mockResolvedValue({ status: "opened" });
+  const quickAction = vi.fn();
+  const menuChoice = vi.fn();
+  const nativeAction = vi.fn();
+  const host = conversationHostFixture(
+    [
+      { id: "alpha", name: "alpha", channelType: "stream" },
+      { id: "beta", name: "beta", channelType: "stream" },
+    ],
+    { attentionChannelId: "alpha", onNativeAction: nativeAction },
+  );
+
+  const entry: RegisteredSidebarCard = {
+    id: "follow-ups",
+    title: "Follow-ups",
+    component: ({ Row }) => (
+      <>
+        <Row
+          conversation={{
+            channelId: "alpha",
+            open: { threadRootId, messageId },
+            actions: [
+              {
+                id: "done",
+                label: "Mark complete",
+                icon: <span aria-hidden="true">✓</span>,
+                onSelect: quickAction,
+              },
+              {
+                id: "defer",
+                label: "Defer item",
+                icon: <span aria-hidden="true">⏱</span>,
+                onSelect: () => {},
+                menu: () => [
+                  {
+                    id: "later",
+                    label: "Later today",
+                    group: "Schedule",
+                    onSelect: menuChoice,
+                  },
+                ],
+              },
+            ],
+          }}
+          subtitle="Can you review the release notes?"
+          trailing="4m"
+        />
+        <Row
+          conversation={{
+            channelId: "beta",
+            threadRootId,
+          }}
+          label="Release checklist"
+          subtitle="2 replies"
+        />
+      </>
+    ),
+    key: "fixture/follow-ups",
+    pluginId: "fixture",
+    revision: "one",
+  };
+
+  render(
+    <nav aria-label="Subscribed channels">
+      <ChannelSidebarDnd
+        writable={false}
+        onMove={() => {}}
+        onReorder={() => {}}
+        overlay={() => null}
+      >
+        <SidebarCard
+          entry={entry}
+          registry={{ snapshot: () => [entry] }}
+          scope={scope}
+          navigator={navigatorAt(current, open)}
+          target={current}
+          open
+          onToggle={() => {}}
+          groupIndex={0}
+          reorderable={false}
+          move={{}}
+          conversationHost={host}
+        />
+      </ChannelSidebarDnd>
+    </nav>,
+  );
+
+  const alphaRow = document.querySelector<HTMLButtonElement>(
+    'button[data-sidebar-row-id="alpha"]',
+  );
+  expect(alphaRow).not.toBeNull();
+  expect(alphaRow).toHaveAttribute("data-sidebar-channel-id", "alpha");
+  // Whole-channel row with open deep-link stays selected whenever the channel is open.
+  expect(alphaRow).toHaveAttribute("aria-current", "page");
+  expect(alphaRow).toHaveTextContent("alpha");
+  expect(alphaRow).toHaveTextContent("Can you review the release notes?");
+  expect(alphaRow).toHaveTextContent("4m");
+  expect(alphaRow?.querySelector("[data-channel-needs-you]")).not.toBeNull();
+
+  // Thread-only row has its own sidebar row id, no sidebar-channel-id, and is not selected.
+  const threadRow = [
+    ...document.querySelectorAll<HTMLButtonElement>(
+      "button[data-sidebar-row-id]",
+    ),
+  ].find((row) => row.dataset.sidebarRowId !== "alpha");
+  expect(threadRow).toBeDefined();
+  expect(threadRow).not.toHaveAttribute("data-sidebar-channel-id");
+  expect(threadRow).not.toHaveAttribute("aria-current");
+  expect(threadRow).toHaveTextContent("Release checklist");
+
+  // Keyboard stepping walks from the whole-channel card row to the thread-only card row.
+  expect(adjacentConversation("next", false)).toBe(threadRow);
+
+  const user = userEvent.setup();
+  if (!alphaRow) throw new Error("expected alpha row");
+  // Clicking the deep-linked whole-channel row opens the specified thread/message.
+  await user.click(alphaRow);
+  expect(open).toHaveBeenCalledWith({
+    version: 1,
+    kind: "conversation",
+    channelId: "alpha",
+    messageId,
+    threadRootId,
+    messageLink: "thread",
+    scope: { viewer, communityOrigin },
+  });
+
+  // Direct hover action runs without triggering row click.
+  open.mockClear();
+  await user.click(screen.getByRole("button", { name: "Mark complete" }));
+  expect(quickAction).toHaveBeenCalledOnce();
+  expect(open).not.toHaveBeenCalled();
+
+  // Dropdown hover action opens its menu and runs the chosen option.
+  await user.click(screen.getByRole("button", { name: "Defer item" }));
+  await user.click(
+    await screen.findByRole("menuitem", { name: "Later today" }),
+  );
+  expect(menuChoice).toHaveBeenCalledOnce();
+
+  // Native overflow menu includes "Open channel" for deep-linked rows plus host items.
+  await user.click(screen.getByRole("button", { name: "Actions for alpha" }));
+  await user.click(
+    await screen.findByRole("menuitem", { name: "Open channel" }),
+  );
+  expect(open).toHaveBeenCalledWith({
+    version: 1,
+    kind: "conversation",
+    channelId: "alpha",
+    scope: { viewer, communityOrigin },
+  });
+
+  await user.click(screen.getByRole("button", { name: "Actions for alpha" }));
+  await user.click(
+    await screen.findByRole("menuitem", { name: "Native action alpha" }),
+  );
+  expect(nativeAction).toHaveBeenCalledOnce();
+
+  // Thread-only row menu does not include "Open channel".
+  await user.click(
+    screen.getByRole("button", { name: "Actions for Release checklist" }),
+  );
+  expect(
+    await screen.findByRole("menuitem", { name: "Native action beta" }),
+  ).toBeVisible();
+  expect(screen.queryByRole("menuitem", { name: "Open channel" })).toBeNull();
+});
+
+it("supports in-place Solo chat rename inside a sidebar card conversation row", async () => {
+  const viewer = "a".repeat(64);
+  const communityOrigin = "https://relay.example";
+  const scope = relayPartition(communityOrigin, viewer);
+  const host = conversationHostFixture([
+    { id: "chat-1", name: "Scratch notes", channelType: "solo" },
+  ]);
+  const entry: RegisteredSidebarCard = {
+    id: "solo-queue",
+    title: "Active chats",
+    component: ({ Row }) => <Row conversation={{ channelId: "chat-1" }} />,
+    key: "fixture/solo-queue",
+    pluginId: "fixture",
+    revision: "one",
+  };
+  render(
+    <ChannelSidebarDnd
+      writable={false}
+      onMove={() => {}}
+      onReorder={() => {}}
+      overlay={() => null}
+    >
+      <SidebarCard
+        entry={entry}
+        registry={{ snapshot: () => [entry] }}
+        scope={scope}
+        navigator={navigatorAt(target)}
+        target={target}
+        open
+        onToggle={() => {}}
+        groupIndex={0}
+        reorderable={false}
+        move={{}}
+        conversationHost={host}
+      />
+    </ChannelSidebarDnd>,
+  );
+
+  const user = userEvent.setup();
+  await user.click(
+    screen.getByRole("button", { name: "Actions for Scratch notes" }),
+  );
+  await user.click(await screen.findByRole("menuitem", { name: "Rename" }));
+  expect(
+    screen.getByRole("form", { name: "Rename Scratch notes" }),
+  ).toBeVisible();
 });
