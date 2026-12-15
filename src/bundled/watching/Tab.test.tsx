@@ -2102,3 +2102,92 @@ it("hides a hosted agent's tab once its provider stops showing its attention", a
     now.mockRestore();
   }
 });
+
+it("shows the controller picker while a plugin registers a controller or one is chosen, and sets the choice", async () => {
+  const user = (await import("@testing-library/user-event")).default.setup();
+  const record = {
+    key: "membership-a",
+    pubkey: "a",
+    owner: viewer,
+    relay: "wss://example.com",
+    name: "Ada",
+    attentionEnabled: true,
+    timers: {},
+    attention: {},
+  };
+  let snapshot: Record<string, unknown> = {
+    status: "ready",
+    running: [record],
+  };
+  let changed = () => {};
+  const setController = vi.fn(async () => {});
+  const disconnected = { status: "disconnected", ...community };
+  const ctx = {
+    react: React,
+    agents: {
+      presentWatch: () => undefined,
+      snapshot: () => snapshot,
+      subscribe: (listener: () => void) => {
+        changed = listener;
+        return () => {};
+      },
+      setController,
+    },
+    relay: {
+      snapshot: () => disconnected,
+      subscribe: () => () => {},
+    },
+  } as unknown as Context;
+  render(
+    React.createElement(createTab(ctx), { agent: { key: "membership-a" } }),
+  );
+  expect(screen.queryByRole("combobox", { name: "Controller" })).toBeNull();
+  act(() => {
+    snapshot = {
+      ...snapshot,
+      controllers: [
+        {
+          id: "example.v3/attention",
+          title: "Attention v3",
+          description: "Routes wakes to functions.",
+        },
+      ],
+    };
+    changed();
+  });
+  const picker = screen.getByRole("combobox", { name: "Controller" });
+  expect(picker.textContent).toContain("Attention");
+  await user.click(picker);
+  await user.click(await screen.findByRole("option", { name: "Attention v3" }));
+  await waitFor(() =>
+    expect(setController).toHaveBeenCalledWith(
+      "membership-a",
+      "example.v3/attention",
+    ),
+  );
+  // The plugin's description never hides what a controller may do.
+  act(() => {
+    snapshot = {
+      ...snapshot,
+      running: [{ ...record, controller: "example.v3/attention" }],
+    };
+    changed();
+  });
+  expect(
+    screen.getByText(
+      /Routes wakes to functions\. A plugin's controller can act as Ada/,
+    ),
+  ).toBeTruthy();
+  // Its plugin gone, the choice still shows, so the owner can clear it.
+  act(() => {
+    const { controllers: _, ...rest } = snapshot;
+    snapshot = {
+      ...rest,
+      running: [{ ...record, controller: "example.v3/attention" }],
+    };
+    changed();
+  });
+  expect(
+    screen.getByRole("combobox", { name: "Controller" }).textContent,
+  ).toContain("(unavailable)");
+});

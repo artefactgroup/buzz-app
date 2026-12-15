@@ -310,6 +310,9 @@ it("registers a plugin's controller under a qualified id, once", async () => {
   const { id } = register(harness, () => ({ type: "default" }));
   expect(id).toMatch(/\/test$/);
   expect(harness.service.controllers()).toEqual([{ id, title: "Test" }]);
+  expect(harness.service.snapshot().controllers).toEqual([
+    { id, title: "Test" },
+  ]);
   expect(() =>
     installed(harness).registerController({
       id: "test",

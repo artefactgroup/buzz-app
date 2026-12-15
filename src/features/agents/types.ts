@@ -1588,10 +1588,19 @@ export type WatchReadFailure = Readonly<{
   /** Earliest retry in Unix milliseconds. A tick, connection or pass can delay it. */
   retryAt: number;
 }>;
+/** A controller an agent can be set to, as the host lists it. */
+export type ControllerChoice = Readonly<{
+  id: string;
+  title: string;
+  description?: string;
+}>;
 export type AgentsSnapshot = Readonly<{
   status: "unavailable" | "loading" | "ready" | "error";
   /** Whether a watch's classifier can run on this device now. */
   classifier: ClassifierAvailability;
+  /** The controllers plugins register now, when any do. Older hosts omit
+   * it. */
+  controllers?: readonly ControllerChoice[];
   /** The selected community's agents, while it is connected. */
   agents: readonly Agent[];
   /** Every agent kept running here, whichever community is selected: the
@@ -1760,11 +1769,7 @@ export type Agents = {
     controller: import("./controller").PluginController,
   ): void;
   /** The controllers registered now, built-in delivery not included. */
-  controllers?(): readonly Readonly<{
-    id: string;
-    title: string;
-    description?: string;
-  }>[];
+  controllers?(): readonly ControllerChoice[];
   /** Sets the controller that decides the agent's wakes, by id; `null` for
    * the built-in behavior. The choice lets that controller call tools as the
    * agent, so only the host's own views offer it: other callers are refused.
