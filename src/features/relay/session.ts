@@ -95,7 +95,7 @@ import { createTyping } from "./typing";
 import { validTypingTemplate } from "./typing-protocol";
 import { workflowOwner } from "./workflow-attribution";
 import { createUnread } from "./unread";
-import { activityV1Enabled } from "./activity-flag";
+import { activityV1Mode } from "./activity-flag";
 import { createActivityStore } from "./activity-store";
 import {
   browserActivityStorage,
@@ -1811,13 +1811,12 @@ export function createRelaySession(
       ),
     );
   unreadRevision = unread.eventsRevision;
-  // The relay's read state, when this build takes unread from it
-  // (`activityV1Enabled`) and the relay serves `/buzz/v1`: row state comes
-  // from it, message display stays with NIP-RS evidence. Otherwise unchanged.
-  // Marks stay held until the NIP-RS carryover settles, which this build does
-  // not run yet, so none reaches the relay.
+  // The relay's read state, when this build enables it (`activityV1Mode`) and
+  // the relay serves `/buzz/v1`. Marks stay held until the NIP-RS carryover
+  // settles. Otherwise unchanged.
+  const activityMode = activityV1Mode();
   const relayActivity =
-    transport?.activityApi && activityV1Enabled()
+    transport?.activityApi && activityMode !== "off"
       ? createActivityStore({
           host: transport.activityApi,
           storage: options.activityStorage ?? browserActivityStorage(readScope),

@@ -444,6 +444,19 @@ it("a build without the flag never reads or writes /buzz/v1, though the relay se
   expect(h.relay.sent).toEqual([]);
 });
 
+it.each([
+  ["shadow", true],
+  ["on", true],
+  ["1", true],
+  ["off", false],
+] as const)(
+  "session builds the relay activity store when mode is %s (%s)",
+  (flag, built) => {
+    const h = setup(memoryStorage(saved(true)), flag);
+    expect(h.session.relayActivity !== undefined).toBe(built);
+  },
+);
+
 it("without /buzz/v1 the session has no relay list and unread is NIP-RS alone", () => {
   const viewer = keypair();
   const owner = createRelaySession(
