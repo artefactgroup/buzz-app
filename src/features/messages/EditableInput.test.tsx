@@ -5337,7 +5337,7 @@ it("pastes an external table as a GFM table, and as copied text in code", () => 
   expect(code.markdown()).toBe(`\`\`\`\n${plain}\n\`\`\``);
 });
 
-it("pastes an external table as its own block beside text, and as copied text under inline marks", async () => {
+it("pastes an external table as its own block beside text, without the caret's marks", async () => {
   const html =
     "<table><tr><td>A</td><td>B</td></tr><tr><td>1</td><td>2</td></tr></table>";
   const plain = "A\tB\n1\t2";
@@ -5350,9 +5350,25 @@ it("pastes an external table as its own block beside text, and as copied text un
     const marked = mount();
     act(() => marked.input.toggleFormat(format));
     paste(marked.input, plain, html);
-    expect(marked.input.value).toBe(plain);
-    expect(marked.markdown()).not.toContain("---");
+    expect(marked.markdown()).toBe(table);
   }
+  const inside = mount("Results after");
+  act(() => {
+    inside.input.setSelectionRange(0, 13);
+    inside.input.toggleFormat("code");
+    inside.input.setSelectionRange(8, 8);
+  });
+  paste(inside.input, plain, html);
+  expect(inside.markdown()).toBe(`\`Results \`\n\n${table}\n\n\`after\``);
+});
+
+it("gives the caret back its marks when an unmarked table paste is declined", () => {
+  const html =
+    "<table><tr><td>A</td><td>B</td></tr><tr><td>1</td><td>2</td></tr></table>";
+  const h = mount("", { maxLength: 20 });
+  act(() => h.input.toggleFormat("bold"));
+  paste(h.input, "A\tB\n1\t2", html);
+  expect(h.markdown()).toBe("**A\tB\n1\t2**");
 });
 
 it("pastes a table whose spacing differs from its copied text as that text, without recipients", () => {

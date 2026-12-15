@@ -1339,6 +1339,16 @@ export function EditableInput({
       text: string,
       onTooLong: (() => void) | undefined = current.current.onPasteTooLong,
     ) => insert(text, undefined, undefined, undefined, true, onTooLong);
+    /** Pastes a block's source without the caret's marks, which would wrap
+     * each of its lines in code, emphasis or link delimiters. A declined
+     * paste gives the marks back to the caret. */
+    const pasteUnmarked = (paste: () => boolean) => {
+      const marks = editor.state.storedMarks;
+      editor.dispatch(editor.state.tr.setStoredMarks([]));
+      if (paste()) return true;
+      editor.dispatch(editor.state.tr.setStoredMarks(marks));
+      return false;
+    };
     /** Without formatting, this app's copy pastes as its Markdown source. Its
      * identity links stay source, so they become recipients as typed ones do. */
     const flattenedSource = (copy: EditorNode) => {
@@ -3319,25 +3329,20 @@ export function EditableInput({
               start = source.source(editor.state.selection.from),
               end = source.source(editor.state.selection.to);
             const copiedPlain = hasPlain ? plain : undefined;
-            // Pasted text takes the caret's marks, which would wrap each table
-            // line in its own code, emphasis or link delimiters.
-            const marked = (
-              editor.state.storedMarks ?? editor.state.selection.$from.marks()
-            ).some((mark) => mark.type !== composerSchema.marks.recipient);
-            const table = () => {
-              const markdown =
-                !marked &&
-                externalTableMarkdown(
-                  html,
-                  copiedPlain,
-                  current.current.maxLength,
-                );
-              return markdown ? ownBlockSource(markdown) : undefined;
-            };
-            const external =
-              !code && prose === undefined
-                ? (table() ?? externalLinkMarkdown(html, copiedPlain))
-                : undefined;
+            const convertsHtml = !code && prose === undefined;
+            const tableMarkdown =
+              convertsHtml &&
+              externalTableMarkdown(
+                html,
+                copiedPlain,
+                current.current.maxLength,
+              );
+            const table = tableMarkdown
+              ? ownBlockSource(tableMarkdown)
+              : undefined;
+            const external = convertsHtml
+              ? (table ?? externalLinkMarkdown(html, copiedPlain))
+              : undefined;
             const text = (!code && (prose ?? external)) || plain || "";
             if (!text) return true;
             const fallbackPlain =
@@ -3444,11 +3449,13 @@ export function EditableInput({
             const silentTooLong = current.current.onPasteTooLong
               ? () => {}
               : undefined;
-            if (
-              !pasteText(
+            const pasteConverted = () =>
+              pasteText(
                 text,
                 fallbackPlain ? silentTooLong : current.current.onPasteTooLong,
-              ) &&
+              );
+            if (
+              !(table ? pasteUnmarked(pasteConverted) : pasteConverted()) &&
               fallbackPlain
             )
               pasteText(fallbackPlain, current.current.onPasteTooLong);
