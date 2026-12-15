@@ -408,9 +408,6 @@ export function MessageLink({
               if (intent !== "focus") setIntent(undefined);
             },
             onBlur: () => setIntent(undefined),
-            onKeyDown(event) {
-              if (event.key === "Escape") setIntent(undefined);
-            },
           }
         : undefined;
     const Content = entry?.component;
@@ -524,6 +521,13 @@ export function MessageLink({
     const linked = root ? (
       <PreviewCard
         trigger={menuTrigger}
+        pending={
+          preview && !openMessage && intent
+            ? intent === "waiting" || intent === "prefetch"
+              ? "rest"
+              : intent
+            : undefined
+        }
         // A withheld destination's card only explains why; it isn't a link
         // until a recheck admits the reader.
         {...(controls

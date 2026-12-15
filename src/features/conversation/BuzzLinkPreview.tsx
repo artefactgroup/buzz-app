@@ -112,6 +112,7 @@ function usePreviewBody(
   const [read, setRead] = useState<{
     view: ThreadView | undefined;
     readable: boolean;
+    failure?: "not-found" | "unavailable" | undefined;
   }>();
   useEffect(() => {
     if (!session || withheld) {
@@ -140,7 +141,12 @@ function usePreviewBody(
   if (!snapshot)
     return <PreviewFailure reason="unavailable" channel={destination} />;
   const { message, ready, stopped } = linkedMessage(snapshot, messageId);
-  if (ready && message)
+  // A reconnect can retry a failed exact read. Keep its destination mounted
+  // for keyboard users, without retaining any message across access changes.
+  if (snapshot.status === "loading" && read.failure && !ready)
+    return <PreviewFailure reason={read.failure} channel={destination} />;
+  if (ready && message) {
+    if (read.failure) setRead({ ...read, failure: undefined });
     return (
       <PreviewContent
         session={session}
@@ -148,6 +154,7 @@ function usePreviewBody(
         destination={destination}
       />
     );
+  }
   // A refused read can still succeed once discovery or a queued lookup
   // admits the reader to an unjoined public channel.
   if (
@@ -160,6 +167,7 @@ function usePreviewBody(
   const reason =
     threadFailure(snapshot, true) ??
     (snapshot.status === "ready" ? "not-found" : "unavailable");
+  if (read.failure !== reason) setRead({ ...read, failure: reason });
   return <PreviewFailure reason={reason} channel={destination} />;
 }
 

@@ -537,11 +537,14 @@ function preview() {
     this.style.display = "block";
   };
   const app = fixture();
-  render(link(app.session, href(id(1)), { label: "Read this" }));
+  const { container: panel } = render(
+    link(app.session, href(id(1)), { label: "Read this" }),
+  );
   const anchor = screen.getByRole("link");
   return {
     app,
     anchor,
+    panel,
     hover() {
       fireEvent.pointerEnter(anchor);
       fireEvent.mouseEnter(anchor);
@@ -600,6 +603,64 @@ it("keeps slow reads inline and discards a late result after pointer leave", asy
   await advance(600);
   expect(card()).toBeNull();
   expect(screen.queryByRole("status")).toBeNull();
+});
+
+it.each(["focus", "hover"])(
+  "Escape dismisses a pending %s preview before its panel",
+  async (mode) => {
+    const { app, anchor, panel, hover, card, advance } = preview();
+    if (mode === "hover") {
+      panel.tabIndex = -1;
+      panel.focus();
+      hover();
+      await advance(100);
+      expect(fireEvent.keyDown(panel, { key: "Escape" })).toBe(true);
+
+      await advance(PREVIEW_REST_MS - 100);
+    } else {
+      act(() => anchor.focus());
+    }
+    await advance(150);
+    expect(anchor.hasAttribute("data-preview-loading")).toBe(true);
+    const focused = mode === "hover" ? panel : anchor;
+    expect(fireEvent.keyDown(focused, { key: "Escape", shiftKey: true })).toBe(
+      true,
+    );
+    panel.addEventListener("keydown", () => {
+      panel.hidden = true;
+    });
+    expect(fireEvent.keyDown(focused, { key: "Escape" })).toBe(false);
+    expect(panel.hidden).toBe(false);
+    expect(document.activeElement).toBe(focused);
+    expect(app.open()).toHaveLength(0);
+    await app.views[0]?.publish(ready(message(id(1))));
+    await advance(600);
+    expect(card()).toBeNull();
+    expect(screen.queryByRole("status")).toBeNull();
+    fireEvent.keyDown(focused, { key: "Escape" });
+    expect(panel.hidden).toBe(true);
+  },
+);
+
+it("keeps a focused failure card through a reconnect retry", async () => {
+  const { app, anchor, card, advance } = preview();
+  act(() => anchor.focus());
+  const read = app.views[0];
+  await read?.publish({
+    status: "error",
+    targetStatus: "error",
+    error: "Offline",
+  });
+  const destination = screen.getByRole("link", { name: "Message preview" });
+  act(() => destination.focus());
+  expect(document.activeElement).toBe(destination);
+  await read?.publish(loading);
+  await advance(600);
+  expect(document.activeElement).toBe(destination);
+  expect(card()).toBe(destination);
+  await read?.publish(ready(message(id(1))));
+  expect(destination.textContent).toContain("Linked body");
+  expect(document.activeElement).toBe(destination);
 });
 
 it("reads on focus and announces only a sustained wait before opening the result", async () => {

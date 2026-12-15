@@ -1,3 +1,4 @@
+import { holdRead } from "./message-link-read.mjs";
 import { setPluginEnabled } from "./plugin-settings.mjs";
 import {
   closeSettings,
@@ -297,18 +298,14 @@ test("a hovered message preview survives scroll anchoring and closes when its li
   const message = app.append(
     "primary",
     "alpha",
-    `Open <buzz://message?channel=alpha&id=${target.id}>.`,
+    `Open [the reply](buzz://message?channel=alpha&id=${target.id}).`,
   );
   const link = page
     .locator(`[data-channel-timeline] [data-message-id="${message.id}"]`)
-    .getByRole("link", { name: "Alice Fixture in #Alpha", exact: true });
+    .getByRole("link", { name: "the reply", exact: true });
   await expect(link).toBeInViewport();
   await virtuaIdle(page);
   const preview = page.getByLabel("Message preview", { exact: true });
-  await hoverRow(page, link);
-  await expect(
-    preview.getByText("Broadcast reply", { exact: true }),
-  ).toBeVisible();
   const scroller = page.locator('[data-channel-timeline="alpha"]');
   // Each change ends with its real scroll event and the next frame.
   const scroll = (change) =>
@@ -329,6 +326,48 @@ test("a hovered message preview survives scroll anchoring and closes when its li
         }),
       change,
     );
+  // A pending hover has no popup yet to observe the scroll.
+  const read = await holdRead(page, (filter) =>
+    filter.ids?.includes(target.id),
+  );
+  try {
+    await hoverRow(page, link);
+    await expect(link).toHaveAttribute("data-preview-loading", "");
+    // Some engines synthesize a leave during scroll. Exercise the case
+    // where the still pointer sends no boundary event to the link.
+    const restore = await link.evaluateHandle((link) => {
+      const controller = new AbortController();
+      for (const type of [
+        "pointerout",
+        "pointerleave",
+        "mouseout",
+        "mouseleave",
+      ])
+        document.addEventListener(
+          type,
+          (event) => {
+            if (link.contains(event.target)) event.stopPropagation();
+          },
+          { capture: true, signal: controller.signal },
+        );
+      return () => controller.abort();
+    });
+    try {
+      await scroll("away");
+      expect(await link.getAttribute("data-preview-loading")).toBeNull();
+    } finally {
+      await restore.evaluate((restore) => restore());
+    }
+  } finally {
+    read.release();
+  }
+  await virtuaIdle(page);
+  await expect(link).toBeInViewport();
+  await expect(preview).toHaveCount(0);
+  await hoverRow(page, link);
+  await expect(
+    preview.getByText("Broadcast reply", { exact: true }),
+  ).toBeVisible();
   // Record any dismissal: a browser can reopen the preview from its own
   // pointer update after the scroll, which would hide a close here.
   const closed = await preview.evaluateHandle((popup) => {

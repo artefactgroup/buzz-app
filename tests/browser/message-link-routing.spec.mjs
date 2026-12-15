@@ -1,3 +1,4 @@
+import { holdRead } from "./message-link-read.mjs";
 import { pauseClock } from "./clock.mjs";
 import { test, expect } from "./fixture.mjs";
 import { hoverMessage } from "./message-actions.mjs";
@@ -25,25 +26,6 @@ const offers = (page) => page.evaluate(() => window.fixtureMessageLinks.seen);
 const destination = (page) =>
   page.getByText("Contributed message destination", { exact: true });
 const row = (page, id) => page.locator(`[data-message-id="${id}"]`);
-
-async function holdRead(page, matches) {
-  let intercepted;
-  const started = new Promise((resolve) => {
-    intercepted = resolve;
-  });
-  let release;
-  const held = new Promise((resolve) => {
-    release = resolve;
-  });
-  await page.route("**/api/relay/primary/query", async (route) => {
-    if (route.request().postDataJSON().some(matches)) {
-      intercepted();
-      await held;
-    }
-    await route.continue().catch(() => {});
-  });
-  return { started, release };
-}
 
 async function links(page, app) {
   await open(page, app);
