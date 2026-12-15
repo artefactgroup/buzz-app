@@ -547,7 +547,7 @@ export function SidebarCardConversationRow({
         actionMenuOpen={overflowOpen || openActionMenus > 0}
         sharedDescription={solo ? soloSharedMarkId(channel.id) : undefined}
         sharedAction={
-          solo && trailingActionCount === 0 ? (
+          solo ? (
             <ChatSharedMark session={session} channel={channel} />
           ) : undefined
         }

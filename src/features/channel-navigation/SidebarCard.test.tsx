@@ -1029,6 +1029,7 @@ function conversationHostFixture(
     typing: [],
     trimmed: 0,
   };
+  const agentChoicesSnap = { identities: [] };
   const inboxSnap = {
     status: "ready" as const,
     items: attentionChannelId
@@ -1095,6 +1096,14 @@ function conversationHostFixture(
     agentActivity: {
       subscribe: () => () => {},
       snapshot: () => agentSnap,
+    },
+    agentChoices: {
+      subscribe: () => () => {},
+      snapshot: () => agentChoicesSnap,
+    },
+    memberAdministration: {
+      subscribe: () => () => {},
+      snapshot: () => undefined,
     },
     media: (url: string) => url,
     profiles: {

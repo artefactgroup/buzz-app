@@ -1096,11 +1096,14 @@ export function ChannelInventory({
     needsActivity,
   );
   const sections = startup.ready ? cards : noSections;
+  const hiddenCardKeys = useHiddenSidebarCardKeys(contributions);
   // Projection rejects duplicate ids; optimistic creates skip existing ids.
   const slotsMounted =
     slotsReady?.([
       ...sections.flatMap(({ key }) => (workspaceFrames.has(key) ? [] : [key])),
-      ...contributions.map(({ key }) => contributedSidebarSectionKey(key)),
+      ...contributions
+        .map(({ key }) => contributedSidebarSectionKey(key))
+        .filter((key) => !hiddenCardKeys.has(key)),
     ]) ?? true;
   // A target for another community has no destination in this sidebar.
   const location =
@@ -1720,7 +1723,6 @@ export function ChannelInventory({
       .map((region) => ({ key: `solo-region:${region.key}` })),
     sidebar.contributionOrder,
   ).map(({ key }) => key);
-  const hiddenCardKeys = useHiddenSidebarCardKeys(orderedContributions);
   const visibleCardKeys = new Set([
     ...orderedContributions
       .map(({ key }) => contributedSidebarSectionKey(key))

@@ -6008,3 +6008,111 @@ it("omits Rename from a thread-only card row menu for an editable Solo chat", as
   expect(screen.queryByRole("menuitem", { name: "Rename" })).toBeNull();
   fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
 });
+
+it("excludes hidden plugin cards from sidebar slot readiness", async () => {
+  const hiddenState = { hidden: true };
+  const hiddenCard: RegisteredSidebarCard = {
+    id: "queue",
+    title: "Review queue",
+    component: () => <div>Queue body</div>,
+    state: {
+      snapshot: () => hiddenState,
+      subscribe: () => () => {},
+    },
+    key: "fixture/queue",
+    pluginId: "fixture",
+    revision: "one",
+  };
+  const cards = [hiddenCard];
+  const sidebarSections: SidebarSections = {
+    version: 1,
+    conversationRows: true,
+    cardLifecycle: true,
+    snapshot: () => cards,
+    subscribe: () => () => {},
+    register: () => {},
+    registerCard: () => {},
+  };
+  const h = fixture(undefined, "ready", undefined, sidebarSections);
+  writeView(h.session.scope, "channel-sidebar", {
+    collapsed: [],
+    contributionOrder: [],
+    scrollTop: 120,
+    location: "conversation:alpha",
+  });
+  render(h.view("alpha"));
+  expect(screen.queryByText("Review queue")).toBeNull();
+  const viewport = screen.getByRole("navigation", {
+    name: "Subscribed channels",
+  });
+  await waitFor(() => expect(viewport.scrollTop).toBe(120));
+});
+
+it("renders the Shared indicator on a shared Solo card row alongside card row actions", async () => {
+  const peerPubkey = "b".repeat(64);
+  const card: RegisteredSidebarCard = {
+    id: "queue",
+    title: "Review queue",
+    component: ({ Row }) => (
+      <Row conversation={{ channelId: "solo-chat" }} label="Shared solo" />
+    ),
+    key: "fixture/queue",
+    pluginId: "fixture",
+    revision: "one",
+  };
+  const cards = [card];
+  const sidebarSections: SidebarSections = {
+    version: 1,
+    conversationRows: true,
+    cardLifecycle: true,
+    snapshot: () => cards,
+    subscribe: () => () => {},
+    register: () => {},
+    registerCard: () => {},
+  };
+  const h = fixture(
+    undefined,
+    "ready",
+    [
+      {
+        id: "solo-chat",
+        name: "Solo chat",
+        channelType: "solo",
+        members: ["a".repeat(64), peerPubkey],
+      },
+    ],
+    sidebarSections,
+  );
+  const profiles = new Map([
+    [
+      peerPubkey,
+      {
+        pubkey: peerPubkey,
+        name: "Peer",
+        nameIsFallback: false,
+        isAgent: false,
+      },
+    ],
+  ]);
+  Object.assign(h.session, {
+    profiles: {
+      ...h.session.profiles,
+      snapshot: () => profiles,
+      subscribe: () => () => {},
+    },
+  });
+  render(h.view("solo-chat"));
+
+  const cardRow = document.querySelector<HTMLElement>(
+    '[data-sidebar-section="plugin:fixture/queue"] [data-channel-sidebar-row]',
+  );
+  expect(cardRow).not.toBeNull();
+  expect(cardRow).toHaveAttribute("data-row-action", "card");
+  expect(
+    cardRow?.querySelector("button[data-card-row-overflow]"),
+  ).not.toBeNull();
+  expect(cardRow?.querySelector("[data-solo-shared]")).not.toBeNull();
+  expect(
+    cardRow?.querySelector<HTMLButtonElement>("button[data-sidebar-row-id]"),
+  ).toHaveAccessibleDescription("Shared");
+});
