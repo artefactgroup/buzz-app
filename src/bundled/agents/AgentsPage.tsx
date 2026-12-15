@@ -547,12 +547,14 @@ export function AgentsPage({
     // another agent's visit leaves a running save or restart open, so its
     // failure still shows.
     if (!routedAgent || !routedEntry || teamBusy.current) return;
-    const { selectedKey, unsaved } = leave.current;
+    const { browse, selectedKey, unsaved } = leave.current;
     if (unsaved.saving && routedAgent !== selectedKey) return;
-    setEditingTeam(undefined);
-    setSharedSelection(undefined);
-    setTab("yours");
-    setSelectedKey(routedAgent);
+    // Another agent's unsaved edits are asked about first, as choosing it is.
+    browse(routedAgent, () => {
+      setEditingTeam(undefined);
+      setSharedSelection(undefined);
+      setTab("yours");
+    });
   }, [routedAgent, routedEntry]);
   useEffect(() => {
     if (!routedTeams || !routedEntry) return;

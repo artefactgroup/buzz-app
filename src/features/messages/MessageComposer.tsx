@@ -4855,6 +4855,11 @@ function Composer({
     focus: () => input.current?.focus(),
   });
   const voiceCommands = useLatestCallbacks({ capture: voice.begin });
+  // Recording tools hide without capture, wherever they are placed.
+  const toolCapture =
+    canAttach && !editing.target && !replyHeld
+      ? { capture: voiceCommands.capture }
+      : {};
   const queuedCommands = useLatestCallbacks({ onEdit: startQueuedEdit });
   const leadingCommands = useLatestCallbacks({
     /** Every remove X, a toolbar avatar's or a chip's own, removes one
@@ -5754,9 +5759,7 @@ function Composer({
                   {extensions ? (
                     <ComposerTools
                       registry={extensions.tools}
-                      {...(canAttach && !editing.target && !replyHeld
-                        ? { capture: voiceCommands.capture }
-                        : {})}
+                      {...toolCapture}
                       renderLeading={renderLeadingTools}
                       session={session}
                       scope={scope}
@@ -5806,6 +5809,7 @@ function Composer({
               {active && extensions && (
                 <ComposerTools
                   registry={extensions.tools}
+                  {...toolCapture}
                   placement="send"
                   session={session}
                   scope={scope}

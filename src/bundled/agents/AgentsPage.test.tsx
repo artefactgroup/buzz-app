@@ -7175,6 +7175,46 @@ describe("team editor visits", () => {
     );
   });
 
+  it("asks before an agent's visit discards another agent's unsaved settings", async () => {
+    const user = userEvent.setup();
+    const ada = agent("Ada", 1);
+    const bo = agent("Bo", 2);
+    const memory = {
+      ...page,
+      route: { version: 1, params: { agent: ada.pubkey, tab: "memory" } },
+    } as const;
+    const view = setup([ada, bo], {
+      dirtySettings: true,
+      page: at(memory, "memory"),
+    });
+    const show = (where: ReturnType<typeof at>) =>
+      view.rerender(
+        <AgentsPage agents={view.agents} relay={view.relay} {...where} />,
+      );
+    await user.click(
+      within(screen.getByRole("grid", { name: "Agents" })).getByText("Bo"),
+    );
+    await user.click(screen.getByRole("tab", { name: "Identity" }));
+    await user.type(screen.getByRole("textbox", { name: "Reply" }), "!");
+    // Back to Ada's Memory tab asks; Keep editing stays on Bo's edit.
+    show(at(memory, "memory-back"));
+    await user.click(
+      within(
+        await screen.findByRole("alertdialog", { name: "Discard changes?" }),
+      ).getByRole("button", { name: "Keep editing" }),
+    );
+    expect(screen.getByRole("textbox", { name: "Reply" })).toHaveValue(
+      "Bo says hi!",
+    );
+    show(at(memory, "memory-again"));
+    await user.click(
+      within(
+        await screen.findByRole("alertdialog", { name: "Discard changes?" }),
+      ).getByRole("button", { name: "Discard changes" }),
+    );
+    expect(screen.getByRole("heading", { name: "Ada" })).toBeInTheDocument();
+  });
+
   it("ends the team's visit when its editor closes", async () => {
     const user = userEvent.setup();
     const where = at(visit, "team");

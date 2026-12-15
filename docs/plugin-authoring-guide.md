@@ -571,8 +571,9 @@ if (read?.place === "here")
   `base` lists the base sections the owner changed or turned off, the ones the
   conversation's managing plugin replaced, and the full base `text`.
 - Each call reads the Canvas and memory again. `subscribeInstructions(listener)`
-  calls `listener` when agent settings, teams or active plugins change; a
-  Canvas or memory edit may not, so read again when your view opens.
+  calls `listener` when agent settings, teams or active plugins change, until
+  your plugin stops; a Canvas, memory or base instructions edit may not, so
+  read again when your view opens.
 - To open where a block is edited, use `ctx.navigation.open`: the Agents page
   (`kind: "page"`, `pluginId: "buzz.agents"`, `pageId: "agents"`) with route
   params `{ agent }` for agent settings, `{ agent, tab: "memory" }` for its

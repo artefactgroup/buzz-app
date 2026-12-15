@@ -93,6 +93,7 @@ import { useOpenTranscript } from "./OpenedConversation";
 import { TranscriptPanel } from "./TranscriptPanel";
 import { isBundledOwner, isIssuedOwner } from "../../plugins/provenance";
 import { pluginInstalled } from "../../plugins/installation-status";
+import { pluginCallerLive } from "../../plugins/status";
 import {
   awaitRecommendation,
   candidatesFor,
@@ -5515,10 +5516,15 @@ export class AgentsService extends Service implements Agents {
   /** Whether the caller may read agents' instruction blocks: a plugin whose
    * manifest declares `host.agentInstructionReads`, on the owner the runtime
    * issued it. A scope without an owner is refused too, since any plugin can
-   * extend its context to drop its own; no host code reads these. */
+   * extend its context to drop its own; no host code reads these. A handle
+   * kept after its plugin stopped or reloaded reads nothing. */
   private readsInstructions() {
     const owner = this.ctx.pluginOwner;
-    return isIssuedOwner(owner) && owner?.agentInstructionReads === true;
+    return (
+      isIssuedOwner(owner) &&
+      owner?.agentInstructionReads === true &&
+      pluginCallerLive(this.ctx)
+    );
   }
   private refuseInstructionReads() {
     if (!this.readsInstructions())
@@ -5538,7 +5544,10 @@ export class AgentsService extends Service implements Agents {
     });
     if (!sources) return undefined;
     if (sources === "remote") return { place: "elsewhere" };
+    const ctx = this.ctx;
     const read = await readInstructionBlocks(sources);
+    // A plugin that stopped while the Canvas and memory were read gets none.
+    if (!pluginCallerLive(ctx)) return undefined;
     const status = this.ctx.pluginStatus as Context["pluginStatus"] | undefined;
     const plugin = (id: string) => ({ id, name: status?.name?.(id) ?? id });
     const managing = read.base.plugin;
@@ -5564,14 +5573,22 @@ export class AgentsService extends Service implements Agents {
   }
   subscribeInstructions(listener: () => void) {
     this.refuseInstructionReads();
-    // Plugin instructions change with plugin activation, not agent state.
-    const status = this.ctx.pluginStatus as Context["pluginStatus"] | undefined;
-    const stopAgents = this.subscribe(listener);
-    const stopPlugins = status?.subscribe(listener);
-    return () => {
-      stopAgents();
-      stopPlugins?.();
+    const ctx = this.ctx;
+    const status = ctx.pluginStatus as Context["pluginStatus"] | undefined;
+    const notify = () => {
+      if (pluginCallerLive(ctx)) listener();
     };
+    // Plugin instructions change with plugin activation, not agent state.
+    // The plugin's scope ends both when the plugin stops.
+    const stop = ctx.effect(() => {
+      const stopAgents = this.subscribe(notify);
+      const stopPlugins = status?.subscribe(notify);
+      return () => {
+        stopAgents();
+        stopPlugins?.();
+      };
+    });
+    return () => void stop();
   }
   /** Internal, the reader behind `instructionBlocks`: what the owner's agent
    * `pubkey` reads to build its next turn in `place`, read from the sources

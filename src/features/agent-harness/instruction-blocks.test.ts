@@ -186,6 +186,40 @@ it("lists the sections the agent's next turn carries", async () => {
   );
   expect(blocks.memory).toBe(read.memory);
   expect(blocks.base.text).toBe(read.composeBase());
+  // A handle kept after its plugin stops reads nothing and hears nothing.
+  let kept: AgentsService | undefined;
+  const fiber = f.ctx
+    .extend({
+      pluginOwner: issuedOwner(
+        Object.freeze({
+          id: "example.stopped",
+          revision: "one",
+          agentInstructionReads: true,
+        }),
+      ),
+    })
+    .plugin({
+      inject: ["agents"],
+      apply: (plugin: Context) => {
+        kept = plugin.agents as unknown as AgentsService;
+      },
+    });
+  await fiber.await();
+  const heard = vi.fn();
+  const live = vi.fn();
+  kept?.subscribeInstructions(heard);
+  reader.subscribeInstructions(live);
+  await fiber.dispose();
+  await expect(
+    kept?.instructionBlocks(bot, { channelId: channel }),
+  ).rejects.toThrow("host.agentInstructionReads");
+  await f.service.saveTeam({
+    name: "Example Reviews",
+    instructions: "Pair on releases.",
+    members: [bot],
+  });
+  await vi.waitFor(() => expect(live).toHaveBeenCalled());
+  expect(heard).not.toHaveBeenCalled();
   // The grant counts only on an owner the plugin runtime issued, and a scope
   // that drops its owner is not taken for host code.
   for (const pluginOwner of [

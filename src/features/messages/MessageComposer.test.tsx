@@ -18375,6 +18375,7 @@ it.each([
 
 it("withholds recording tools while a message edit cannot take attachments", async () => {
   const empty: readonly never[] = [];
+  // A recorder by Send gets capture exactly as one with the other tools.
   const tools: readonly Contribution<ComposerTool>[] = [
     {
       id: "capture",
@@ -18382,6 +18383,16 @@ it("withholds recording tools while a message edit cannot take attachments", asy
       pluginId: "test",
       revision: "1",
       title: "Capture",
+      component: ({ capture }) =>
+        capture ? <button type="button">Start recording</button> : null,
+    },
+    {
+      id: "capture-send",
+      key: "test/capture-send",
+      pluginId: "test",
+      revision: "1",
+      title: "Capture by Send",
+      placement: "send",
       component: ({ capture }) =>
         capture ? <button type="button">Start recording</button> : null,
     },
@@ -18407,14 +18418,16 @@ it("withholds recording tools while a message edit cannot take attachments", asy
     { wrapper: ToastProvider },
   );
   const input = within(view.container).getByRole("textbox");
-  expect(screen.getByRole("button", { name: "Start recording" })).toBeVisible();
+  const recorders = () =>
+    screen.queryAllByRole("button", { name: "Start recording" });
+  expect(recorders()).toHaveLength(2);
   fireEvent.keyDown(input, { key: "ArrowUp" });
   expect(input).toHaveAccessibleName("Edit message");
-  expect(screen.queryByRole("button", { name: "Start recording" })).toBeNull();
+  expect(recorders()).toHaveLength(0);
   fireEvent.click(
     within(view.container).getByRole("button", { name: "Cancel edit" }),
   );
-  expect(screen.getByRole("button", { name: "Start recording" })).toBeVisible();
+  expect(recorders()).toHaveLength(2);
 });
 
 it.each([true, false])(

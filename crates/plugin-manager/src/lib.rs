@@ -1012,6 +1012,8 @@ fn registry_manifest<S: serde::Serializer>(
     saved.min_buzz_version = None;
     if let Some(host) = &mut saved.host {
         host.secrets.clear();
+        // Newer than Buzz 1.0.17, which rejects it; kept beside the artifact.
+        host.agent_instruction_reads = false;
     }
     saved.serialize(serializer)
 }
@@ -1019,7 +1021,8 @@ fn registry_manifest<S: serde::Serializer>(
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Installed {
     /// Older builds reject the entire registry on an unknown field. Keep
-    /// minBuzzVersion and credential declarations in the original artifact.
+    /// minBuzzVersion, credential declarations and
+    /// `host.agentInstructionReads` in the original artifact or beside it.
     #[serde(serialize_with = "registry_manifest")]
     manifest: Manifest,
     current: String,
@@ -1751,8 +1754,23 @@ impl Manager {
             .join(id)
             .join(format!("{revision}.min-buzz-version"))
     }
+    /// Marks an artifact whose manifest grants `host.agentInstructionReads`,
+    /// which `registry.json` cannot hold (see `Installed`).
+    fn instruction_reads_path(&self, id: &str, revision: &str) -> PathBuf {
+        self.root
+            .join("artifacts")
+            .join(id)
+            .join(format!("{revision}.agent-instruction-reads"))
+    }
     fn save_min_buzz_version(&self, manifest: &Manifest, revision: &str) -> Result<()> {
         // An artifact's revision is its hash, so an existing file is already right.
+        if manifest
+            .host
+            .as_ref()
+            .is_some_and(|host| host.agent_instruction_reads)
+        {
+            atomic_write(&self.instruction_reads_path(&manifest.id, revision), b"")?;
+        }
         match &manifest.min_buzz_version {
             Some(version) => atomic_write(
                 &self.min_buzz_version_path(&manifest.id, revision),
@@ -1909,8 +1927,13 @@ impl Manager {
             } else {
                 None
             };
+            let reads = self.instruction_reads_path(&id, &p.current).exists();
             let mut manifest = Manifest {
                 min_buzz_version: self.saved_min_buzz_version(&id, &p.current),
+                host: p.manifest.host.map(|host| HostGrants {
+                    agent_instruction_reads: reads,
+                    ..host
+                }),
                 ..p.manifest
             };
             if let Some(host) = &mut manifest.host {
@@ -4533,6 +4556,41 @@ mod tests {
         assert!(error.contains("this is Buzz 1.9.9"), "{error}");
         // A manager that does not know its Buzz version refuses nothing.
         assert!(manifest.check_buzz_version(None).is_ok());
+    }
+
+    #[test]
+    fn the_registry_omits_the_instruction_reads_grant_and_the_catalog_keeps_it() {
+        let temp = tempfile::tempdir().unwrap();
+        let manager = Manager::open(Some(temp.path().into()), "test", false).unwrap();
+        let source = temp.path().join("build");
+        fs::create_dir(&source).unwrap();
+        fs::write(source.join("plugin.js"), "export function apply() {}").unwrap();
+        fs::write(
+            source.join("manifest.json"),
+            r#"{"id":"example.page","name":"Example","apiVersion":1,"host":{"agentInstructionReads":true}}"#,
+        )
+        .unwrap();
+        sign_source(&source);
+        manager.install(&source).unwrap();
+        // Buzz 1.0.17 rejects the whole registry over a host field it doesn't know.
+        let registry = fs::read_to_string(manager.storage_root().join("registry.json")).unwrap();
+        assert!(!registry.contains("agentInstructionReads"), "{registry}");
+        let read = |manager: &Manager| {
+            manager
+                .catalog()
+                .unwrap()
+                .plugins
+                .into_iter()
+                .find(|plugin| plugin.manifest.id == "example.page")
+                .unwrap()
+                .manifest
+                .host
+                .is_some_and(|host| host.agent_instruction_reads)
+        };
+        assert!(read(&manager));
+        assert!(read(
+            &Manager::open(Some(temp.path().into()), "test", false).unwrap()
+        ));
     }
 
     #[test]

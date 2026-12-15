@@ -2091,10 +2091,11 @@ export type Agents = {
     pubkey: string,
     place: Readonly<{ channelId: string; root?: string }>,
   ): Promise<AgentInstructionBlocks | undefined>;
-  /** Calls `listener` when the blocks may have changed: an agent's settings,
-   * teams or base instructions, or a plugin turning on or off. A Canvas or
-   * memory edit, or what a plugin sets for one conversation, may not call
-   * it: read again when the owner opens your view. Needs `host.agentInstructionReads`, and throws without
+  /** Calls `listener` when the blocks may have changed: an agent's settings
+   * or teams, or a plugin turning on or off. A Canvas, memory or base
+   * instructions edit, or what a plugin sets for one conversation, may not
+   * call it: read again when the owner opens your view. It stops when your
+   * plugin does. Needs `host.agentInstructionReads`, and throws without
    * it. */
   subscribeInstructions?(listener: () => void): () => void;
   /** Where agent types keep what they save for an agent, such as its
