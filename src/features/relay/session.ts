@@ -1546,6 +1546,7 @@ export function createRelaySession(
             ? { liveLag: transport.liveLag }
             : {}),
           groups: transport.groups,
+          mentionableGroups: transport.mentionableGroups,
           media: (url, size) => transport.media(url, size),
           statuses: {
             image: (author) => {
