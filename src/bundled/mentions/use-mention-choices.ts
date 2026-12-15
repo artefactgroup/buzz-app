@@ -36,6 +36,7 @@ import { useNamesRevision } from "../../features/identity-names/react";
 import { splitChecked } from "../../features/search/checked-first";
 import {
   useVerifiedNames,
+  verifiedPending,
   withVerifiedNames,
   type VerifiedPerson,
 } from "../../features/profiles/useVerifiedNames";
@@ -578,7 +579,13 @@ export function useMentionChoices(
       install({ session, key, rows, people: none });
     }
   }
-  if (rows && rows.length < MENTION_ROWS) {
+  // A search's verified names land just after its rows. Wait for them, so a
+  // person's first placement ranks by their verified username (README
+  // section 4 rule 3).
+  const verifying = directory.people.some(
+    ({ pubkey, isAgent }) => !isAgent && verifiedPending(session, pubkey),
+  );
+  if (rows && rows.length < MENTION_ROWS && !verifying) {
     // Append-only: late invited or own agents and directory pages never move
     // shown rows. Member-list changes keep their installed set until the query
     // changes.

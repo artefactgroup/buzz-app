@@ -297,10 +297,11 @@ function buildCandidates(
       const shared = profiles.get(recipient.pubkey)?.verified;
       const searched = verified.get(recipient.pubkey);
       const fullName = shared?.fullName ?? searched?.fullName;
+      const verifiedUsername = shared?.username ?? searched?.username;
       // Without a verified profile, kind:0's own handle still finds them.
       const username =
         shared || searched
-          ? (shared?.username ?? searched?.username)
+          ? verifiedUsername
           : profiles.get(recipient.pubkey)?.username;
       // A searched person's name already is their verified label.
       const otherName = shared
@@ -311,6 +312,8 @@ function buildCandidates(
         ...(execution ? { execution } : {}),
         /** The verified name the label is not, shown beside the row's detail. */
         ...(otherName ? { otherName } : {}),
+        /** A community-verified username: typed exactly, it leads (README section 4 rule 3). */
+        ...(verifiedUsername ? { username: verifiedUsername } : {}),
         member: memberKeys.has(recipient.pubkey),
         /**
          * In a saved chat's roster but not in its member list: listed and

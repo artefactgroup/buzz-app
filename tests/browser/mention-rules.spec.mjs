@@ -285,6 +285,25 @@ test("a DM sends outside people as references without asking", async ({
   await expect(input).toHaveJSProperty("value", "");
 });
 
+// The search's verified names land after its rows: the first placement must
+// still put the exact verified username first (README section 4 rule 3).
+test("a cold DM search lists the person whose verified username is the query first", async ({
+  page,
+}) => {
+  await page.goto(
+    "/tests/fixtures/mentions.html?nonmember-admission&dm&verified-search",
+  );
+  page.on(
+    "console",
+    (m) => m.text().startsWith("DBG") && console.log(m.text()),
+  );
+  const input = page.getByRole("textbox", { name: "Message #General" });
+  await input.pressSequentially("@kel");
+  const options = page.getByRole("option");
+  await expect(options).toHaveCount(6);
+  await expect(options.first()).toContainText("Kim Ellis");
+});
+
 // A DM adds agents in place, so an outside agent gets the same switch; a
 // person stays a reference, named in the notice.
 test("a DM adds only the outside agent switched on, then notifies it", async ({

@@ -12,7 +12,7 @@ Find and mention people, agents, and teams while you write.
 
 # Mention rules
 
-`version 6` · `client contract` · `uses existing tags`
+`version 7` · `client contract` · `uses existing tags`
 
 ## Abstract
 
@@ -218,7 +218,11 @@ Remove choices that do not match. Sort the rest by the first rule that differs:
    leads when an alias equals the query or is longer and continues it with a
    new word: the next code point after the query is not a letter, mark or
    digit, so `Sol 6` and `Sol-6` continue `sol` but `Solana` does not. Compare
-   with the section 3 normalization. Other agents never lead, and an empty
+   with the section 3 normalization. A person or an agent that the viewer
+   owns also leads, whether or not its label matches, when its
+   community-verified username equals the query: no one can claim a verified
+   username, so `kel` puts `Kim Ellis`, verified as `kel`, first. A
+   self-declared handle is only an alias. Other agents never lead, and an empty
    query leads no one. So `sol` puts the viewer's `Sol 6` above another
    person's agent named `Sol`, in the channel or not, but not above a person
    named `Sol`.
@@ -577,7 +581,7 @@ each choice supplies its own label.
 | `tags.read` | Section 8 reader. `expected` is `{mentions, references}`. |
 
 Choice defaults: `label` is `name`, `aliases` is `[name]`, and `agent`, `owned`,
-`attested` (owned only by a verified owner claim) and `managed` are false. `elsewhere` (the host of another community) is absent. `history` maps a key to recency (higher is newer).
+`attested` (owned only by a verified owner claim) and `managed` are false. `username` (a community-verified username, section 4 rule 3) is absent. `elsewhere` (the host of another community) is absent. `history` maps a key to recency (higher is newer).
 `presence` maps a key to `online` or `away`; a missing key is unknown.
 
 Section 6 and the decisions in section 7 are interaction rules. Test them with

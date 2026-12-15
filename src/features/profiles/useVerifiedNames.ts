@@ -36,6 +36,8 @@ const lookups = new WeakMap<
   ProfileQueries,
   { authority: VerifiedProfileAuthority; found: Found; stop: () => void }
 >();
+// People a lookup is reading now, so a chooser can wait for their names.
+const reading = new WeakMap<ProfileQueries, Set<string>>();
 function foundFor(
   profiles: ProfileQueries,
   authority: VerifiedProfileAuthority,
@@ -122,6 +124,9 @@ export function useVerifiedNames(
       .slice(0, PROFILE_CACHE_BASE);
     if (!queue.length) return;
     const controller = new AbortController();
+    const asking = reading.get(profiles) ?? new Set<string>();
+    reading.set(profiles, asking);
+    for (const pubkey of queue) asking.add(pubkey);
     void (async () => {
       for (let start = 0; start < queue.length; start += BATCH) {
         const wanted = queue.slice(start, start + BATCH);
@@ -147,7 +152,11 @@ export function useVerifiedNames(
         }
         setRevision((value) => value + 1);
       }
-    })();
+    })().finally(() => {
+      for (const pubkey of queue) asking.delete(pubkey);
+      // A pass that read nothing still ends the wait for these people.
+      if (!controller.signal.aborted) setRevision((value) => value + 1);
+    });
     return () => controller.abort();
   }, [profiles, read, searched, authority, subjects, settled, key]);
   // biome-ignore lint/correctness/useExhaustiveDependencies: a landed read moves the revision.
@@ -162,6 +171,21 @@ export function useVerifiedNames(
     }
     return named.size ? named : none;
   }, [profiles, authority, subjects, revision, heads]);
+}
+
+/** Whether a search just found `pubkey` and a lookup will read or is reading
+ * their verified names, which are not known here yet. */
+export function verifiedPending(session: VerifiedNamesSession, pubkey: string) {
+  const { profiles } = session;
+  const authority = profiles.verifiedAuthority?.();
+  return (
+    !!authority &&
+    !!session.directMessages?.verified &&
+    !profiles.snapshot().get(pubkey)?.verified &&
+    !profiles.verifiedHeld?.(pubkey) &&
+    (!!session.directMessages.searched?.(pubkey, authority) ||
+      !!reading.get(profiles)?.has(pubkey))
+  );
 }
 
 /** A person's verified name as these lookups or the shared profiles hold it

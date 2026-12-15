@@ -34,9 +34,20 @@ import {
   bounds,
 } from "../../src/features/relay/testing";
 import { matchesEvent } from "../../src/features/relay/projection";
-import type { RelayEvent } from "../../src/features/relay/events";
+import { eventDto, type RelayEvent } from "../../src/features/relay/events";
+import { setNamePreference } from "../../src/features/profiles/name-preference";
 
 const showSettings = new URLSearchParams(location.search).has("settings");
+// The relay's people search finds a person, shown by full name, by their
+// verified username, beside agents whose names start with it.
+const verifiedSearch = new URLSearchParams(location.search).has(
+  "verified-search",
+);
+if (verifiedSearch) setNamePreference("full-name");
+const verifiedPerson = keypair();
+const kelAgents = ["Kelp", "Kelvin", "Kelso", "Kelby", "Kelpie"].map(
+  (name) => ({ name, key: keypair() }),
+);
 const viewer = keypair(),
   relay = keypair(),
   first = keypair(),
@@ -191,6 +202,44 @@ const owner = createRelaySession(
               : [],
       };
     },
+    ...(verifiedSearch
+      ? {
+          verifiedProfiles: {
+            pubkey: relay.pubkey,
+            multipleIssuers: false,
+            searchable: true,
+          },
+          async searchProfiles(query: string) {
+            const text = query.toLowerCase();
+            return [
+              ...("kel".startsWith(text)
+                ? [
+                    profile(verifiedPerson, { name: "Kim Ellis" }),
+                    eventDto(
+                      signed(relay, {
+                        kind: 30382,
+                        content: "",
+                        tags: [
+                          ["d", verifiedPerson.pubkey],
+                          ["p", verifiedPerson.pubkey],
+                          ["active", "true"],
+                          ["display_name", "Kim Ellis"],
+                          ["username", "kel"],
+                          ["issuer_label", "Example"],
+                          ["verified_at", "1000000"],
+                          ["full_name", "Kim Ellis"],
+                        ],
+                      }),
+                    ),
+                  ]
+                : []),
+              ...kelAgents
+                .filter(({ name }) => name.toLowerCase().startsWith(text))
+                .map(({ name, key }) => profile(key, { name, is_agent: true })),
+            ];
+          },
+        }
+      : {}),
     subscribe(callbacks) {
       incoming = callbacks.receive;
       callbacks.state({ status: "connected", routes: [] });
