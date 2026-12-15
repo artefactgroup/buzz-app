@@ -9192,9 +9192,8 @@ export class AgentsService extends Service implements Agents {
     const stopRosters = live.subscribeRoster(() =>
       runnersOf(this).releaseHeld(heard),
     );
-    // Mutes once known let muted-channels watches catch up.
     const stopMutes = session.sidebarPreferences.subscribe(() =>
-      runnersOf(this).mutesChanged(),
+      runnersOf(this).mutesChanged(heard),
     );
     return () => {
       stopEvents();

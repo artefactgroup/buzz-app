@@ -538,6 +538,8 @@ type Runner = {
   /** Watched events whose channel roster is not confirmed yet, by id: they are
    * matched again once it is (see `RunnerHost.member`). */
   readonly held: Map<string, PendingEvent>;
+  /** Classifications waiting for the owner's mutes to be known. */
+  readonly mutesWaiting: (() => void)[];
   /** Notes plugins left for its next turn, grouped by channel and targeted root. */
   readonly notes: Map<
     string,
@@ -1735,6 +1737,7 @@ export class AgentRunners {
       typing: new Map(),
       transitioning: this.transitions.has(pubkey),
       held: new Map(),
+      mutesWaiting: [],
       notes: new Map(),
       mayHold: true,
       epoch: 0,
@@ -2120,21 +2123,6 @@ export class AgentRunners {
    * the next catch-up starts. Any other stream, and one whose checkpoint is
    * still before the connect or before its route came back, is read again,
    * up to a little before now. */
-  /** The owner's mutes changed or became known: each muted-channels watch
-   * reads now what it could not take, rather than at its next poll. */
-  mutesChanged() {
-    for (const runner of this.runners.values()) {
-      const pass = this.passes.get(passKey(runner.key, "watches"));
-      const attention = this.host.agent(runner.key)?.attention ?? {};
-      if (
-        Object.values(attention).some(
-          ({ value }) => value.type === "event" && value.channels === "muted",
-        )
-      )
-        delete pass?.doneAt;
-    }
-    this.catchUp(false);
-  }
   catchUp(tick: boolean) {
     const now = seconds();
     let changed = false;
@@ -2716,17 +2704,11 @@ export class AgentRunners {
       this.setCheckpoint(key, checkpoint);
       this.saveCheckpoints();
     };
-    // A muted-channels stream whose owner's mutes are not known now.
-    const mutesUnknown = (stream: Stream) => {
-      const agent = this.host.agent(runner.key);
-      return !!stream.muted && (!agent || !this.host.mutes?.(agent));
-    };
     try {
       const slugs = [...new Set(streams.map(({ slug }) => slug))];
       for (const slug of slugs) {
         for (const stream of streams.filter((item) => item.slug === slug))
-          windows: for (;;) {
-            if (mutesUnknown(stream)) break;
+          for (;;) {
             const window = await readWindow(
               stream,
               this.checkpoints[stream.key],
@@ -2798,9 +2780,6 @@ export class AgentRunners {
             );
             let skipped = window.skipped;
             for (let index = 0; index < events.length; ) {
-              // Mutes that became unknown leave the rest, and the
-              // checkpoint, for the next pass.
-              if (mutesUnknown(stream)) break windows;
               const taken = await this.caughtUp(
                 runner,
                 pass,
@@ -2899,12 +2878,7 @@ export class AgentRunners {
   ) {
     const mentions: { trigger: Trigger; channel?: string }[] = [];
     const watches = new Map<string, WatchTrigger[]>();
-    const compiled = this.watches(runner, agent);
-    const own =
-      compiled.find((item) => item.slug === slug)?.watch.channels === "muted";
-    const others = new Set(
-      compiled.flatMap((item) => (item.slug === slug ? [] : [item.slug])),
-    );
+    const aside = new Set<RelayEvent>();
     let taken = 0;
     let bytes = 0;
     for (const event of events) {
@@ -2912,22 +2886,18 @@ export class AgentRunners {
       // Seen once its first watches have it; the rest still get it.
       const fanning =
         runner.fanning?.id === event.id ? runner.fanning : undefined;
-      const seen = !fanning && this.hasSeen(runner, event.id, channel);
       const heard =
-        event.pubkey === agent.pubkey || (seen && !own)
+        (!fanning && this.hasSeen(runner, event.id, channel)) ||
+        event.pubkey === agent.pubkey
           ? { triggers: [] }
-          : seen
-            ? // Seen while its mutes were unknown: only this muted-channels
-              // watch may still take it, as its stream did not hear it.
-              this.heard(runner, agent, event, false, others)
-            : this.heard(
-                runner,
-                agent,
-                event,
-                this.readAddressable.get(event) ??
-                  this.host.unattended(agent, event, false),
-                fanning?.done,
-              );
+          : this.heard(
+              runner,
+              agent,
+              event,
+              this.readAddressable.get(event) ??
+                this.host.unattended(agent, event, false),
+              fanning?.done,
+            );
       if (heard.discarded?.length) {
         this.heardLive(agent, event, new Set(heard.discarded));
         runner.fanning = {
@@ -2977,6 +2947,8 @@ export class AgentRunners {
         if (!taken) this.fanOut(runner, agent, event, triggers, slug, skipped);
         break;
       }
+      if (heard.triggers.every((trigger) => trigger.type === "watch"))
+        aside.add(event);
       mentions.splice(0, mentions.length, ...nextMentions);
       watches.clear();
       for (const [key, list] of nextWatches) watches.set(key, list);
@@ -2989,6 +2961,11 @@ export class AgentRunners {
       const channel = channelOf(event);
       if (this.hasSeen(runner, event.id, channel)) continue;
       this.markSeen(runner, event.id, channel);
+      const deferred = aside.has(event)
+        ? this.deferred(runner, agent, event)
+        : [];
+      if (deferred.length)
+        this.setAside(runner, agent, event, channel, deferred);
     }
     this.give(runner, agent, mentions, watches, slug, skipped);
     return taken;
@@ -3138,6 +3115,17 @@ export class AgentRunners {
       console.warn("Agent catch-up progress was not saved", error);
     }
   }
+  /** The owner's mutes changed for the agents `heard` names: what their
+   * muted-channels watches set aside, and work parked on the mutes, go on. */
+  mutesChanged(heard: (agent: Agent) => boolean) {
+    this.releaseHeld(heard);
+    for (const runner of this.runners.values()) {
+      const agent = this.host.agent(runner.key);
+      if (!agent || !heard(agent)) continue;
+      for (const resolve of runner.mutesWaiting.splice(0)) resolve();
+      void this.drain(runner);
+    }
+  }
   /** Matches the held events of a community's agents again, as its rosters
    * change: one now confirmed wakes the watches it matches, or none. They go
    * back through the backlog, ahead of what came after them: a confirmed
@@ -3151,6 +3139,13 @@ export class AgentRunners {
       runner.backlog.unshift(...runner.held.values());
       runner.held.clear();
       this.admit(runner);
+    }
+  }
+  private holdEvent(runner: Runner, agent: Agent, entry: PendingEvent) {
+    runner.held.set(entry.event.id, entry);
+    if (runner.held.size > HELD_LIMIT) {
+      runner.held.delete(runner.held.keys().next().value as string);
+      console.warn(`Agent ${agent.name} dropped a watched event it held`);
     }
   }
   private deliver(
@@ -3171,27 +3166,22 @@ export class AgentRunners {
         trigger.type === "watch" ? [trigger.slug] : [],
       ),
     ]);
-    if (heard.held) {
-      runner.held.set(event.id, {
+    // A mention took it, or a hold keeps it for every watch still to come.
+    const deferred =
+      heard.held || triggers.some((trigger) => trigger.type !== "watch")
+        ? []
+        : this.deferred(runner, agent, event);
+    if (heard.held)
+      this.holdEvent(runner, agent, {
         event,
         ...(channelId ? { channelId } : {}),
         done: completed,
         addressable,
         ...(replay && { replay }),
       });
-      if (runner.held.size > HELD_LIMIT) {
-        runner.held.delete(runner.held.keys().next().value as string);
-        console.warn(
-          `Agent ${agent.name} dropped a watched event its roster held`,
-        );
-      }
-    }
-    this.heardLive(
-      agent,
-      event,
-      heard.held ? completed : undefined,
-      this.deferred(runner, agent, event),
-    );
+    else if (deferred.length)
+      this.setAside(runner, agent, event, channelId, deferred);
+    this.heardLive(agent, event, heard.held ? completed : undefined, deferred);
     for (const trigger of triggers) {
       const job = {
         trigger,
@@ -3329,33 +3319,33 @@ export class AgentRunners {
       EventWatch["classifier"]
     >;
     const outcomes = Promise.all(
-      inputs.map((input) =>
-        this.classify(
-          runner,
-          agent,
-          classifier,
-          input,
-          // Each event is checked on its own: an unmuted one stops here even
-          // while the rest of its catch-up still runs.
-          () =>
-            live() &&
-            (trigger.type === "source" ||
-              !("event" in input) ||
-              this.stillMatches(
-                runner,
-                agent,
-                trigger.slug,
-                trigger.watch,
-                input.event,
-              )),
-        ).catch((error) => {
-          console.warn(
-            `Agent ${agent.name} could not classify an event`,
-            error,
+      inputs
+        .map(async (input) => {
+          if (trigger.type !== "source" && trigger.watch.channels === "muted")
+            await this.mutesKnown(runner, agent);
+          return this.classify(
+            runner,
+            agent,
+            classifier,
+            input,
+            // Each event is checked on its own: an unmuted one stops here even
+            // while the rest of its catch-up still runs.
+            () =>
+              live() &&
+              (trigger.type === "source" ||
+                !("event" in input) ||
+                this.stillMatches(agent, trigger.watch, input.event)),
           );
-          return undefined;
-        }),
-      ),
+        })
+        .map((outcome) =>
+          outcome.catch((error) => {
+            console.warn(
+              `Agent ${agent.name} could not classify an event`,
+              error,
+            );
+            return undefined;
+          }),
+        ),
     );
     const previous = runner.classified;
     runner.classified = (async () => {
@@ -3459,8 +3449,7 @@ export class AgentRunners {
       mutes === undefined ? undefined : !!mutes?.includes(channel);
   }
   /** The muted-channels watches that would take `event` but for mutes not
-   * yet known: its own catch-up reads it for each once they are, so it is
-   * not saved as heard in their streams. */
+   * yet known. */
   private deferred(runner: Runner, agent: Agent, event: RelayEvent) {
     const channel = channelOf(event);
     if (!channel || this.muted(agent)(channel) !== undefined) return [];
@@ -3470,35 +3459,47 @@ export class AgentRunners {
         : [],
     );
   }
-  /** Whether a job's `event` still matches its watch now. One whose mutes
-   * became unknown is not saved as heard by its stream, so the watch's
-   * catch-up gives it again once they are known. */
-  private stillMatches(
+  /** Sets `event` aside, with the roster holds, for the muted-channels
+   * watches in `slugs` alone: released when the mutes change, only those
+   * watches hear it. Not addressable, as no mention took it. Not saved as
+   * heard in their streams, so a restart's catch-up reads it again. */
+  private setAside(
     runner: Runner,
     agent: Agent,
-    slug: string,
-    watch: EventWatch,
     event: RelayEvent,
+    channelId: string | undefined,
+    slugs: readonly string[],
   ) {
-    const muted = this.muted(agent);
-    if (
-      watch.channels === "muted" &&
-      muted(channelOf(event) ?? "") === undefined
-    ) {
-      this.unhear(streamKey(runner.key, slug), event);
-      return false;
-    }
-    return watchMatches(watch, event, muted);
+    const done = this.watches(runner, agent).flatMap(({ slug }) =>
+      slugs.includes(slug) ? [] : [slug],
+    );
+    this.holdEvent(runner, agent, {
+      event,
+      ...(channelId ? { channelId } : {}),
+      done: new Set(done),
+      addressable: false,
+    });
   }
-  /** Takes `event` out of what the stream heard past its checkpoint. */
-  private unhear(key: string, event: RelayEvent) {
-    const checkpoint = this.checkpoints[key];
-    if (!checkpoint?.heard?.some(({ id }) => id === event.id)) return;
-    this.changeCheckpoints()[key] = {
-      ...checkpoint,
-      heard: checkpoint.heard.filter(({ id }) => id !== event.id),
-    };
-    this.saveCheckpoints();
+  /** Whether a job's `event` still matches its watch now. Unknown mutes
+   * count as muted: work admitted while they were known waits for them at
+   * dequeue (`parked`) and before its classifier runs. */
+  private stillMatches(agent: Agent, watch: EventWatch, event: RelayEvent) {
+    const muted = this.muted(agent);
+    return watchMatches(watch, event, (channel) => muted(channel) ?? true);
+  }
+  /** Whether a queued job waits for the owner's mutes to be known. */
+  private parked(agent: Agent, { trigger }: Job) {
+    return (
+      (trigger.type === "watch" || trigger.type === "catch-up") &&
+      trigger.watch.channels === "muted" &&
+      this.host.mutes?.(agent) === undefined
+    );
+  }
+  /** Settles once the owner's mutes are known. */
+  private mutesKnown(runner: Runner, agent: Agent) {
+    return this.host.mutes?.(agent) === undefined
+      ? new Promise<void>((resolve) => runner.mutesWaiting.push(resolve))
+      : undefined;
   }
   /** What `event` wakes now, and whether other matching watches still wait
    * for its channel's roster to be confirmed. Mentions wake an agent only in
@@ -3636,7 +3637,6 @@ export class AgentRunners {
     }
     if (trigger.type !== "watch" && trigger.type !== "catch-up") return job;
     if (!agent.attentionEnabled) return undefined;
-
     if (
       !job.matched ||
       job.matched.epoch !== runner.epoch ||
@@ -3648,9 +3648,7 @@ export class AgentRunners {
         ({ slug }) => slug === trigger.slug,
       );
       const events = trigger.events.filter(
-        ({ event }) =>
-          match &&
-          this.stillMatches(runner, agent, match.slug, match.watch, event),
+        ({ event }) => match && this.stillMatches(agent, match.watch, event),
       );
       if (!match || !events.length) return undefined;
       return {
@@ -3667,8 +3665,7 @@ export class AgentRunners {
     }
     const match = this.watches(runner, agent).find(
       ({ slug, watch }) =>
-        slug === trigger.slug &&
-        this.stillMatches(runner, agent, slug, watch, trigger.event),
+        slug === trigger.slug && this.stillMatches(agent, watch, trigger.event),
     );
     if (!match) return undefined;
     return {
@@ -4327,7 +4324,9 @@ export class AgentRunners {
     const attention = runner.busy.size - (runner.busy.has("mention") ? 1 : 0);
     if (attention >= INTEREST_LANES) return undefined;
     const lane = (job: Job) => `interest/${interestOf(job.trigger)}`;
-    const index = watch.findIndex((job) => !runner.busy.has(lane(job)));
+    const index = watch.findIndex(
+      (job) => !runner.busy.has(lane(job)) && !this.parked(agent, job),
+    );
     if (index >= 0) {
       const [queued] = watch.splice(index, 1) as [Job];
       return { lane: lane(queued), job: this.current(runner, agent, queued) };
