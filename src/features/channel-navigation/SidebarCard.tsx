@@ -191,6 +191,9 @@ function CardContents({
     return targetKey(sidebarTarget(open)) === targetKey(target) ? open : target;
   });
   const [actionError, setActionError] = useState(false);
+  // While a body that already rendered suspends again, React hides it but
+  // keeps its effects, so its items still name what it showed before.
+  const [suspended, setSuspended] = useState(false);
   const [menuItems, setMenuItems] = useState<readonly SidebarCardMenuAction[]>(
     [],
   );
@@ -280,7 +283,7 @@ function CardContents({
             data-contribution-body=""
           >
             {/* A body that suspends waits in its own card, not the sidebar's. */}
-            <Suspense fallback={null}>
+            <Suspense fallback={<SuspendedBody onShown={setSuspended} />}>
               <Body
                 target={current}
                 open={openDestination}
@@ -321,24 +324,25 @@ function CardContents({
     />
   ));
   // The body's items follow Buzz's own Move up and Move down.
-  const menuActions = menuItems.length
-    ? (dismiss: () => void) => (
-        <>
-          {titled.move && <MenuSeparator />}
-          {menuItems.map((action) => (
-            <MenuItem
-              key={action.id}
-              onClick={() => {
-                dismiss();
-                run(() => action.onSelect());
-              }}
-            >
-              {action.label}
-            </MenuItem>
-          ))}
-        </>
-      )
-    : undefined;
+  const menuActions =
+    menuItems.length && !suspended
+      ? (dismiss: () => void) => (
+          <>
+            {titled.move && <MenuSeparator />}
+            {menuItems.map((action) => (
+              <MenuItem
+                key={action.id}
+                onClick={() => {
+                  dismiss();
+                  run(() => action.onSelect());
+                }}
+              >
+                {action.label}
+              </MenuItem>
+            ))}
+          </>
+        )
+      : undefined;
   return (
     <DroppableSidebarSection
       {...titled}
@@ -352,6 +356,15 @@ function CardContents({
       {body}
     </DroppableSidebarSection>
   );
+}
+
+/** A suspended body's fallback: draws nothing, and says while it shows. */
+function SuspendedBody({ onShown }: { onShown: (shown: boolean) => void }) {
+  useLayoutEffect(() => {
+    onShown(true);
+    return () => onShown(false);
+  }, [onShown]);
+  return null;
 }
 
 type CardPlace = {

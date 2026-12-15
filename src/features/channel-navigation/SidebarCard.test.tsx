@@ -7,7 +7,7 @@ import {
   screen,
   waitFor,
 } from "@testing-library/react";
-import { useEffect, useState } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import "@testing-library/jest-dom/vitest";
 import userEvent from "@testing-library/user-event";
 import { afterEach, expect, it, vi } from "vitest";
@@ -1249,4 +1249,91 @@ it("drops a nested publisher's items when it unmounts, and fails the card on bad
     .click(screen.getByRole("button", { name: "Break menu" }));
   expect(screen.getByText(/Docked is unavailable/)).toBeVisible();
   consoleError.mockRestore();
+});
+
+it("offers no menu actions while the body is suspended", async () => {
+  const save = vi.fn();
+  let selected = "A";
+  const listeners = new Set<() => void>();
+  const select = (next: string) => {
+    selected = next;
+    for (const listener of listeners) listener();
+  };
+  let release: (() => void) | undefined;
+  let pending: Promise<void> | undefined;
+  const entry: RegisteredSidebarCard = {
+    id: "messages",
+    title: "Messages",
+    component: function Messages({ setMenuActions }) {
+      const message = useSyncExternalStore(
+        (listener) => {
+          listeners.add(listener);
+          return () => listeners.delete(listener);
+        },
+        () => selected,
+      );
+      if (message === "B" && release) {
+        pending ??= new Promise<void>((resolve) => {
+          const done = release;
+          release = () => {
+            done?.();
+            resolve();
+          };
+        });
+        throw pending;
+      }
+      useEffect(() => {
+        setMenuActions?.([
+          { id: "save", label: "Save message", onSelect: () => save(message) },
+        ]);
+        return () => setMenuActions?.([]);
+      }, [message, setMenuActions]);
+      return <p>Message {message}</p>;
+    },
+    key: "fixture/messages",
+    pluginId: "fixture",
+    revision: "one",
+  };
+  render(
+    <ChannelSidebarDnd
+      writable={false}
+      onMove={() => {}}
+      onReorder={() => {}}
+      overlay={() => null}
+    >
+      <SidebarCard
+        entry={entry}
+        registry={{ snapshot: () => [entry] }}
+        navigator={navigatorAt(target)}
+        target={target}
+        open
+        onToggle={() => {}}
+        groupIndex={0}
+        reorderable={false}
+        move={undefined}
+      />
+    </ChannelSidebarDnd>,
+  );
+  const more = { name: "More actions for Messages" };
+  expect(await screen.findByRole("button", more)).toBeInTheDocument();
+
+  // B is loading: A's command must not be offered.
+  release = () => {
+    release = undefined;
+  };
+  act(() => select("B"));
+  expect(screen.queryByRole("button", more)).not.toBeInTheDocument();
+
+  await act(async () => {
+    release?.();
+    await pending;
+  });
+  expect(await screen.findByText("Message B")).toBeVisible();
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole("button", more));
+  await user.click(
+    await screen.findByRole("menuitem", { name: "Save message" }),
+  );
+  await waitFor(() => expect(save).toHaveBeenCalledWith("B"));
+  expect(save).not.toHaveBeenCalledWith("A");
 });

@@ -1030,12 +1030,16 @@ useEffect(() => {
 ```
 
 `setMenuActions` keeps its identity for the body's lifetime, and setting
-items doesn't render the body again, so an effect that passes fresh
-callbacks on every render doesn't loop. Invalid items throw and fail the card into its Retry frame,
-wherever the call comes from. Buzz closes the menu before `onSelect` runs and
-reports a failure in the card's header. Use it for card-level commands such as
-editing a filter or refreshing, and keep header `actions` for the one or two
-you want a click away. A card without a header gets no `setMenuActions`.
+items doesn't render the body again, so an effect that passes fresh callbacks
+on every render doesn't loop. While the body is suspended to Buzz's own
+boundary its items are hidden. A body that wraps its loading parts in its own
+`Suspense` should clear the items there, so a command never acts on content
+that is no longer shown. Invalid items throw and fail the card into its
+Retry frame, wherever the call comes from. Buzz closes the menu before
+`onSelect` runs and reports a failure in the card's header. Use it for
+card-level commands such as editing a filter or refreshing, and keep header
+`actions` for the one or two you want a click away. A card without a header
+gets no `setMenuActions`.
 
 `header: false` draws no title row, so the body is the whole card. Such a
 card can't be collapsed and takes no `actions`; its `title` still names it to
