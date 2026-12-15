@@ -4051,9 +4051,12 @@ export function relayBrokerPlugin({
                 return response;
               });
             };
-            response = presence
-              ? await request()
-              : await admittedApiRequest(lane, request, requestSignal, refusal);
+            response = await admittedApiRequest(
+              lane,
+              request,
+              requestSignal,
+              refusal,
+            );
             const text = memory
               ? await memoryResponseText(response)
               : presence
@@ -4093,8 +4096,6 @@ export function relayBrokerPlugin({
               // Admission already bounded the body and kept only an allowed refusal.
               const reason = refusal?.(body);
               if (reason) failure = { ...failure, error: reason };
-              if (presence && failure.quota === "api")
-                lane.pause(failure.retryAfterMs);
               return json(res, response.status, failure);
             }
             if (directMessage) {

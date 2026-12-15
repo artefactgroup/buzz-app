@@ -1140,6 +1140,17 @@ ctx.conversation.registerLinkPreview({
 });
 ```
 
+An attachment renderer with `rail: true` can add `sizes(attachment)` by the
+same rules, for a file whose card is the thing itself, such as a document
+worth reading in place. It has only what the message says about the file,
+its URL, name, type and size, since its content hasn't loaded. A large file
+card goes in the message's large rail, ahead of its large link cards. The
+composer's row has no large slot: a draft's card that can be small draws
+small there, and one that can only be large is replaced by the host's
+fallback. A host that honours `sizes` sets `conversation.attachmentSizes`.
+An older one ignores it and passes `size: "small"`, so return `small: true`
+as well, or register only on hosts with the marker.
+
 ## Sidebar cards
 
 A card appears in a community's sidebar. Buzz draws its frame: title, icon,

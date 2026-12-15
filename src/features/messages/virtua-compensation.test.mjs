@@ -897,3 +897,21 @@ it("reports clamped fractional correction offsets, not requested deltas", () => 
   expect(c.viewport.scrollTop).toBe(1410);
   c.driver.U();
 });
+
+it("keeps coalesced upward scrolling when a row above shrinks near the bottom", () => {
+  // List size starts at 2000 (20 x 100), viewport 500, plus a 90px trailing
+  // footer so the real scroll range ends at 1590 while Virtua's list ends at 1500.
+  const c = setup({ platform: "Linux x86_64", offset: 1520 });
+  c.viewport.clientHeight = 500;
+  // Row 0 shrinks by 100px: new list size 1900, real scrollHeight 1990 (max 1490).
+  c.viewport.scrollHeight = 1990;
+  c.viewport.max = 1490;
+  // A glide or wheel moved scrollTop up by 45px before its scroll event landed.
+  c.viewport.scrollTop = 1475;
+  c.store.h(3, [[0, 0]]);
+  c.driver.te();
+  expect(c.calls.at(-1)?.method).toBe("scrollBy");
+  expect(c.calls.at(-1)?.options.top).toBe(-100);
+  expect(c.viewport.scrollTop).toBe(1375);
+  c.driver.U();
+});

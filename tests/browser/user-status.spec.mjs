@@ -406,7 +406,7 @@ test("statuses edit, synchronize, clear, reject stale traffic and retain failed 
     await page.goto(
       new URL("?name=Alexandra Kowalski-Nguyen", page.url()).href,
     );
-    await page.setViewportSize({ width: 1440, height: 950 });
+    await page.setViewportSize({ width: 800, height: 950 });
     await page
       .getByRole("button", { name: "Free-text Bob", exact: true })
       .click();

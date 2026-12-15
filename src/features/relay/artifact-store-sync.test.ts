@@ -5,13 +5,23 @@ import type {
   OpenArtifactCollection,
 } from "../artifact-storage/service";
 import { provideArtifactStoreSync } from "./artifact-store-sync";
-import { ArtifactIncrementalError } from "./artifact-incremental-reader";
+import {
+  ArtifactIncrementalError,
+  createArtifactIncrementalReader,
+  type ArtifactIncrementalReader,
+  type ArtifactIncrementalRequest,
+} from "./artifact-incremental-reader";
 import {
   reconcileArtifactDelta,
   reconcileArtifactCurrent,
 } from "./artifact-reconcile";
-import { keypair, signed } from "./testing";
-import { eventDto, type EventData, type RelayEvent } from "./events";
+import { keypair, signed, verifyTestSignatures } from "./testing";
+import {
+  eventDto,
+  SIGNATURE_CHECK_TIMEOUT_MS,
+  type EventData,
+  type RelayEvent,
+} from "./events";
 vi.mock("./artifact-reconcile", async (original) => ({
   ...(await original<typeof import("./artifact-reconcile")>()),
   reconcileArtifactDelta: vi.fn(async () => {}),
@@ -27,7 +37,7 @@ afterEach(async () => {
   vi.restoreAllMocks();
   vi.useRealTimers();
 });
-function setup() {
+function setup(reader?: ArtifactIncrementalReader) {
   vi.useFakeTimers();
   vi.spyOn(Math, "random").mockReturnValue(0);
   vi.stubGlobal("navigator", {
@@ -41,7 +51,7 @@ function setup() {
   let online = true;
   let scoped = true;
   const session = {
-    artifactIncremental: {},
+    artifactIncremental: reader ?? {},
     live: {
       snapshot: () => ({ status: online ? "connected" : "retrying" }),
       subscribe: (listener: () => void) => {
@@ -98,9 +108,9 @@ function setup() {
       },
     } as unknown as ArtifactStorageService,
   );
-  const add = (version = 1) => {
+  const add = (version = 1, storage?: object) => {
     const controller = new AbortController();
-    const collection = { applyBatch: vi.fn(async () => {}) };
+    const collection = { ...storage, applyBatch: vi.fn(async () => {}) };
     opened({
       viewer: "viewer",
       relay: "https://relay.test",
@@ -155,6 +165,95 @@ it("aborts reconciliation on disconnect and starts a new capture on reconnect", 
   await vi.advanceTimersByTimeAsync(0);
   expect(reconcileArtifactDelta).toHaveBeenCalledTimes(2);
 });
+it.each(["disconnect", "timeout"] as const)(
+  "retries from the saved checkpoint after a host signature check ends on %s",
+  async (interruption) => {
+    const actual = await vi.importActual<typeof import("./artifact-reconcile")>(
+      "./artifact-reconcile",
+    );
+    vi.mocked(reconcileArtifactDelta).mockImplementation(
+      actual.reconcileArtifactDelta,
+    );
+    const artifactId = "11111111-1111-4111-8111-111111111111";
+    const event = signed(keypair(), {
+      kind: 45010,
+      content: "{}",
+      tags: [
+        ["ar", "1"],
+        ["d", artifactId],
+        ["h", "22222222-2222-4222-8222-222222222222"],
+        ["type", "test.task"],
+        ["op", "create"],
+      ],
+    });
+    let release: ((results: readonly boolean[]) => void) | undefined;
+    const verify = vi.fn(verifyTestSignatures).mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          release = resolve;
+        }),
+    );
+    let count = 0;
+    const request = vi.fn(async (_filter: ArtifactIncrementalRequest) =>
+      Response.json({
+        version: 1,
+        startedAt: "2026-10-21T22:00:01Z",
+        overlapSeconds: 120,
+        changes: [{ type: "upsert", artifactId, event }],
+        nextCursor: null,
+        checkpoint: `next-${++count}`,
+      }),
+    );
+    const h = setup(createArtifactIncrementalReader(request, verify));
+    const old = JSON.stringify({
+      protocol: "incremental-v1",
+      checkpoint: "old",
+    });
+    const completeRefresh = vi.fn(async () => {});
+    const { collection } = h.add(1, {
+      checkpoint: async () => old,
+      beginRefresh: async (source: string) => ({ source, generation: "test" }),
+      get: async () => undefined,
+      completeRefresh,
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(release).toBeTypeOf("function");
+    expect(collection.applyBatch).not.toHaveBeenCalled();
+    expect(completeRefresh).not.toHaveBeenCalled();
+    if (interruption === "disconnect") {
+      h.connection(false);
+      h.connection(true);
+      await vi.advanceTimersByTimeAsync(0);
+    } else {
+      await vi.advanceTimersByTimeAsync(SIGNATURE_CHECK_TIMEOUT_MS - 1);
+      expect(request).toHaveBeenCalledOnce();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(completeRefresh).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1000);
+    }
+    expect(request.mock.calls.map(([filter]) => filter)).toEqual(
+      Array.from({ length: 2 }, () =>
+        expect.objectContaining({ checkpoint: "old" }),
+      ),
+    );
+    expect(collection.applyBatch).toHaveBeenCalledOnce();
+    expect(completeRefresh).toHaveBeenCalledExactlyOnceWith(
+      expect.anything(),
+      {
+        expected: old,
+        next: JSON.stringify({
+          protocol: "incremental-v1",
+          checkpoint: "next-2",
+        }),
+      },
+      expect.any(AbortSignal),
+    );
+    release?.([true]);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(collection.applyBatch).toHaveBeenCalledOnce();
+    expect(completeRefresh).toHaveBeenCalledOnce();
+  },
+);
 it("keeps an open collection through a reconnect without relay scope", async () => {
   const h = setup();
   vi.mocked(reconcileArtifactDelta).mockImplementationOnce(

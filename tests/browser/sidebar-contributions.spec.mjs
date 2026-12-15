@@ -1024,13 +1024,16 @@ appTest.describe("sidebar refresh", () => {
               const anchor = [...rows].find(
                 (row) => row.dataset.soloDestinationId === anchorId,
               );
-              resolve(
-                anchor.getBoundingClientRect().top -
-                  port.getBoundingClientRect().top,
-              );
-              // Publish again before the browser dispatches the scroll event
-              // for the first correction. Keep the surviving neighbor in place.
-              window.fixtureSoloRegion.present([removed], [], anchorId);
+              // The sidebar's observer queues the correction before this callback.
+              requestAnimationFrame(() => {
+                resolve(
+                  anchor.getBoundingClientRect().top -
+                    port.getBoundingClientRect().top,
+                );
+                // Publish again before the scroll event for the first correction.
+                // Keep the surviving neighbor in place.
+                window.fixtureSoloRegion.present([removed], [], anchorId);
+              });
             });
             observer.observe(port, { childList: true, subtree: true });
             window.fixtureSoloRegion.present([], [], promotedId);

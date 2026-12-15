@@ -395,22 +395,23 @@ test("message activity opens a grouped preview and the agent's profile without l
   const agentReply = thread.locator("[data-message-id]").filter({
     has: page.getByText("Agent reply with plain avatar", { exact: true }),
   });
-  // Agent 1 is still working, so its work is the last row of its reply's
-  // group. Bubbles end a group with its avatar: the reply's avatar, which
-  // opens the agent's profile, is on that row and nowhere else in the group.
-  const authorAvatar = agentReply
-    .getByRole("region", {
-      name: "Agent activity on this message",
-      exact: true,
-    })
-    .getByRole("button", { name: "View Agent 1 profile", exact: true });
+  // Agent 1 is still working, so its work joins the reply's group without
+  // repeating the avatar. Every group starts with its avatar beside the byline:
+  // the reply's avatar stays on the reply row, not inside the activity region.
+  const authorAvatar = agentReply.getByRole("button", {
+    name: "View Agent 1 profile",
+    exact: true,
+  });
   await expect(authorAvatar).toBeVisible();
+  await expect(authorAvatar).toHaveCount(1);
   await expect(
-    agentReply.getByRole("button", {
-      name: "View Agent 1 profile",
-      exact: true,
-    }),
-  ).toHaveCount(1);
+    agentReply
+      .getByRole("region", {
+        name: "Agent activity on this message",
+        exact: true,
+      })
+      .getByRole("button", { name: "View Agent 1 profile", exact: true }),
+  ).toHaveCount(0);
   await expect(
     authorAvatar.locator('[data-avatar-shape="squircle"]'),
   ).toHaveCount(1);

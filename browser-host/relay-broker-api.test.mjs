@@ -1131,6 +1131,30 @@ test("media proxy accepts only the media URLs the native proxy accepts", async (
   }
 });
 
+test("a broker query with a shared-admission outage pauses profile writes", async () => {
+  const h = await harness(() =>
+    Response.json(
+      { error: "rate-limited: shared admission unavailable" },
+      {
+        status: 503,
+        headers: { "Retry-After": "3" },
+      },
+    ),
+  );
+  try {
+    const transport = await connectBrokerTransport(h.base);
+    await expect(transport.query(filters)).rejects.toMatchObject({
+      status: 503,
+    });
+    const response = await h.post("profile", { name: "Fixture", picture: "" });
+    expect(response.status).toBe(429);
+    expect(await response.json()).toMatchObject({ paused: true, sent: false });
+    expect(h.calls).toHaveLength(1);
+  } finally {
+    await h.close();
+  }
+});
+
 test("upstream quota survives browser recreation, gates reads/profile and leaves other communities independent", async () => {
   const h = await harness((call, count, event) =>
     count === 1

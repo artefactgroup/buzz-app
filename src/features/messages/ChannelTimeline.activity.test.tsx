@@ -234,6 +234,14 @@ it("shows running work once, in the end cue, once its agent has posted after the
     row(update).compareDocumentPosition(cue() ?? document.body) &
       Node.DOCUMENT_POSITION_FOLLOWING,
   ).toBeTruthy();
+  // Two agents are live in the cue, so Blossom's preceding message does not
+  // stack onto the multi-agent preview.
+  expect(
+    row(update).querySelector("[data-highlight-surface]"),
+  ).not.toHaveAttribute("data-stack-next");
+  expect(
+    cue()?.querySelector("[data-agent-response-preview]"),
+  ).not.toHaveAttribute("data-stack-previous");
 
   // A request queued behind that work has not started: it keeps its own row
   // under it, and the running work is still shown once, in the cue.

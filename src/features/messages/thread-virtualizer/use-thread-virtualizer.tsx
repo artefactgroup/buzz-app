@@ -224,6 +224,7 @@ export const ThreadVirtualReplyList = memo(function ThreadVirtualReplyList({
             data-owner={item.id}
             data-first-owner={mounted.index === 0 ? "" : undefined}
             data-layout={item.continuation ? "continuation" : "thread"}
+            data-reply-continuation={item.replyContinuation || undefined}
             className={itemClassName}
             style={frame.unlaidOut ? undefined : { top: `${mounted.top}px` }}
           >

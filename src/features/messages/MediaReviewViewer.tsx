@@ -1045,7 +1045,11 @@ function ReviewComments({
             (siblings[index - 1]?.createdAt ?? 0) * 1000,
           ).toDateString() !== new Date(row.createdAt * 1000).toDateString());
       return (
-        <li key={row.id} className={styles.replyItem}>
+        <li
+          key={row.id}
+          className={styles.replyItem}
+          data-reply-continuation={stacks(index) || undefined}
+        >
           <ReplyBranch
             message={
               <MessageRow

@@ -61,6 +61,20 @@ export function latestConversationMessage(rows: readonly ChannelMessage[]) {
   return newestRow(rows, (row) => row.audience !== "agents" && !row.membership);
 }
 
+/** A live typing preview stacks under the preceding message only when that
+ * author is the sole live agent; multi-agent previews name every participant
+ * on their own row. */
+export function liveAgentsStackWithPrevious(
+  liveAgents: readonly string[],
+  previousAuthor: string | undefined,
+): boolean {
+  return (
+    !!previousAuthor &&
+    liveAgents.length === 1 &&
+    liveAgents[0] === previousAuthor
+  );
+}
+
 /** The newest row passing `test`, without copying every row before it. */
 export function newestRow(
   rows: readonly ChannelMessage[],

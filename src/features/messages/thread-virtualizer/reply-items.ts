@@ -143,12 +143,32 @@ export function projectThreadReplyItems(
           : (group && openHistory) || projectedChildren.length > 0
             ? "expandedUnit"
             : "singleMessage";
+      const rowActivity = presentation.byRow.get(row.id);
+      const effectiveContainer = group ? "history" : rowActivity?.container;
+      const isExecutionFailure =
+        row.notice === "execution-failure" &&
+        !row.edited &&
+        !row.attachments.length;
+      // Stacked continuations share the previous reply's avatar so nested
+      // branch hooks and spines skip them while non-bubble rows keep theirs.
+      const replyContinuation =
+        !group &&
+        (isExecutionFailure
+          ? effectiveContainer === "history" &&
+            !rowActivity?.showAuthor &&
+            continuation
+          : row.relayedFrom?.verified
+            ? false
+            : row.audience === "agents"
+              ? effectiveContainer === "bubble"
+              : continuation);
       const estimate = STRUCTURAL_ESTIMATES[estimateKind];
       items.push({
         id: row.id,
         row,
         depth,
         continuation,
+        replyContinuation,
         previousOwnsSurface,
         stackNext,
         day,

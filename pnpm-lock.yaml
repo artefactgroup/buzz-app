@@ -10,7 +10,7 @@ patchedDependencies:
   '@dnd-kit/core@6.3.1': 5574bf49bcc2d7dedd0b2b177d78447eaefecccddd2097929a7a6ecb42450623
   micromark@4.0.2: db8e765247c7bd10f315e187e975a5d75e1b3611f6973ead879da307bd1535a1
   sonner@2.0.8: 455654aade96162c166ca7e270d1049700a37346961c62b41d68a5cced1c5d29
-  virtua@0.56.0: 65ec887ed69f7ca3e22914ff8314283cc950c1546abe6b72ca1742cf94f7335c
+  virtua@0.56.0: 57b6fb0fed99de96a20587cf9a26d06d6144f40acb47a625943c9a668cd9f8a2
 
 importers:
 
@@ -192,7 +192,7 @@ importers:
         version: 2.0.8(patch_hash=455654aade96162c166ca7e270d1049700a37346961c62b41d68a5cced1c5d29)(@types/react@19.3.3)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
       virtua:
         specifier: 0.56.0
-        version: 0.56.0(patch_hash=65ec887ed69f7ca3e22914ff8314283cc950c1546abe6b72ca1742cf94f7335c)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
+        version: 0.56.0(patch_hash=57b6fb0fed99de96a20587cf9a26d06d6144f40acb47a625943c9a668cd9f8a2)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
       yaml:
         specifier: 2.9.1
         version: 2.9.1
@@ -5159,7 +5159,7 @@ snapshots:
       '@types/unist': 3.0.3
       vfile-message: 4.0.3
 
-  virtua@0.56.0(patch_hash=65ec887ed69f7ca3e22914ff8314283cc950c1546abe6b72ca1742cf94f7335c)(react-dom@19.3.1(react@19.3.1))(react@19.3.1): {}
+  virtua@0.56.0(patch_hash=57b6fb0fed99de96a20587cf9a26d06d6144f40acb47a625943c9a668cd9f8a2)(react-dom@19.3.1(react@19.3.1))(react@19.3.1): {}
 
   vite@8.4.1(@types/node@24.19.4)(jiti@2.7.0)(yaml@2.9.1):
     dependencies:

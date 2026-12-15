@@ -1501,12 +1501,13 @@ for (const requestIs of [
         [upper.id, lower.id],
       );
     // The work continues the message `reply`: no name of its own, as close as
-    // `pair`, one person's two messages in a row, and the group's avatar is
-    // the one on its last row, which opens the agent's profile. The group
-    // ends as `last` does, a message that ends its own group.
+    // `pair`, one person's two messages in a row, and the group's avatar stays
+    // on its first row (`reply`), never duplicated onto the activity row. The
+    // group ends as `last` does, a message that ends its own group.
     const joined = async (reply, last, pair) => {
       await expect(named).toHaveCount(0);
-      await expect(ends(reply)).toBeVisible();
+      await expect(profile(reply)).toBeVisible();
+      await expect(ends(reply)).toHaveCount(0);
       await expect(profile(reply)).toHaveCount(1);
       const [group, single, gap] = await Promise.all([
         places(reply),

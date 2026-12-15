@@ -59,6 +59,7 @@ import {
   continuesMessageGroup,
   newestRow,
   latestConversationMessage,
+  liveAgentsStackWithPrevious,
   publicMessageNeighbor,
   ownsSurface,
 } from "./message-grouping";
@@ -3116,7 +3117,7 @@ function Timeline({
                     (row.id === lastPublicMessage?.id &&
                       row.audience !== "agents" &&
                       !row.membership &&
-                      row.authorId === liveAgents[0]) ||
+                      liveAgentsStackWithPrevious(liveAgents, row.authorId)) ||
                     (!!nextRow &&
                       !foldedActivity.has(nextRow.id) &&
                       continuesMessageGroup(row, nextRow))

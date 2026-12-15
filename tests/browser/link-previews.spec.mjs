@@ -96,6 +96,7 @@ test("link previews draw web cards below messages and let a plugin claim its own
     const third = rows.nth(3);
     const cards = third.getByRole("link");
     await expect(cards).toHaveCount(5);
+    await third.scrollIntoViewIfNeeded();
     await expect(cards.last()).not.toBeInViewport();
     // Tabbing to a card brings all of it into view, not just its near edge.
     await cards.first().focus();

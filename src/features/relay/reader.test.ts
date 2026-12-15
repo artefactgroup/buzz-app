@@ -215,6 +215,39 @@ it("fresh reads never join older or simultaneous equal work", async () => {
   await Promise.all([old, ...fresh]);
 });
 
+it("bounds the send-time roster reserve and releases a slot on cancellation", async () => {
+  const h = setup({ maxPending: 1 });
+  const roster = { kinds: [39002], "#d": ["c"], limit: 1 };
+  const controller = new AbortController();
+  const ordinary = h.read(filter("ordinary"));
+  const cancelled = expect(
+    h.readMentionRoster(roster, "foreground", controller.signal),
+  ).rejects.toMatchObject({ name: "AbortError" });
+  await expect(h.read(filter("extra"))).rejects.toThrow("Too many");
+  await expect(h.readMentionRoster(roster, "background")).rejects.toThrow(
+    "Too many",
+  );
+
+  const checks = Array.from({ length: 3 }, () =>
+    h.readMentionRoster(roster, "foreground"),
+  );
+  const completed = Promise.all([ordinary, ...checks]);
+  void completed.catch(() => {});
+  await expect(h.readMentionRoster(roster, "foreground")).rejects.toThrow(
+    "Too many",
+  );
+  expect(h.pending).toHaveLength(5);
+
+  controller.abort();
+  await cancelled;
+  const retry = h.readMentionRoster(roster, "foreground");
+  for (const wire of h.pending.splice(0)) wire.respond([]);
+  await expect(Promise.all([completed, retry])).resolves.toEqual([
+    [[], [], [], []],
+    [],
+  ]);
+});
+
 /** Real owner wiring; tests dispatch lifecycle events, never toggle a private gate. */
 function documentLife() {
   const frames = new Map<number, FrameRequestCallback>();

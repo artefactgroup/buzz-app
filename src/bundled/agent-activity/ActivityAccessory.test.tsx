@@ -2665,13 +2665,10 @@ it("shows an agent's running work under the message its thread places it at, onc
   // that joins it.
   const joined = new Set<string>();
   const group = (id: string) => ({
-    avatar: <span>Avatar of {id}</span>,
     join: () => {
       joined.add(id);
       return () => void joined.delete(id);
     },
-    takeAvatarFocus: () => false,
-    holdsAvatar: false,
   });
   const groups = {
     request: group("request"),
@@ -2776,13 +2773,14 @@ it("shows an agent's running work under the message its thread places it at, onc
     );
     expect(cue()).toBeNull();
     // Under Blossom's own message the work is the next row of that message's
-    // group: it joins the group, has no name of its own, and draws the
-    // group's avatar. Bubbles' work, under the request, keeps its name.
+    // group: it joins the group, has no name of its own, and leaves the
+    // group's avatar on the message itself. Bubbles' work, under the request,
+    // keeps its name.
     expect([...joined]).toEqual(["first"]);
     expect(named("first")).toBeNull();
     expect(
-      within(screen.getByTestId("first")).getByText("Avatar of first"),
-    ).toBeVisible();
+      within(screen.getByTestId("first")).queryByText("Avatar of first"),
+    ).toBeNull();
     expect(named("request")).toHaveTextContent("Bubbles");
     // Its next message takes the work with it, and the keyboard focus that
     // was on the work's Stop. The message it left is no longer joined.

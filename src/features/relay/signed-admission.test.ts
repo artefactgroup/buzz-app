@@ -14,6 +14,37 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 const signer = () => hostSigner();
+it("a signed read with an authorization outage pauses other reads", async () => {
+  const fetcher = vi.fn(
+    async () =>
+      new Response("authorization unavailable\n", {
+        status: 503,
+        headers: { "Retry-After": "3" },
+      }),
+  );
+  vi.stubGlobal("fetch", fetcher);
+  const transport = await connectSignedTransport(
+    signer(),
+    "https://outage.example.org",
+    "relay",
+  );
+  await expect(transport.query(filters)).rejects.toMatchObject({ status: 503 });
+  assert.exists(transport.searchProfiles);
+  await expect(
+    transport.searchProfiles(
+      "Alex",
+      1,
+      0,
+      new AbortController().signal,
+      "foreground",
+    ),
+  ).rejects.toMatchObject({
+    status: 429,
+    retryAfterMs: 3000,
+  });
+  expect(fetcher).toHaveBeenCalledTimes(1);
+});
+
 it("signed reads/writes share cooldown across constructor recreation; viewer/community are independent", async () => {
   const identity = signer();
   const fetcher = vi.fn(async (_url: string, init?: RequestInit) => {

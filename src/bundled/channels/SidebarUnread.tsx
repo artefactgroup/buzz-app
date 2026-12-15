@@ -303,7 +303,7 @@ export function SidebarUnread({
           ({ target }) => rows.contains(target) && !indicatorTarget(target),
         )
       ) {
-        anchor?.refresh(
+        anchor?.refreshBeforePaint(
           records.some(
             ({ attributeName, target }) =>
               attributeName === "data-moving" &&

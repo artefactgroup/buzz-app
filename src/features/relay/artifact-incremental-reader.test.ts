@@ -9,7 +9,7 @@ import {
   type ArtifactIncrementalRequest,
 } from "./artifact-incremental-reader";
 import { hasEventProof } from "./events";
-import { keypair, signed } from "./testing";
+import { keypair, signed, verifyTestSignatures } from "./testing";
 
 const artifactId = "11111111-1111-4111-8111-111111111111";
 const channelId = "22222222-2222-4222-8222-222222222222";
@@ -218,29 +218,56 @@ it.each([
     code: "incremental_invalid",
   });
 });
-it("requires one current result for each requested ID and accepts a uniform remove for a local ID", async () => {
-  const event = revision();
-  const request = vi.fn(async (_filter: ArtifactIncrementalRequest) =>
-    Response.json({
-      version: 1,
-      startedAt,
-      changes: [
-        { type: "remove", artifactId: "local-id" },
-        { type: "upsert", artifactId, event },
-      ],
-    }),
+it.each([undefined, verifyTestSignatures])(
+  "requires one current result for each requested ID and accepts a uniform remove for a local ID",
+  async (signatures) => {
+    const event = revision();
+    const request = vi.fn(async (_filter: ArtifactIncrementalRequest) =>
+      Response.json({
+        version: 1,
+        startedAt,
+        changes: [
+          { type: "remove", artifactId: "local-id" },
+          { type: "upsert", artifactId, event },
+        ],
+      }),
+    );
+    const rows = await createArtifactIncrementalReader(
+      request,
+      signatures,
+    ).current(query, [artifactId, "local-id"], signal());
+    expect(rows.changes).toHaveLength(2);
+    const upsert = rows.changes[1];
+    expect(upsert?.type === "upsert" && hasEventProof(upsert.event)).toBe(true);
+    expect(request.mock.calls[0]?.[0]).toEqual({
+      artifact: "incremental",
+      action: "current",
+      query,
+      artifactIds: [artifactId, "local-id"],
+    });
+  },
+);
+
+it.each([
+  ["a refused call", () => Promise.reject(new Error("Host unavailable"))],
+  ["a missing result", async () => []],
+  ["a non-boolean result", async () => [true, "false"]],
+] as const)("rejects the entire page on %s", async (_, response) => {
+  const other = revision(
+    tags.map((tag) => (tag[0] === "d" ? ["d", channelId] : tag)),
   );
-  const rows = await createArtifactIncrementalReader(request).current(
-    query,
-    [artifactId, "local-id"],
-    signal(),
+  const reader = createArtifactIncrementalReader(
+    async () =>
+      Response.json(
+        page([
+          { type: "upsert", artifactId, event: revision() },
+          { type: "upsert", artifactId: channelId, event: other },
+        ]),
+      ),
+    response as () => Promise<readonly boolean[]>,
   );
-  expect(rows.changes).toHaveLength(2);
-  expect(request.mock.calls[0]?.[0]).toEqual({
-    artifact: "incremental",
-    action: "current",
-    query,
-    artifactIds: [artifactId, "local-id"],
+  await expect(reader.delta(query, {}, signal())).rejects.toMatchObject({
+    code: "incremental_unavailable",
   });
 });
 it.each(
@@ -320,6 +347,28 @@ it.each([
     createArtifactIncrementalReader(request).delta(query, position, signal()),
   ).rejects.toMatchObject({ code: "incremental_invalid" });
   expect(request).not.toHaveBeenCalled();
+});
+
+it("releases a pending signature check with the caller's abort reason", async () => {
+  const controller = new AbortController();
+  let begin!: () => void;
+  const started = new Promise<void>((resolve) => {
+    begin = resolve;
+  });
+  const reader = createArtifactIncrementalReader(
+    async () =>
+      Response.json(page([{ type: "upsert", artifactId, event: revision() }])),
+    () => {
+      begin();
+      return new Promise<readonly boolean[]>(() => {});
+    },
+  );
+  const result = reader.delta(query, {}, controller.signal);
+  const reason = new Error("Session ended");
+  const rejected = expect(result).rejects.toBe(reason);
+  await started;
+  controller.abort(reason);
+  await rejected;
 });
 it.each([
   "incremental_invalid",

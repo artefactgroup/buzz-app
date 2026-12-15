@@ -36,6 +36,75 @@ it("starts every request at once, refuses starts during a relay cooldown, and ne
   expect(work).toHaveBeenCalledTimes(50);
   expect(vi.getTimerCount()).toBe(0);
 });
+it.each(["authorization", "shared admission"])(
+  "a verified %s 503 pauses new dispatch for Retry-After",
+  async (scope) => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-01-01T00:00:00Z"));
+    const lane = createApiAdmission();
+    const authorization = scope === "authorization";
+    const init = {
+      status: 503,
+      headers: {
+        "Retry-After": authorization ? "3" : "Thu, 01 Jan 2026 00:00:03 GMT",
+      },
+    };
+    let finish!: (response: Response) => void;
+    const held = new Promise<Response>((resolve) => {
+      finish = resolve;
+    });
+    const pending = admittedApiRequest(lane, () => held);
+    const fetcher = vi.fn(async () => new Response());
+    const result = await admittedApiRequest(lane, async () =>
+      authorization
+        ? new Response("authorization unavailable\n", init)
+        : Response.json(
+            { error: "rate-limited: shared admission unavailable" },
+            init,
+          ),
+    );
+    expect(result.status).toBe(503);
+    await vi.advanceTimersByTimeAsync(2999);
+    await expect(admittedApiRequest(lane, fetcher)).rejects.toBeInstanceOf(
+      ApiPaused,
+    );
+    expect(fetcher).not.toHaveBeenCalled();
+    finish(new Response());
+    expect((await pending).ok).toBe(true);
+    await expect(admittedApiRequest(lane, fetcher)).rejects.toBeInstanceOf(
+      ApiPaused,
+    );
+    await vi.advanceTimersByTimeAsync(1);
+    expect((await admittedApiRequest(lane, fetcher)).ok).toBe(true);
+    expect(fetcher).toHaveBeenCalledTimes(1);
+  },
+);
+
+it.each([
+  ['{"error":"database unavailable"}', "3"],
+  ['{"error":"query timed out"}', "3"],
+  ['{"error":"rate-limited: shared admission unavailable","sent":false}', "3"],
+  ["<html>Service unavailable</html>", "3"],
+  ["authorization unavailable\n", null],
+  ["authorization unavailable\n", "soon"],
+])(
+  "a 503 with body %j and Retry-After %j leaves unrelated work open",
+  async (body, hint) => {
+    const lane = createApiAdmission();
+    const result = await admittedApiRequest(
+      lane,
+      async () =>
+        new Response(body, {
+          status: 503,
+          headers: hint === null ? {} : { "Retry-After": hint },
+        }),
+    );
+    expect(result.status).toBe(503);
+    expect(
+      (await admittedApiRequest(lane, async () => new Response())).ok,
+    ).toBe(true);
+  },
+);
 it("keeps signing room for a message while task writes fill the lane", async () => {
   const lane = createApiAdmission();
   let release!: () => void;

@@ -5,6 +5,7 @@ import type { IdentityNames } from "../identity-names/service";
 import type { PresenceActivity } from "../presence/activity";
 import type { Context } from "@deepseek-ai/cordis";
 import { createRelaySession, type RelaySession } from "./session";
+import { wakeGap } from "./wake-gap";
 import type { QuietAgentRegistry } from "./quiet-agents";
 import { createHeadPersistence } from "./persistence";
 import { nativeChannelMedia, nativeMediaUrl } from "./native";
@@ -29,7 +30,6 @@ const REFUSAL_ERRORS: Record<CommunityRefusal, string> = {
   access: "restricted: authorization denied",
 };
 const WAKE_TICK_MS = 5_000;
-const WAKE_GAP_MS = 15_000;
 
 export type RelaySnapshot = Readonly<{
   status: "disconnected" | "connecting" | "ready" | "error";
@@ -621,13 +621,9 @@ export function provideRelay(
     const visible = () => {
       if (document.visibilityState === "visible") resume();
     };
-    // Timers stop while the machine sleeps. A large gap between ticks means
-    // it woke up, which a desktop window does not always report as focus.
-    let tick = Date.now();
+    const woke = wakeGap();
     const wake = setInterval(() => {
-      const now = Date.now();
-      if (now - tick > WAKE_GAP_MS) resume();
-      tick = now;
+      if (woke()) resume();
     }, WAKE_TICK_MS);
     if (typeof window !== "undefined") {
       window.addEventListener("online", network);

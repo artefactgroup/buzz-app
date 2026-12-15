@@ -83,6 +83,8 @@ export const BACKGROUND_READS = 4;
  * a read queued behind slow ones is not failed, and retried by its caller,
  * before it could reach the relay. */
 export const READ_QUEUE_MS = 30_000;
+/** Room for the outbox's three active sends and another foreground check. */
+const MENTION_ROSTER_RESERVE = 4;
 
 const isDuration = (ms: number) => Number.isFinite(ms) && ms > 0;
 const isCount = (count: number) => Number.isInteger(count) && count >= 1;
@@ -258,13 +260,14 @@ export function createRelayReader(
     options?: ReadOptions,
     snapshot?: boolean,
     profiles?: Job["profiles"],
+    operation?: "mention-roster",
   ): Promise<readonly RelayEvent[]>;
   function read(
     filters: readonly ReadFilter[],
     options: ReadOptions,
     snapshot: false,
     profiles: undefined,
-    library: true,
+    operation: "agent-library",
   ): Promise<AgentLibrary>;
   function read(
     filters: readonly ReadFilter[],
@@ -276,13 +279,14 @@ export function createRelayReader(
     }: ReadOptions = {},
     snapshot = false,
     profiles?: Job["profiles"],
-    library = false,
+    operation?: "agent-library" | "mention-roster",
   ) {
     if (closed || signal?.aborted) return Promise.reject(cancelled());
     if (!transport)
       return Promise.reject(
         new ReadError("unavailable", "Relay is disconnected"),
       );
+    const library = operation === "agent-library";
     let key: string;
     try {
       if (
@@ -351,7 +355,11 @@ export function createRelayReader(
     if (fresh) key = `${key}:fresh:${++sequence}`;
     let job = jobs.get(key);
     if (!job) {
-      if (jobs.size >= maxPending)
+      const reserve =
+        operation === "mention-roster" && priority === "foreground"
+          ? MENTION_ROSTER_RESERVE
+          : 0;
+      if (jobs.size >= maxPending + reserve)
         return Promise.reject(
           new ReadError("unavailable", "Too many pending relay reads"),
         );
@@ -432,9 +440,22 @@ export function createRelayReader(
   });
   return {
     reader,
+    /** A send must check current access even when regular reads fill admission. */
+    readMentionRoster: (
+      filter: ReadFilter,
+      priority: Priority,
+      signal?: AbortSignal,
+    ) =>
+      read(
+        [filter],
+        { ...(signal ? { signal } : {}), priority, fresh: true },
+        false,
+        undefined,
+        "mention-roster",
+      ),
     /** The session's local inventory shares navigation admission and read lifetime. */
     readAgentLibrary: (signal: AbortSignal) =>
-      read([], { signal }, false, undefined, true),
+      read([], { signal }, false, undefined, "agent-library"),
     /** Promote existing queued work without creating a consumer or a new deadline. */
     promote(matches: (filters: readonly ReadFilter[]) => boolean) {
       for (const job of jobs.values())

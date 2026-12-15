@@ -117,15 +117,23 @@ async function setup(
 }
 
 it("shows a saved reaction once its target arrives, and not before", async () => {
-  const { session, live, relay, target, reaction, channel } = await setup();
+  const { session, live, relay, peer, target, reaction, channel } =
+    await setup();
   const observed = session.observe([
     { kinds: [7], "#h": [channel], limit: 20 },
   ]);
 
-  // Without its target the reaction has no known channel to be shown in.
+  // Without its target the reaction has no known channel to be shown in,
+  // and other traffic in the channel does not give it one.
+  expect(observed.snapshot().events).toEqual([]);
+  live.receive([message(peer, channel, "Before", 1_700_000_150)]);
+  await flush();
   expect(observed.snapshot().events).toEqual([]);
 
   live.receive([target]);
+  await flush();
+  expect(observed.snapshot().events).toMatchObject([{ id: reaction.id }]);
+  live.receive([message(peer, channel, "After", 1_700_000_250)]);
   await flush();
   expect(observed.snapshot().events).toMatchObject([{ id: reaction.id }]);
 

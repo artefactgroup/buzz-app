@@ -847,6 +847,8 @@ test("compact timeline actions slide under the top edge, track scrolling and pre
     await expect(actions.getByRole("button").first()).toBeFocused();
     await page.keyboard.press("Shift+Tab");
     await expect(avatar).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(preview).toBeHidden();
   }
   await actions.evaluate((bar) => {
     const scroller = bar.closest("[data-message-scroller]");

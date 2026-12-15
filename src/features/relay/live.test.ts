@@ -1393,6 +1393,8 @@ it("replaces a socket that looks open but does not answer a wake check", async (
     await vi.advanceTimersByTimeAsync(20_000);
     h.owner.check?.();
     expect(h.first.probes()).toHaveLength(1);
+    // Until it answers, `connected` is unproven.
+    expect(h.callbacks.state.mock.lastCall?.[0].checking).toBe(true);
     // A frame handled now may have waited through the sleep: it is no answer.
     await h.first.receive(["NOTICE", "queued before sleep"]);
     await vi.advanceTimersByTimeAsync(LIVE_CHECK_TIMEOUT_MS - 1);
@@ -1405,8 +1407,193 @@ it("replaces a socket that looks open but does not answer a wake check", async (
       status: "retrying",
       error: "Live connection did not answer a wake check",
     });
+    expect(h.callbacks.state.mock.lastCall?.[0].checking).toBeUndefined();
     await vi.advanceTimersByTimeAsync(1000);
     expect(h.sockets).toHaveLength(2);
+  } finally {
+    h.owner.dispose();
+  }
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+describe("a probe sent before a sleep", () => {
+  async function asleep() {
+    vi.useFakeTimers();
+    const h = setup(["a"]);
+    await h.first.auth();
+    for (const [, id] of h.first.requests())
+      await h.first.receive(["EOSE", id]);
+    h.first.silent = true;
+    return h;
+  }
+  const state = (h: ReturnType<typeof setup>) =>
+    h.callbacks.state.mock.lastCall?.[0];
+
+  it("is no fresh answer when it answers after the sleep", async () => {
+    const h = await asleep();
+    try {
+      // A minute of silence leaves a probe outstanding as the lid closes.
+      await vi.advanceTimersByTimeAsync(120_000);
+      const [earlier] = h.first.probes();
+      assert.exists(earlier);
+      vi.setSystemTime(Date.now() + 60_000);
+      await h.first.receive(["EOSE", earlier[1]]);
+      h.owner.check?.();
+      expect(h.first.probes()).toHaveLength(2);
+      expect(state(h)?.checking).toBe(true);
+      const latest = h.first.probes().at(-1);
+      assert.exists(latest);
+      await h.first.receive(["EOSE", latest[1]]);
+      expect(state(h)?.checking).toBeUndefined();
+    } finally {
+      h.owner.dispose();
+    }
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("probes once an AUTH OK buffered across a sleep arrives", async () => {
+    vi.useFakeTimers();
+    const h = setup(["a"]);
+    try {
+      // The lid closes after AUTH is sent; the wake check finds it pending.
+      h.first.silent = true;
+      h.owner.check?.(true);
+      vi.setSystemTime(Date.now() + 60_000);
+      await h.first.auth();
+      expect(state(h)?.status).toBe("connected");
+      expect(state(h)?.checking).toBe(true);
+      const probe = h.first.probes().at(-1);
+      assert.exists(probe);
+      await h.first.receive(["EOSE", probe[1]]);
+      expect(state(h)?.checking).toBeUndefined();
+    } finally {
+      h.owner.dispose();
+    }
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("probes a reconnect whose AUTH OK was buffered across a second sleep", async () => {
+    const h = await asleep();
+    try {
+      h.first.close();
+      h.owner.retry();
+      const next = h.sockets[1];
+      assert.exists(next);
+      next.silent = true;
+      // The machine sleeps again with the reconnect's AUTH pending.
+      h.owner.check?.(true);
+      vi.setSystemTime(Date.now() + 60_000);
+      await next.auth();
+      expect(state(h)?.status).toBe("connected");
+      expect(state(h)?.checking).toBe(true);
+      const probe = next.probes().at(-1);
+      assert.exists(probe);
+      await next.receive(["EOSE", probe[1]]);
+      expect(state(h)?.checking).toBeUndefined();
+    } finally {
+      h.owner.dispose();
+    }
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("probes when a buffered AUTH OK beats the wake check", async () => {
+    const h = await asleep();
+    try {
+      h.first.close();
+      h.owner.retry();
+      const next = h.sockets[1];
+      assert.exists(next);
+      next.silent = true;
+      await next.receive(["AUTH", "challenge"]);
+      const auth = next.sent.find((entry) => entry[0] === "AUTH")?.[1] as {
+        id: string;
+      };
+      // Asleep with AUTH sent; its OK arrives before anything checks.
+      vi.setSystemTime(Date.now() + 60_000);
+      await next.receive(["OK", auth.id, true]);
+      expect(state(h)?.status).toBe("connected");
+      expect(state(h)?.checking).toBe(true);
+      const probe = next.probes().at(-1);
+      assert.exists(probe);
+      await next.receive(["EOSE", probe[1]]);
+      expect(state(h)?.checking).toBeUndefined();
+    } finally {
+      h.owner.dispose();
+    }
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("is no answer to a check when it arrives past the check's deadline", async () => {
+    const h = await asleep();
+    try {
+      await vi.advanceTimersByTimeAsync(20_000);
+      h.owner.check?.(true);
+      const [earlier] = h.first.probes();
+      assert.exists(earlier);
+      // Asleep before the deadline fired; the buffered answer comes first.
+      vi.setSystemTime(Date.now() + 20_000);
+      await h.first.receive(["EOSE", earlier[1]]);
+      expect(state(h)?.checking).toBe(true);
+      expect(h.first.probes()).toHaveLength(2);
+      const latest = h.first.probes().at(-1);
+      assert.exists(latest);
+      await h.first.receive(["EOSE", latest[1]]);
+      expect(state(h)?.checking).toBeUndefined();
+    } finally {
+      h.owner.dispose();
+    }
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("is replaced when a wake check finds it pending", async () => {
+    const h = await asleep();
+    try {
+      await vi.advanceTimersByTimeAsync(20_000);
+      h.owner.check?.();
+      const [earlier] = h.first.probes();
+      assert.exists(earlier);
+      vi.setSystemTime(Date.now() + 60_000);
+      h.owner.check?.();
+      expect(h.first.probes()).toHaveLength(2);
+      await h.first.receive(["EOSE", earlier[1]]);
+      expect(state(h)?.checking).toBe(true);
+      const latest = h.first.probes().at(-1);
+      assert.exists(latest);
+      await h.first.receive(["EOSE", latest[1]]);
+      expect(state(h)?.checking).toBeUndefined();
+    } finally {
+      h.owner.dispose();
+    }
+    expect(vi.getTimerCount()).toBe(0);
+  });
+});
+
+it("keeps a cooldown's check waiting when an earlier probe answers", async () => {
+  vi.useFakeTimers();
+  const admission = createLiveAdmission();
+  const h = setup(["a"], admission);
+  try {
+    await h.first.auth();
+    for (const [, id] of h.first.requests())
+      await h.first.receive(["EOSE", id]);
+    // A minute of silence leaves a probe outstanding.
+    h.first.silent = true;
+    await vi.advanceTimersByTimeAsync(120_000);
+    const [earlier] = h.first.probes();
+    assert.exists(earlier);
+    h.first.silent = false;
+    admission.pause(10);
+    h.owner.check?.(true);
+    expect(h.callbacks.state.mock.lastCall?.[0].checking).toBe(true);
+    // The earlier probe's answer is no answer to the check still to come.
+    await h.first.receive(["EOSE", earlier[1]]);
+    expect(h.callbacks.state.mock.lastCall?.[0].checking).toBe(true);
+    expect(h.first.probes()).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(11_000);
+    expect(h.first.probes()).toHaveLength(2);
+    await vi.waitFor(() =>
+      expect(h.callbacks.state.mock.lastCall?.[0].checking).toBeUndefined(),
+    );
   } finally {
     h.owner.dispose();
   }
@@ -1421,11 +1608,21 @@ it("keeps a socket that answers a wake check, and skips one it just heard", asyn
     await h.first.auth();
     for (const [, id] of h.first.requests())
       await h.first.receive(["EOSE", id]);
-    // Not yet admitted sockets and relay cooldowns send no probe.
+    // A relay cooldown sends no probe, but the socket stays unproven until
+    // the cooldown lets it ask: nothing may treat it as checked meanwhile.
     admission.pause(10);
     h.owner.check?.();
     expect(h.first.probes()).toHaveLength(0);
-    await vi.advanceTimersByTimeAsync(11_000);
+    expect(h.callbacks.state.mock.lastCall?.[0].checking).toBe(true);
+    await vi.advanceTimersByTimeAsync(9_000);
+    expect(h.first.probes()).toHaveLength(0);
+    expect(h.callbacks.state.mock.lastCall?.[0].checking).toBe(true);
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(h.first.probes()).toHaveLength(1);
+    // The same socket's answer proves it again.
+    await vi.waitFor(() =>
+      expect(h.callbacks.state.mock.lastCall?.[0].checking).toBeUndefined(),
+    );
     h.owner.check?.();
     expect(h.first.probes()).toHaveLength(1);
     await vi.advanceTimersByTimeAsync(LIVE_CHECK_TIMEOUT_MS);
@@ -6479,7 +6676,13 @@ it("keeps a planned renewal connected and skips catch-up for carried routes", as
     renew(h.first);
     const second = h.sockets[1];
     assert.exists(second);
+    // Still shown connected, but unproven until the replacement authenticates.
+    expect(h.callbacks.state.mock.lastCall?.[0]).toMatchObject({
+      status: "connected",
+      checking: true,
+    });
     await second.auth();
+    expect(h.callbacks.state.mock.lastCall?.[0].checking).toBeUndefined();
     await vi.advanceTimersByTimeAsync(750);
     const batch = second.requests().find((r) => scopeOf(r).includes("a"));
     assert.exists(batch);

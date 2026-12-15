@@ -3,6 +3,7 @@ import type { ChannelMessage } from "../relay/contracts";
 import {
   gutterRuns,
   continuesMessageGroup,
+  liveAgentsStackWithPrevious,
   newestRow,
   publicMessageNeighbor,
 } from "./message-grouping";
@@ -144,4 +145,14 @@ it("folds eligible title runs without breaking the surrounding author's group", 
       (run) => run.ids,
     ),
   ).toEqual([["title-1"], ["title-2"]]);
+});
+
+it("stacks a live typing preview only when the sole live agent matches the previous author", () => {
+  expect(liveAgentsStackWithPrevious(["agent-a"], "agent-a")).toBe(true);
+  expect(liveAgentsStackWithPrevious(["agent-a", "agent-b"], "agent-a")).toBe(
+    false,
+  );
+  expect(liveAgentsStackWithPrevious(["agent-b"], "agent-a")).toBe(false);
+  expect(liveAgentsStackWithPrevious([], "agent-a")).toBe(false);
+  expect(liveAgentsStackWithPrevious(["agent-a"], undefined)).toBe(false);
 });

@@ -75,7 +75,11 @@ import { MessageRow, type MessageLinkOrigin } from "./MessageRow";
 import { findMessageRenderer } from "../conversation/MessageBody";
 import { TargetOpenerProvider } from "../conversation/opener";
 import { MessageContextMenus } from "./MessageActionBar";
-import { ownsSurface, publicMessageNeighbor } from "./message-grouping";
+import {
+  liveAgentsStackWithPrevious,
+  ownsSurface,
+  publicMessageNeighbor,
+} from "./message-grouping";
 import { MessageComposer, type MessageComposerProps } from "./MessageComposer";
 import { ChannelJoinNotice } from "./ChannelJoinNotice";
 import { useListedChannel } from "../relay/listed-channel";
@@ -1088,7 +1092,7 @@ function ThreadMessages({
     !!lastMessage &&
     !lastMessage.membership &&
     lastMessage.audience !== "agents" &&
-    lastMessage.authorId === liveAgents[0];
+    liveAgentsStackWithPrevious(liveAgents, lastMessage.authorId);
   const hasMediaComments =
     (snapshot.root?.replyCount ?? 0) > 0 ||
     snapshot.replies.length > 0 ||
@@ -2511,6 +2515,9 @@ function ThreadMessages({
                     }
                     className={styles.replyItem}
                     data-layout={child.continuation ? "continuation" : "thread"}
+                    data-reply-continuation={
+                      child.replyContinuation || undefined
+                    }
                   >
                     {renderItem(child)}
                   </li>

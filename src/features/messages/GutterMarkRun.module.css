@@ -6,7 +6,13 @@
   margin-inline: auto;
   z-index: 2;
   padding-block: var(--gutter-before, 0) var(--gutter-after, 0);
-  --gutter-center: calc(var(--size-message-avatar) / 2 + var(--space-2));
+  --gutter-text-start: calc(var(--size-message-avatar) + var(--space-3));
+  --gutter-center: calc(
+    var(--gutter-text-start) -
+    var(--message-avatar-offset, var(--space-2)) -
+    var(--size-message-avatar) /
+    2
+  );
 }
 .mark {
   position: absolute;
@@ -194,12 +200,7 @@
 }
 
 :where(html[data-message-density="compact"]) .run {
-  --gutter-center: calc(
-    var(--size-message-avatar) /
-    2 +
-    var(--space-2) +
-    var(--space-half)
-  );
+  --gutter-text-start: calc(var(--size-message-avatar) + var(--space-5));
 }
 
 @media (prefers-reduced-motion: no-preference) {

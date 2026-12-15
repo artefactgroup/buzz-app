@@ -116,6 +116,54 @@ it.each([
   ).toBeVisible();
 });
 
+it("keeps the visible row in place at the next frame after a burst of row changes", async () => {
+  const listRef = { current: null as HTMLElement | null };
+  render(
+    <SidebarUnread
+      listRef={listRef}
+      adjustScrollAnchor={(top) => {
+        if (listRef.current) listRef.current.scrollTop = top;
+      }}
+    >
+      {[220, 240, 260, 340].map((top) => (
+        <button key={top} type="button" data-variant="row" data-top={top}>
+          {top}
+        </button>
+      ))}
+    </SidebarUnread>,
+  );
+  const sidebar = screen.getByRole("navigation");
+  const rows = screen.getAllByRole("button");
+  for (const row of rows) {
+    Object.defineProperty(row, "getBoundingClientRect", {
+      value: () =>
+        new DOMRect(0, Number(row.dataset.top) - sidebar.scrollTop, 240, 20),
+    });
+  }
+  const visibleRow = screen.getByRole("button", { name: "220" });
+  const viewportOffset = () =>
+    visibleRow.getBoundingClientRect().top -
+    sidebar.getBoundingClientRect().top;
+  sidebar.scrollTop = 100;
+  fireEvent.scroll(sidebar);
+  await measure();
+  const initialOffset = viewportOffset();
+  expect(initialOffset).toBe(20);
+
+  // Simulate separate row mutation deliveries before the next frame.
+  for (let step = 1; step <= 5; step++) {
+    await act(async () => {
+      for (const row of rows) {
+        row.dataset.top = String(Number(row.dataset.top) + 4);
+        row.style.zIndex = String(step);
+      }
+    });
+  }
+  expect(viewportOffset()).toBe(initialOffset + 20);
+  await measure();
+  expect(viewportOffset()).toBe(initialOffset);
+});
+
 it("reveals the heading for an unread chat in a closed Solo workspace", async () => {
   const captureScrollAnchor = { current: vi.fn() };
   function Workspace() {

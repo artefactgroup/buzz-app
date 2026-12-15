@@ -184,21 +184,30 @@
      itself always reveals it, so Enter never acts on a hidden Stop. Not
      :focus-within: inside :is() or :not() before a descendant, WebKit
      restyles the whole document on every focus change. */
-  .overlayControls:not(
-    :hover,
-    :has(:focus-visible),
-    :has(> .inlineStop :focus)
-  ):not(:has([data-stopping])) .overlayContent,
-  html:not([data-keyboard-navigation])
-    .overlayControls:not(:hover, :has(> .inlineStop :focus)):not(
-      :has([data-stopping])
-    )
-    .overlayContent {
+  :where(
+    .overlayControls:not(
+      :hover,
+      :has(:focus-visible),
+      :has(> .inlineStop :focus)
+    ):not(:has([data-stopping])),
+    html:not([data-keyboard-navigation])
+      .overlayControls:not(:hover, :has(> .inlineStop :focus)):not(
+        :has([data-stopping])
+      )
+  ) .overlayContent {
     mask-image: none;
+  }
+  [data-agent-response-preview]:hover .overlayControls .overlayContent {
+    mask-image: linear-gradient(
+      to right,
+      currentColor calc(100% - var(--space-16) - var(--space-4)),
+      transparent calc(100% - var(--space-16))
+    );
   }
   .overlayControls:hover > .inlineStop,
   .overlayControls > .inlineStop[data-stopping],
   .overlayControls > .inlineStop:has(:focus),
+  [data-agent-response-preview]:hover .overlayControls > .inlineStop,
   html[data-keyboard-navigation]
     .overlayControls:has(:focus-visible)
     > .inlineStop {
@@ -207,6 +216,7 @@
   .overlayControls:hover > .inlineStop > button,
   .overlayControls > .inlineStop[data-stopping] > button,
   .overlayControls > .inlineStop:has(:focus) > button,
+  [data-agent-response-preview]:hover .overlayControls > .inlineStop > button,
   html[data-keyboard-navigation]
     .overlayControls:has(:focus-visible)
     > .inlineStop

@@ -63,6 +63,8 @@ const REPLAY_BATCH_SIZE = 10; // Relay limit for filters per REQ.
 const COMBINED_REPLAY_CHANNELS = 256;
 export const LIVE_REPLAY_LIMIT = 500;
 export const LIVE_RECOVERY_INTERVAL = 60_000;
+/** How long a socket may wait for its AUTH answer. */
+const LIVE_AUTH_TIMEOUT_MS = 10_000;
 /** How long a socket asked to prove itself (`check`) has to answer. */
 export const LIVE_CHECK_TIMEOUT_MS = 5_000;
 /** A probe answered this recently already proves the socket; `check` skips. */
@@ -243,6 +245,9 @@ export type LiveSnapshot = Readonly<{
   /** This community admitted the socket through its own federated (NIP-FI)
    * authorization, not merely a relay that let it in. */
   federated?: true;
+  /** A wake or network check sent a probe this socket has not answered yet:
+   * it may have died while the machine slept, so `connected` is unproven. */
+  checking?: true;
 }>;
 /** Transport provenance, not a history-completeness claim or permission to alert. */
 export type LiveProvenance = Readonly<{
@@ -607,7 +612,14 @@ export function subscribeRelayTraffic(
   // A `check` waiting for a probe answer, and when a probe was last answered.
   // Only a probe answer proves the socket: other frames may predate a sleep.
   let checkDeadline: ReturnType<typeof setTimeout> | undefined;
+  /** A check a relay cooldown postponed: no probe's answer ends it. */
+  let checkDelay: ReturnType<typeof setTimeout> | undefined;
+  // A wake check that came while AUTH was pending runs once it succeeds.
+  let checkOnAuth = false;
   let answeredAt = 0;
+  /** When the outstanding probe was sent: its answer proves the socket only
+   * from then, so a probe sent before a sleep proves nothing after it. */
+  let probedAt = 0;
   let unresponsive: ((reason: string) => void) | undefined;
   // A policy close (1008) gets one fresh-evidence reconnect; only NIP-42
   // admission restores it, so a post-admission denial cannot loop.
@@ -826,6 +838,12 @@ export function subscribeRelayTraffic(
         routes: freezeArray([...next.values()]),
         ...(connectionError ? { error: connectionError } : {}),
         ...(federated ? { federated: true as const } : {}),
+        // A renewal's replacement socket is unproven until it authenticates.
+        ...(checkDeadline ||
+        checkDelay ||
+        (renewing && connection === "connecting")
+          ? { checking: true as const }
+          : {}),
       }),
     );
     // A history replay that ended without its EOSE (it failed, stopped or no
@@ -952,6 +970,7 @@ export function subscribeRelayTraffic(
   function sendProbe() {
     if (probe) send(["CLOSE", probe]);
     probe = `probe-${++serial}`;
+    probedAt = Date.now();
     send(["REQ", probe, { kinds: [44100], "#p": [viewer], limit: 0 }]);
   }
   function recover() {
@@ -1679,6 +1698,9 @@ export function subscribeRelayTraffic(
     clearTimeout(deadline);
     clearTimeout(checkDeadline);
     checkDeadline = undefined;
+    clearTimeout(checkDelay);
+    checkDelay = undefined;
+    checkOnAuth = false;
     for (const route of routes.values()) clearTimeout(route.deadline);
     awaitingReplay.clear();
     replayQueue.clear();
@@ -1794,10 +1816,11 @@ export function subscribeRelayTraffic(
       return;
     }
     let authId: string | undefined;
+    let authSentAt = 0;
     let authenticating = false;
     deadline = setTimeout(
       () => reconnect("Live authentication timed out"),
-      ws.connectionTimeoutMs ?? 10000,
+      ws.connectionTimeoutMs ?? LIVE_AUTH_TIMEOUT_MS,
     );
     ws.onopen = () => {
       if (!valid()) return;
@@ -1806,7 +1829,7 @@ export function subscribeRelayTraffic(
         clearTimeout(deadline);
         deadline = setTimeout(
           () => reconnect("Live authentication timed out"),
-          10000,
+          LIVE_AUTH_TIMEOUT_MS,
         );
       }
     };
@@ -1960,9 +1983,20 @@ export function subscribeRelayTraffic(
           admission.pause(hint ? Math.min(Number(hint[1]), 86400) : 5);
         }
         probe = undefined;
-        clearTimeout(checkDeadline);
-        checkDeadline = undefined;
-        answeredAt = Date.now();
+        // An answer past its check's deadline may have been buffered through
+        // a sleep: it proves nothing, so the check asks again.
+        if (checkDeadline && Date.now() - probedAt >= LIVE_CHECK_TIMEOUT_MS) {
+          clearTimeout(checkDeadline);
+          checkDeadline = undefined;
+          live.check?.(true);
+          return;
+        }
+        answeredAt = probedAt;
+        if (checkDeadline) {
+          clearTimeout(checkDeadline);
+          checkDeadline = undefined;
+          notify();
+        }
         return;
       }
       if (
@@ -1987,6 +2021,7 @@ export function subscribeRelayTraffic(
             return;
           }
           authId = auth.id;
+          authSentAt = Date.now();
           send(["AUTH", auth]);
         } catch {
           terminal("Live authentication signing failed");
@@ -2008,7 +2043,11 @@ export function subscribeRelayTraffic(
         connection = "connected";
         recoveryTimer = setTimeout(recover, LIVE_RECOVERY_INTERVAL);
         pump();
-        notify();
+        // An AUTH OK buffered across a sleep proves nothing about the network.
+        if (checkOnAuth || Date.now() - authSentAt >= LIVE_AUTH_TIMEOUT_MS) {
+          checkOnAuth = false;
+          live.check?.(true);
+        } else notify();
         return;
       }
       if (data[0] === "OK" && presenceReceipt?.id === data[1]) {
@@ -2458,7 +2497,7 @@ export function subscribeRelayTraffic(
     };
   }
   connect();
-  return {
+  const live: LiveSubscription = {
     syncArtifacts(filter, sink) {
       const sync: SyncWire = { filter, sink };
       if (closed) {
@@ -2726,15 +2765,36 @@ export function subscribeRelayTraffic(
       } else connect();
     },
     check(network = false) {
-      // A socket not yet admitted has its own deadline; a cooldown forbids requests.
-      if (closed || !authenticated || checkDeadline || admission.delay())
+      // A socket not yet admitted has its own deadline.
+      if (closed || checkDelay) return;
+      if (!authenticated) {
+        checkOnAuth = true;
         return;
-      if (!network && Date.now() - answeredAt < LIVE_CHECK_FRESH_MS) return;
+      }
+      // A check's probe sent before a sleep is replaced, not waited on.
+      if (checkDeadline) {
+        if (Date.now() - probedAt < LIVE_CHECK_TIMEOUT_MS) return;
+        clearTimeout(checkDeadline);
+        checkDeadline = undefined;
+      } else if (!network && Date.now() - answeredAt < LIVE_CHECK_FRESH_MS)
+        return;
+      // A cooldown forbids the probe, not the doubt: the socket stays
+      // unproven (`checking`) until the cooldown lets it ask.
+      const delay = admission.delay();
+      if (delay > 0) {
+        checkDelay = setTimeout(() => {
+          checkDelay = undefined;
+          live.check?.(true);
+        }, delay);
+        notify();
+        return;
+      }
       sendProbe();
       checkDeadline = setTimeout(() => {
         checkDeadline = undefined;
         unresponsive?.("Live connection did not answer a wake check");
       }, LIVE_CHECK_TIMEOUT_MS);
+      notify();
     },
     dispose() {
       if (closed) return;
@@ -2752,4 +2812,5 @@ export function subscribeRelayTraffic(
         sync.sink.closed("unsupported: relay session disposed");
     },
   };
+  return live;
 }

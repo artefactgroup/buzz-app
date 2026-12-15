@@ -16,7 +16,8 @@ import type {
   LinkPreviewRenderer,
 } from "../conversation/contracts";
 import { TargetOpenerProvider } from "../conversation/opener";
-import { LargeRailTarget, LinkPreviews, RailSlot } from "./LinkPreviews";
+import { LinkPreviews } from "./LinkPreviews";
+import { LargeRailTarget } from "./PreviewRail";
 
 afterEach(() => {
   cleanup();
@@ -122,6 +123,7 @@ const rails = (within: ParentNode) =>
       (slot) => slot.textContent,
     ),
   ]);
+const file = { key: "file", kind: "attachment", slot: "small" } as const;
 // A large-only frame, a chart that can be either and prefers small, an issue
 // that is small only, and a file.
 const mixed = (component: LinkPreviewRenderer["component"]) => ({
@@ -137,7 +139,7 @@ const mixed = (component: LinkPreviewRenderer["component"]) => ({
     sizedRenderer("issue", component),
   ]),
   onOpenLink: () => true,
-  attachments: [<RailSlot key="file">notes.md</RailSlot>],
+  attachments: [{ ...file, render: () => "notes.md" }],
 });
 const sized = ({ url, size }: LinkPreviewProps) => (
   <span>{`${url} ${size}`}</span>

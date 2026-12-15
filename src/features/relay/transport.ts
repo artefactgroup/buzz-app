@@ -112,6 +112,7 @@ import type { ActivityApiHost } from "./activity-api";
 import {
   createEventVerifier,
   eventDto,
+  SIGNATURE_CHECK_TIMEOUT_MS,
   type EventVerifier,
   type ReadFilter,
   type RelayEvent,
@@ -627,7 +628,6 @@ function brokerRefusals() {
 }
 
 const BROKER_VERIFY_BATCH = 1024;
-const BROKER_VERIFY_TIMEOUT_MS = 15_000;
 function brokerVerifySignatures(base: string): SignatureVerifier {
   return async (claims, signal) => {
     if (!claims.length) return [];
@@ -642,9 +642,9 @@ function brokerVerifySignatures(base: string): SignatureVerifier {
       const bounded = signal
         ? AbortSignal.any([
             signal,
-            AbortSignal.timeout(BROKER_VERIFY_TIMEOUT_MS),
+            AbortSignal.timeout(SIGNATURE_CHECK_TIMEOUT_MS),
           ])
-        : AbortSignal.timeout(BROKER_VERIFY_TIMEOUT_MS);
+        : AbortSignal.timeout(SIGNATURE_CHECK_TIMEOUT_MS);
       const response = await fetch(`${base}/api/relay/verify-signatures`, {
         method: "POST",
         credentials: "same-origin",
@@ -1787,13 +1787,9 @@ export async function connectSignedTransport(
           profiling,
           "presence",
           lane,
-          "request",
-          true,
         );
         if (!response.ok) {
           const failure = await readApiFailure(response);
-          if (failure.quota === "api" && failure.retryAfterMs !== undefined)
-            lane.pause(failure.retryAfterMs);
           throw new ReadError(
             "unavailable",
             failure.error,
@@ -1869,7 +1865,6 @@ export async function connectSignedTransport(
             event.id,
             principal().api,
             event.kind === ARTIFACT_KIND ? "artifact" : "request",
-            false,
             refusalText,
             (event.kind === 9000 || event.kind === 9007) &&
               migrationSource(event.tags) !== undefined,
@@ -1935,23 +1930,22 @@ async function signedPost(
   id: string,
   admission: Parameters<typeof admittedApiRequest>[0],
   kind: ApiWork = "request",
-  optionalPresence = false,
   reason?: (body: unknown, status: number) => string | undefined,
   migrationWrite = false,
 ) {
-  const dispatch = (request: () => Promise<Response>) =>
-    optionalPresence
-      ? admission.prepare(request)
-      : admittedApiRequest(admission, request, signal, reason, migrationWrite);
   signal?.throwIfAborted();
   return admission.prepare(async () => {
     const body = JSON.stringify(value);
-    return dispatch(() => {
-      signal?.throwIfAborted();
-      return profiling.measureAsync("http.fetch", id, () =>
-        signer.request(url, body, signal),
-      );
-    });
+    return admittedApiRequest(
+      admission,
+      () =>
+        profiling.measureAsync("http.fetch", id, () =>
+          signer.request(url, body, signal),
+        ),
+      signal,
+      reason,
+      migrationWrite,
+    );
   }, kind);
 }
 export async function acceptReadStatePublish(response: Response, id: string) {

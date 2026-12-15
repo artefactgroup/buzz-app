@@ -145,6 +145,19 @@ function sameRefresh(
   return left?.source === right.source && left.generation === right.generation;
 }
 
+type SavedSource = { value: string; unconfirmed?: true };
+/**
+ * A version change keeps relay progress but leaves its source unconfirmed.
+ * The next refresh confirms it, or binds a different query and drops the
+ * progress saved for the old one.
+ */
+function sourceBinding(saved: SavedSource | undefined, source: string) {
+  if (saved?.value === source) return saved.unconfirmed ? "confirm" : "bound";
+  if (!saved) return "bind";
+  if (saved.unconfirmed) return "rebind";
+  throw new Error("Artifact collection query changed");
+}
+
 /** Same IndexedDB transaction boundary as the relay journals. No head-cache eviction. */
 export function createArtifactStore(viewer: string, relay: string) {
   if (!viewer || !relay)
@@ -370,9 +383,12 @@ export function createArtifactStore(viewer: string, relay: string) {
           if (schema?.version > definition.version)
             throw new Error("Artifact collection requires a newer plugin");
           upgraded = !!schema;
-          metadata.delete(key("source"));
           metadata.delete(key("refresh"));
-          metadata.delete(key("checkpoint"));
+          // Saved records do not depend on the projection, so relay progress
+          // stays valid for the same query. See sourceBinding.
+          then(metadata.get(key("source")), (source) => {
+            if (source) metadata.put({ ...source, unconfirmed: true });
+          });
           const request = tx.objectStore("records").openCursor(range(prefix));
           then(request, (cursor) => {
             if (!cursor) {
@@ -432,9 +448,9 @@ export function createArtifactStore(viewer: string, relay: string) {
       if (!source) throw new Error("Artifact source is empty");
       const metadata = tx.objectStore("metadata");
       then(metadata.get(key("source")), (saved) => {
-        if (saved && saved.value !== source)
-          throw new Error("Artifact collection query changed");
-        if (!saved)
+        const binding = sourceBinding(saved, source);
+        if (binding === "rebind") metadata.delete(key("checkpoint"));
+        if (binding !== "bound")
           metadata.put({ scope, collection, key: "source", value: source });
         next();
       });

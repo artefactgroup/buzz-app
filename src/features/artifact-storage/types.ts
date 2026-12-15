@@ -33,7 +33,10 @@ export type ArtifactCollectionDefinition = Readonly<{
   name: string;
   /** The shared artifact type admitted by this collection. */
   type: string;
-  /** Increase when the projection changes. Saved rows are reindexed atomically. */
+  /**
+   * Increase when the projection changes. Saved rows are reindexed atomically
+   * and relay sync continues from its saved progress.
+   */
   version: number;
   project(entry: ArtifactEntry): readonly ArtifactIndex[];
 }>;

@@ -129,6 +129,26 @@ function communityRefusal(
   return { error: refusal.error, denied: true, admission: refusal.admission };
 }
 const MAX_ERROR_BYTES = 4096;
+const MAX_PAUSE_MS = 86401000;
+const AUTHORIZATION_UNAVAILABLE = "authorization unavailable\n";
+const SHARED_ADMISSION_UNAVAILABLE =
+  "rate-limited: shared admission unavailable";
+
+function retryAfterMs(headers: Headers): number | undefined {
+  const value = headers.get("retry-after");
+  if (!value) return;
+  if (/^[0-9]+$/.test(value))
+    return Math.min(Number(value) * 1000, MAX_PAUSE_MS);
+  if (
+    !/^[A-Z][a-z]{2}, \d{2} [A-Z][a-z]{2} \d{4} \d{2}:\d{2}:\d{2} GMT$/.test(
+      value,
+    )
+  )
+    return;
+  const date = Date.parse(value);
+  if (Number.isFinite(date))
+    return Math.min(Math.max(0, date - Date.now()), MAX_PAUSE_MS);
+}
 export const LEGACY_ARTIFACT_VIEW_ERROR =
   'artifact must be "current", "history" or "head"';
 export const RELAY_FILTER_REFUSAL = "invalid filters";
@@ -171,7 +191,7 @@ export function apiFailure(status: number, value: unknown): ApiFailure {
     typeof body.retryAfterMs === "number" &&
     Number.isFinite(body.retryAfterMs) &&
     body.retryAfterMs >= 0 &&
-    body.retryAfterMs <= 86401000
+    body.retryAfterMs <= MAX_PAUSE_MS
   )
     return {
       error: new ApiPaused(body.retryAfterMs).message,
@@ -220,12 +240,12 @@ export type FailureReason = (
       "error" | "code" | "requestId" | "denied" | "quota" | "retryAfterMs"
     >
   | undefined;
-/** Consumes one bounded error body; success payloads remain their owner's concern.
- * `reason` may keep an exact, caller-allowed upstream refusal from that body. */
+/** Consumes one bounded error body. `reason` may keep an exact upstream refusal.
+ * `sharedPauseMs` comes from raw relay evidence and stays with the host lane. */
 export async function readApiFailure(
   response: Response,
   reason?: FailureReason,
-): Promise<ApiFailure> {
+): Promise<ApiFailure & { sharedPauseMs?: number }> {
   if (!response.body) return apiFailure(response.status, undefined);
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
@@ -245,21 +265,34 @@ export async function readApiFailure(
     try {
       body = JSON.parse(text);
     } catch {
+      if (response.status === 503 && text === AUTHORIZATION_UNAVAILABLE) {
+        const sharedPauseMs = retryAfterMs(response.headers);
+        if (sharedPauseMs !== undefined)
+          return { ...apiFailure(response.status, undefined), sharedPauseMs };
+      }
       return (
         communityRefusal(response.status, text) ??
         apiFailure(response.status, undefined)
       );
     }
     const failure = apiFailure(response.status, body);
+    // Migration-budget refusals reuse this reason and carry `sent: false`.
+    // History shedding can return a generic database error on one query.
+    const sharedPauseMs =
+      response.status === 503 &&
+      failure.sent !== false &&
+      (body as { error?: unknown } | null)?.error ===
+        SHARED_ADMISSION_UNAVAILABLE
+        ? retryAfterMs(response.headers)
+        : undefined;
     const allowed = failure.quota
       ? undefined
       : reason?.(body, response.status, response.headers);
-    return allowed
-      ? {
-          ...failure,
-          ...(typeof allowed === "string" ? { error: allowed } : allowed),
-        }
-      : failure;
+    return {
+      ...failure,
+      ...(typeof allowed === "string" ? { error: allowed } : allowed),
+      ...(sharedPauseMs !== undefined ? { sharedPauseMs } : {}),
+    };
   } finally {
     await reader.cancel().catch(() => {});
     reader.releaseLock();
@@ -333,7 +366,7 @@ export function createApiAdmission() {
         throw new Error("Invalid API pause");
       pausedUntil = Math.max(
         pausedUntil,
-        performance.now() + Math.min(milliseconds, 86401000),
+        performance.now() + Math.min(milliseconds, MAX_PAUSE_MS),
       );
     },
     async run<T>(work: () => Promise<T>, signal?: AbortSignal): Promise<T> {
@@ -361,7 +394,11 @@ export async function admittedApiRequest(
   return lane.run(async () => {
     const response = await request();
     if (response.ok) return response;
-    const failure = await readApiFailure(response, reason);
+    const { sharedPauseMs, ...failure } = await readApiFailure(
+      response,
+      reason,
+    );
+    if (sharedPauseMs !== undefined) lane.pause(sharedPauseMs);
     // The relay adds Retry-After to the migration budget's refusals. The
     // shared API quota response has no such header, even for a tagged write.
     if (

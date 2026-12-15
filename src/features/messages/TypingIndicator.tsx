@@ -6,6 +6,7 @@ import {
 } from "../relay/use-channel-typing";
 import { selectProfiles } from "../relay/profile-selection";
 import { useActivityFocusHandoff } from "./use-activity-focus-handoff";
+import { liveAgentsStackWithPrevious } from "./message-grouping";
 import messageStyles from "./Messages.module.css";
 import {
   useEndCue,
@@ -797,7 +798,10 @@ export const TypingIndicator = memo(function TypingIndicator({
         >
           {firstAgent && (
             <AgentResponsePreview
-              stackPrevious={previousAuthor === firstAgent}
+              stackPrevious={liveAgentsStackWithPrevious(
+                agents,
+                previousAuthor,
+              )}
               name={name(firstAgent)}
               pubkey={firstAgent}
               canOpenProfile={canOpenActivity}

@@ -35,6 +35,7 @@ export type ThreadReplyItem = Readonly<{
   row: ChannelMessage;
   depth: number;
   continuation: boolean;
+  replyContinuation: boolean;
   previousOwnsSurface: boolean;
   stackNext: boolean;
   /** True only at depth === 0 when the calendar day changes from the previous top-level unit (seeded by root). */

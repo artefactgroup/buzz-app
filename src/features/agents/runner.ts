@@ -669,6 +669,15 @@ export type RunnerHost = RunnerHandleHost & {
   /** Whether the agent's community is reloading in place: it starts nothing
    * new until ready, but keeps custody and its turn meanwhile. */
   reloading?(key: AgentKey): boolean;
+  /** Whether discovery has decided the agent's membership of `channel`. */
+  known?(agent: Agent, channel: string): boolean;
+  /** Whether the agent's live socket is connected and proven: after a sleep
+   * it may still look connected until it answers a probe. */
+  online?(agent: Agent): boolean;
+  /** Resolves once the agent's live socket answers a fresh probe or
+   * reconnects, and the agent's membership of `channel` is known; rejects
+   * when `signal` aborts. */
+  recheck?(agent: Agent, channel: string, signal: AbortSignal): Promise<void>;
   /** The membership's saved Attention, even while it is disconnected. */
   savedAttention(key: AgentKey): Agent["attention"];
   /** Whether the agent's own read of DMs its owner cannot read is due: false
@@ -4199,6 +4208,9 @@ export class AgentRunners {
       const [queued] = watch.splice(index, 1) as [Job];
       return { lane: lane(queued), job: this.current(runner, agent, queued) };
     }
+    // A timer waits until the socket is proven after a sleep: it fired in the
+    // seconds of a wake before the network was back.
+    if (this.host.online?.(agent) === false) return undefined;
     // A due timer, of an Interest with nothing running or waiting.
     const timer = this.dueTimer(
       runner,
@@ -4673,7 +4685,15 @@ export class AgentRunners {
       if (anchor) {
         if (!delivery.current()) return;
         if (anchor.root) {
-          if (!(await this.rootInChannel(agent, anchor.channel, anchor.root))) {
+          if (
+            !(await this.wakeRoot(
+              agent,
+              anchor.channel,
+              anchor.root,
+              signal,
+              delivery.current,
+            ))
+          ) {
             rootRefused = true;
             throw new Error("The delivery root is not in its channel");
           }
@@ -5175,6 +5195,39 @@ export class AgentRunners {
 
   private rootInChannel(member: Membership, channel: string, root: string) {
     return rootInChannel(this.host, member, channel, root);
+  }
+  /** Whether a wake's thread root is in its channel: the first read a wake
+   * makes, and the likeliest to fail when a timer fires in the seconds a
+   * sleeping machine wakes before its network is back. A read the network cut
+   * off is tried once more after the live socket proves itself; the original
+   * error stands if it never does in the turn's time. */
+  private async wakeRoot(
+    agent: Agent,
+    channel: string,
+    root: string,
+    signal: AbortSignal,
+    current: () => boolean,
+  ) {
+    try {
+      return await this.rootInChannel(agent, channel, root);
+    } catch (error) {
+      if (!this.host.recheck || !message(error).startsWith("Agent read failed"))
+        throw error;
+      // A wake no longer current reads nothing more; its caller drops it.
+      // An in-place reload only hides its binding, and membership discovery
+      // hasn't decided yet is pending: both wait for the recheck.
+      if (
+        !current() &&
+        !this.host.reloading?.(agent.key) &&
+        this.host.known?.(agent, channel) !== false
+      )
+        return true;
+      await this.host.recheck(agent, channel, signal).catch(() => {
+        throw error;
+      });
+      if (!current()) return true;
+      return this.rootInChannel(agent, channel, root);
+    }
   }
 
   private require() {
