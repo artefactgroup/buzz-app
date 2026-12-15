@@ -145,6 +145,10 @@ export function PreviewCard({
   useLayoutEffect(() => {
     const trigger = triggerRef.current;
     if (!pending || !trigger) return;
+    // A background recheck can take an open card back to pending. Return
+    // focus before its destination unmounts, only if it still owns focus.
+    if (popupRef.current?.contains(document.activeElement))
+      trigger.focus({ preventScroll: true });
     const dismiss = (event: KeyboardEvent) => {
       if (
         event.key !== "Escape" ||

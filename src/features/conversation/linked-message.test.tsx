@@ -10,7 +10,11 @@ import { afterEach, expect, it, vi } from "vitest";
 import { LinkLabel } from "../../bundled/links/InlineLink";
 import { bindNames } from "../identity-names/service";
 import { createAgentDirectory } from "../identity-names/testing";
-import type { ChannelMessage, Profile } from "../relay/contracts";
+import type {
+  ChannelMessage,
+  ChannelReference,
+  Profile,
+} from "../relay/contracts";
 import type { RelaySession } from "../relay/session";
 import type { ThreadSnapshot, ThreadView } from "../relay/threads";
 import { PREVIEW_REST_MS } from "../../shared/design-system/ui/hoverIntent";
@@ -121,6 +125,7 @@ function fixture({
   const listListeners = new Set<() => void>();
   const liveListeners = new Set<() => void>();
   let list = { status: "ready", channels };
+  let reference: ChannelReference = { state: "unknown" };
   let live = { status: "connected" };
   const ensure = vi.fn(async () => {});
   let generation = 0;
@@ -149,6 +154,7 @@ function fixture({
     names,
     profiles: profileQueries,
     channels: {
+      describe: () => reference,
       list: () => list,
       subscribeList: subscriber(listListeners),
       window: (channelId: string) => ({
@@ -177,6 +183,11 @@ function fixture({
     },
     async setChannels(next: Channel[]) {
       list = { status: "ready", channels: next };
+      await changed(listListeners)();
+    },
+    async setReference(next: ChannelReference, status = "ready") {
+      reference = next;
+      list = { ...list, status };
       await changed(listListeners)();
     },
     async setLive(status: string) {
@@ -661,6 +672,45 @@ it("keeps a focused failure card through a reconnect retry", async () => {
   await read?.publish(ready(message(id(1))));
   expect(destination.textContent).toContain("Linked body");
   expect(document.activeElement).toBe(destination);
+});
+
+it("returns focus to the link when channel discovery hides a focused destination", async () => {
+  const { app, anchor, card, advance } = preview();
+  await app.setReference({ state: "looking" });
+  act(() => anchor.focus());
+  await app.views[0]?.publish({ status: "idle", error: "Access denied" });
+  expect(card()).toBeNull();
+  await app.setReference({ state: "unknown" });
+  const focusCard = () => {
+    const destination = screen.getByRole("link", { name: "Message preview" });
+    act(() => destination.focus());
+    expect(document.activeElement).toBe(destination);
+  };
+  focusCard();
+  // Only the channel lookup retries. The refused message read stays idle.
+  await app.setReference({ state: "looking" });
+  await advance(600);
+  expect(document.activeElement).toBe(anchor);
+  await app.setReference({ state: "unknown" });
+  focusCard();
+  await app.setReference({ state: "unknown" }, "loading");
+  await advance(600);
+  expect(document.activeElement).toBe(anchor);
+  await app.setReference({
+    state: "found",
+    name: "design",
+    private: false,
+    hidden: false,
+    archived: false,
+    joined: false,
+  });
+  await app.views[1]?.publish(ready(message(id(1))));
+  expect(card()?.textContent).toContain("Linked body");
+  focusCard();
+  await app.setReference({ state: "unknown" });
+  await advance(600);
+  expect(document.activeElement).toBe(anchor);
+  expect(card()).toBeNull();
 });
 
 it("reads on focus and announces only a sustained wait before opening the result", async () => {

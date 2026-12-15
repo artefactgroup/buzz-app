@@ -332,6 +332,7 @@ test("a hovered message preview survives scroll anchoring and closes when its li
   );
   try {
     await hoverRow(page, link);
+    await read.started;
     await expect(link).toHaveAttribute("data-preview-loading", "");
     // Some engines synthesize a leave during scroll. Exercise the case
     // where the still pointer sends no boundary event to the link.
@@ -354,7 +355,10 @@ test("a hovered message preview survives scroll anchoring and closes when its li
     });
     try {
       await scroll("away");
-      expect(await link.getAttribute("data-preview-loading")).toBeNull();
+      // The scroll frame can precede React's commit. Keep the read held
+      // until the link itself shows that the pending hover was canceled.
+      await expect(link).not.toHaveAttribute("data-preview-loading");
+      await expect(preview).toHaveCount(0);
     } finally {
       await restore.evaluate((restore) => restore());
     }
