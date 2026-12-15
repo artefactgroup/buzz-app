@@ -3,6 +3,7 @@ import {
   Fragment,
   type Node as EditorNode,
 } from "prosemirror-model";
+import { DOCUMENT_RENDER_CELLS } from "../markdown/document-profile";
 import { parseBuzzLink } from "../navigation/buzz-links";
 import { profileKey, profileTarget } from "../profiles/target";
 import { safeLinkUrl, scanMarkdown } from "../relay/message-content";
@@ -810,6 +811,85 @@ function externalClipboardBody(html: string, plain?: string) {
     }
   }
   return { body, hadProtectedMarkup };
+}
+
+/** A clipboard that is exactly one visible HTML table, as a GFM table whose
+ * first row is the header. Cells keep inline formatting and web links, never
+ * Buzz identity metadata. */
+export function externalTableMarkdown(
+  html: string,
+  plain: string,
+): string | undefined {
+  const table = wholeVisibleTable(html, plain);
+  const rows = table && gfmRows(table);
+  if (!table || !rows) return;
+  keepOnlyWebLinks(table);
+  const line = (cells: (Element | undefined)[]) =>
+    `| ${cells.map((cell) => (cell ? tableCellMarkdown(cell) : "")).join(" | ")} |`;
+  const [header = [], ...records] = rows;
+  return [
+    line(header),
+    `|${" --- |".repeat(header.length)}`,
+    ...records.map(line),
+  ].join("\n");
+}
+
+/** Strip every attribute but a safe web `href`, so markup the copy serializer
+ * reads as Buzz metadata (identity, spoilers, source tokens) is never trusted. */
+function keepOnlyWebLinks(root: Element) {
+  for (const element of root.querySelectorAll("*")) {
+    const href =
+      element.tagName === "A"
+        ? safeLinkUrl(element.getAttribute("href") ?? "")
+        : undefined;
+    for (const attribute of [...element.attributes])
+      element.removeAttribute(attribute.name);
+    if (href) element.setAttribute("href", href);
+  }
+}
+
+/** The clipboard's only table, when it is all the text both flavors show.
+ * Ignoring quotes and whitespace tolerates spreadsheet TSV quoting while still
+ * refusing text the plain flavor never showed, such as CSS-hidden cells. */
+function wholeVisibleTable(
+  html: string,
+  plain: string,
+): HTMLTableElement | undefined {
+  if (!/<table\b/i.test(html)) return;
+  const { body } = externalClipboardBody(html, plain);
+  const [table, ...nested] = body.querySelectorAll<HTMLTableElement>("table");
+  if (!table || nested.length) return;
+  const visible = (text: string) => text.replace(/[\s"]/g, "");
+  const shown = visible(table.textContent ?? "");
+  const onlyTable = visible(body.textContent ?? "") === shown;
+  return onlyTable && visible(plain) === shown ? table : undefined;
+}
+
+/** Rows padded to one width. Spanned cells have no GFM form, and a lone row
+ * or column reads better as the plain paste. */
+function gfmRows(
+  table: HTMLTableElement,
+): (Element | undefined)[][] | undefined {
+  const rows = Array.from(table.rows, (row) => [...row.cells]);
+  const width = Math.max(0, ...rows.map((cells) => cells.length));
+  const grid = rows.length >= 2 && width >= 2;
+  const spanned = rows
+    .flat()
+    .some((cell) => cell.colSpan > 1 || cell.rowSpan > 1);
+  if (!grid || spanned) return;
+  // The renderer shows a table over its cell budget as text anyway.
+  if (rows.length * width > DOCUMENT_RENDER_CELLS) return;
+  return rows.map((cells) => Array.from({ length: width }, (_, i) => cells[i]));
+}
+
+/** One GFM cell is one line, and an unescaped pipe would end it early. */
+function tableCellMarkdown(cell: Element): string {
+  return serializeNode(cell, "markdown")
+    .replace(/\s+/g, " ")
+    .trim()
+    .replace(/(\\*)\|/g, (match, slashes: string) =>
+      slashes.length % 2 ? match : `${slashes}\\|`,
+    );
 }
 
 /** External HTML contributes web links, never Buzz identity metadata or styling. */

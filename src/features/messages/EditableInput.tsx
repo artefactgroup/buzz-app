@@ -132,6 +132,7 @@ import {
 import {
   buzzCopyDocument,
   externalLinkMarkdown,
+  externalTableMarkdown,
   composerClipboard,
   hasProtectedClipboardMentions,
   identityLink,
@@ -3314,14 +3315,15 @@ export function EditableInput({
             const source = projection(),
               start = source.source(editor.state.selection.from),
               end = source.source(editor.state.selection.to);
-            const externalLinks =
+            const external =
               !code && prose === undefined
-                ? externalLinkMarkdown(html, hasPlain ? plain : undefined)
+                ? (externalTableMarkdown(html, plain) ??
+                  externalLinkMarkdown(html, hasPlain ? plain : undefined))
                 : undefined;
-            const text = (!code && (prose ?? externalLinks)) || plain || "";
+            const text = (!code && (prose ?? external)) || plain || "";
             if (!text) return true;
             const fallbackPlain =
-              externalLinks && hasPlain && plain && externalLinks !== plain
+              external && hasPlain && plain && external !== plain
                 ? plain
                 : undefined;
             // A bare URL pasted over selected text links the selection, as other

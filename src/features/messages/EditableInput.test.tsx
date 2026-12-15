@@ -5322,6 +5322,21 @@ it("falls back to plain text when external HTML has no supported link", () => {
   expect(h.markdown()).toBe("original text");
 });
 
+it("pastes an external table as a GFM table, and as copied text in code", () => {
+  const html =
+    "<table><tr><th>Run</th><th>Time</th></tr><tr><td><b>Fast</b></td><td>2:30</td></tr></table>";
+  const plain = "Run\tTime\nFast\t2:30";
+  const h = mount();
+  paste(h.input, plain, html);
+  expect(h.markdown()).toBe(
+    "| Run | Time |\n| --- | --- |\n| **Fast** | 2:30 |",
+  );
+  const code = mount();
+  act(() => code.input.toggleFormat("code_block"));
+  paste(code.input, plain, html);
+  expect(code.markdown()).toBe(`\`\`\`\n${plain}\n\`\`\``);
+});
+
 it("keeps external linked text literal in code blocks and enforces the paste limit", () => {
   const html = '<a href="https://example.com/">guide</a>';
   const h = mount();

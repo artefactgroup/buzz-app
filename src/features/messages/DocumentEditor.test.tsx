@@ -761,6 +761,21 @@ it.each(
   },
 );
 
+it("pastes an external table into a document as a table", () => {
+  const h = mount({}, { initialValue: "Paste here" });
+  const destination = richInput();
+  selectText(destination);
+  pasteDocument(
+    destination,
+    "Run\tTime\nFast\t2:30",
+    "<table><tr><th>Run</th><th>Time</th></tr><tr><td><b>Fast</b></td><td>2:30</td></tr></table>",
+  );
+  h.rerender({ source: true });
+  expect(screen.getByRole("textbox", { name: "Markdown" })).toHaveValue(
+    "| Run | Time |\n| --- | --- |\n| **Fast** | 2:30 |",
+  );
+});
+
 it.each([true, false])(
   "preserves selected tasks and their states through the document clipboard (rich=%s)",
   (rich) => {

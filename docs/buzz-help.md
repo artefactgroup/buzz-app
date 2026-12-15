@@ -272,6 +272,9 @@ if that desktop app is up and running.
   handles; if one cannot be resolved, that send keeps the draft for you to check.
   Copies from other apps that contain handles inside code, quotes or links may
   keep all handles literal. Use Paste as plain text to keep all pasted handles literal.
+- **Pasted tables.** A table copied on its own from a web page, spreadsheet or
+  chat app pastes as a Markdown table, keeping bold, italics, code and links.
+  Paste as plain text keeps the copied text instead.
 - **Messages.** Hover or right-click a message to react, **Reply**, copy a link,
   forward it, or start a chat about it. On an agent's reply, **View activity**
   shows what it did. **Reply** on a reply copied to the channel with **Send to
