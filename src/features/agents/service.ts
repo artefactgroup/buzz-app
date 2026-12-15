@@ -6600,6 +6600,8 @@ export class AgentsService extends Service implements Agents {
           signal,
         );
         await this.leaveAttention(binding, pubkey, signal);
+        if (!deleting && member.key === pubkey)
+          await removeAttentionWakes(this.storage, member.key);
         if (deleting && member.key === pubkey) {
           // Home can reconnect while another community's departure awaits,
           // before its new coordinator is up.
@@ -6835,6 +6837,8 @@ export class AgentsService extends Service implements Agents {
           timers: __,
           attentionEnabled: ___,
           attentionStorage: ____,
+          attentionHistory: _____,
+          sourceRuns: ______,
           ...rest
         } = saved;
         return { ...rest, attention: {} };
