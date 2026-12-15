@@ -1,17 +1,14 @@
 import { type ComponentProps, createElement } from "react";
-import { formatFullTimestamp } from "./datetime";
+import { formatFullTimestamp, formatUsMonthDay } from "./datetime";
 import { num, oneOf, pluginProps } from "./design-system/plugin-props";
 
 /** A date a week old or older; one outside the current year shows its year. */
 const calendarDate = (unixSeconds: number, nowSeconds: number) => {
   const date = new Date(unixSeconds * 1000);
-  return date.toLocaleDateString("en-US", {
-    month: "short",
-    day: "numeric",
-    ...(date.getFullYear() !== new Date(nowSeconds * 1000).getFullYear() && {
-      year: "numeric",
-    }),
-  });
+  return formatUsMonthDay(
+    date,
+    date.getFullYear() !== new Date(nowSeconds * 1000).getFullYear(),
+  );
 };
 
 /** Buzz desktop's thread-summary recency ladder (dateFormatters.ts), plus the

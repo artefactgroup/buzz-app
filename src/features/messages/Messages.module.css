@@ -46,7 +46,7 @@
   /* Keep fractional last rows reachable despite integer scroll extents. */
   --history-bottom-inset: var(--space-half);
   padding-bottom: var(--history-bottom-inset);
-  /* The vendored Virtua patch (interruptMomentum in patches/virtua@0.54.2.patch)
+  /* The vendored Virtua patch (interruptMomentum in patches/virtua@0.56.0.patch)
      flips this scroller to overflow-y: hidden !important on every nonzero size
      correction on Mac WebKit. With classic, space-taking scrollbars that frame
      removes the scrollbar, widens the content box, re-wraps rows above the
@@ -769,6 +769,111 @@ html[data-keyboard-navigation] .agentAvatarGroupItem:focus-visible {
   min-width: 0;
   margin-top: var(--space-2);
 }
+.mediaGroup {
+  position: relative;
+  min-width: 0;
+}
+.mediaList {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-half);
+}
+.mediaDisclosure {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  width: fit-content;
+  max-width: 100%;
+  user-select: none;
+}
+.mediaGroup:not([data-collapsed], [data-disclosure-row]) > .mediaDisclosure {
+  position: absolute;
+  z-index: 1;
+  pointer-events: none;
+  inset-inline-start: var(--disclosure-start, var(--space-1));
+  inset-block-start: var(--disclosure-top, var(--space-1));
+  inline-size: var(--disclosure-width, max-content);
+  max-inline-size: none;
+}
+.mediaDisclosure > button {
+  pointer-events: auto;
+}
+.mediaGroup:not([data-collapsed]) > .mediaDisclosure {
+  margin-block-end: var(--space-1);
+}
+.mediaGroup[data-disclosure-row]:not([data-collapsed]) > .mediaDisclosure {
+  margin-block-start: calc(-1 * var(--space-2));
+}
+/* Give the disclosure its own row. In a very narrow card, use the message's
+   padding too, so the text can wrap at word boundaries beside the caret.
+   The gallery and caption keep their existing measure. */
+:is(
+  .mediaGroup[data-disclosure-row]:not([data-collapsed]),
+  [data-forwarded-attachments] > .mediaGroup[data-media-grid][data-collapsed]
+) > .mediaDisclosure {
+  --disclosure-row-inset: clamp(
+    var(--space-3),
+    calc((6 * var(--text-caption) - 100%) / 2),
+    calc(var(--space-3) + var(--message-inline-padding, 0px))
+  );
+  max-inline-size: calc(100% + 2 * var(--disclosure-row-inset));
+  margin-inline: calc(-1 * var(--disclosure-row-inset));
+}
+:where(
+    .mediaGroup[data-disclosure-row],
+    [data-forwarded-attachments] > .mediaGroup[data-media-grid][data-collapsed]
+  )
+  > .mediaDisclosure
+  > button {
+  justify-content: flex-start;
+  text-align: start;
+}
+:where(
+    .mediaGroup[data-disclosure-row],
+    [data-forwarded-attachments] > .mediaGroup[data-media-grid][data-collapsed]
+  )
+  > .mediaDisclosure
+  [data-disclosure-label] {
+  white-space: normal;
+  overflow: visible;
+  overflow-wrap: anywhere;
+}
+@media (hover: hover) {
+  .mediaGroup:not([data-collapsed])
+    > .mediaDisclosure
+    > button:not(:focus-visible) {
+    opacity: 0;
+    pointer-events: none;
+  }
+  /* Reuse the floating action bar's pointer state. Rows without a toolbar
+     still support hover over their own painted content. */
+  :is(
+      [data-actions-hovered],
+      .message:not(
+        [data-actions-hover-tracked],
+        [data-actions-hover-tracked] *
+      ):is(
+        :has(
+          :is(
+              [data-message-action-anchor],
+              [data-message-attachments] > *
+            ):hover
+        ),
+        :where(html[data-message-density="compact"]) :hover
+      ):not(:has(:is([data-message-reactions], [data-media-timecode]):hover))
+    )
+    .mediaGroup:not([data-collapsed])
+    > .mediaDisclosure:not([data-disclosure-unpositioned])
+    > button {
+    opacity: 1;
+    pointer-events: auto;
+  }
+}
+/* An offscreen gallery may enter before its first placement is measured. */
+.mediaDisclosure:where([data-disclosure-unpositioned]) > button {
+  opacity: 0;
+  pointer-events: none;
+}
 .imageList {
   display: flex;
   flex-direction: column;
@@ -981,10 +1086,14 @@ html[data-keyboard-navigation] .attachmentImage:focus-visible {
   width: 100%;
   padding-inline: var(--space-1);
 }
-/* A channel draft can grow to half the window; thread composers share their
-   container with the replies, so they keep the editor's default cap. */
+/* A channel draft can grow to half the window. Thread composers share their
+   container with the replies, so in a short window they stop at a quarter of
+   it to keep the replies readable. */
 .composer:not([data-thread]) {
   --composer-input-max-height: max(12rem, 50vh);
+}
+.composer[data-thread] {
+  --composer-input-max-height: min(12rem, 25vh);
 }
 .composer .composerInput [data-placeholder]::before {
   color: var(--text-metadata);
@@ -1019,8 +1128,22 @@ html[data-keyboard-navigation] .attachmentImage:focus-visible {
   gap: var(--space-2);
   padding-top: var(--space-1);
 }
+.composerActions:has(.composerSendGroup[data-thread-broadcast]) {
+  /* Keep the leading tools together when Send needs its own toolbar line. */
+  --composer-tools-basis: auto;
+}
 .composerToolRow {
   display: contents;
+}
+.composerSendGroup {
+  display: contents;
+}
+.composerSendGroup[data-thread-broadcast] {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  max-width: 100%;
+  margin-inline-start: auto;
 }
 .composer[data-chat-presentation] .composerActions {
   flex-direction: column;
@@ -1215,6 +1338,27 @@ html[data-keyboard-navigation] .attachmentImage:focus-visible {
   border-block-end: 2px solid var(--border-message-thread);
   border-end-start-radius: var(--radius-control);
   pointer-events: none;
+}
+
+/* The summary line holds the reply summary and the accessories that follow
+   it; they wrap below it when the row is narrow. */
+.summaryLine {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  align-self: flex-start;
+  column-gap: var(--space-1);
+  row-gap: var(--space-half);
+  min-width: 0;
+  max-width: 100%;
+  margin-top: var(--space-1);
+}
+.messageBody .summaryLine > [data-thread-summary] {
+  align-self: auto;
+  margin-top: 0;
+}
+:where(html[data-message-density="compact"]) .messageBody .summaryLine {
+  margin-top: var(--space-half);
 }
 
 .threadHistoryFrame {
@@ -1475,17 +1619,6 @@ html[data-keyboard-navigation] .fileAttachment:focus-visible {
   outline: 2px solid var(--focus);
   outline-offset: 2px;
 }
-.fileGroup {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--space-2);
-  margin-top: var(--space-2);
-}
-.fileGroup > div {
-  display: flex;
-  min-width: 0;
-  max-width: 100%;
-}
 .fileAttachmentBody {
   flex: 1;
   min-width: 0;
@@ -1532,25 +1665,89 @@ html[data-keyboard-navigation] .fileAttachment:focus-visible {
   flex: 1;
   min-width: 0;
 }
-.fileDownloadAction {
+.filePreviewActions {
   display: flex;
-  align-self: stretch;
+  flex: none;
+  align-items: center;
+  gap: var(--space-1);
+  padding-inline-end: var(--space-2);
 }
-.fileGroup .fileAttachment,
-.fileGroup .filePreviewAttachment {
-  margin-top: 0;
+/* Shown on hover, keyboard focus or a copy in progress where a pointer can
+   hover; always on touch screens, which can't. */
+@media (hover: hover) and (pointer: fine) {
+  .filePreviewAttachment:not(
+      :hover,
+      :has(:focus-visible),
+      :has([data-copy-holding])
+    )
+    .filePreviewActions {
+    opacity: 0;
+  }
 }
 .audioAttachment {
   flex-wrap: wrap;
   position: relative;
+  /* The rail's small slot width, wherever the card sits outside a rail. */
   width: 24rem;
   max-width: 100%;
   min-inline-size: 0;
   margin: var(--space-2) 0 0;
   border: 1px solid var(--border-standard);
-  padding: var(--space-1) var(--space-2);
-  border-radius: var(--size-control-sm);
+  padding: var(--space-2);
+  gap: var(--space-2);
+  border-radius: var(--radius-icon-button);
   background: var(--surface-inset);
+}
+.audioPlay {
+  display: inline-flex;
+  flex-shrink: 0;
+  width: 2.5rem;
+  height: 2.5rem;
+  border-radius: var(--radius-pill);
+  /* The voice note card's play tile, so both players read as one family. */
+  background: color-mix(
+    in srgb,
+    var(--surface-inset) 85%,
+    var(--text-standard)
+  );
+}
+.audioPlay:has(:focus-visible) {
+  outline: 2px solid var(--border-focus);
+  outline-offset: 2px;
+}
+.audioBody {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+}
+.audioName {
+  min-width: 0;
+  overflow: hidden;
+  font-size: var(--text-body-sm);
+  font-weight: var(--type-weight-semibold);
+  line-height: 1.25;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.audioTrack {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+.audioTrack > [class] {
+  height: 1.5rem;
+}
+.audioTime {
+  display: inline-flex;
+  align-items: center;
+  white-space: pre;
+  color: var(--text-standard);
+}
+.audioTime[data-hover-time] {
+  color: var(--text-subtle);
 }
 .audioAttachment [data-download-feedback] {
   flex-basis: 100%;
@@ -1573,6 +1770,21 @@ html[data-keyboard-navigation] .fileAttachment:focus-visible {
 .audioAttachment .audioSeek:disabled {
   opacity: 0.4;
   cursor: not-allowed;
+}
+/* In a preview rail's slot, the card is the slot. Its states change one
+   line of text and its icon, never its height. */
+[data-rail-slot]
+> :is(.fileAttachment, .filePreviewAttachment, .audioAttachment) {
+  width: 100%;
+  height: 100%;
+  margin: 0;
+}
+[data-rail-slot] > .audioAttachment {
+  flex-wrap: nowrap;
+}
+[data-rail-slot] > .audioAttachment [data-download-feedback] {
+  flex: none;
+  white-space: nowrap;
 }
 .attachmentUnavailable.audioUnavailable {
   border-color: var(--border-warning);
@@ -1758,7 +1970,8 @@ button.mediaPreview {
   min-height: 0;
   min-width: 0;
   margin: 0 auto;
-  overflow: hidden;
+  /* Focusing the sliding comment pane must not scroll the viewer header. */
+  overflow: clip;
   border-radius: var(--radius-card);
   background: var(--surface-panel);
   box-shadow: var(--elevation-popover);
@@ -1797,6 +2010,8 @@ button.mediaPreview {
   /* Comments beside media, and their loading placeholders, keep the small
      avatar column. */
   --size-message-avatar: var(--size-control-sm);
+  container-type: inline-size;
+  container-name: messages;
   display: flex;
   min-width: 0;
   min-height: 0;
@@ -2279,6 +2494,10 @@ html[data-keyboard-navigation] .membership .membershipName:focus-visible {
 .replyBranchSummary {
   margin-inline-start: calc(var(--size-message-avatar) + var(--space-2));
 }
+.mediaReviewThread .replyBranchSummary {
+  margin-top: calc(-1 * var(--space-1));
+  margin-bottom: var(--space-2);
+}
 /* Summary metadata can reflow as whole avatar/count groups at narrow widths. */
 .replyBranchSummary > button {
   max-width: 100%;
@@ -2342,11 +2561,13 @@ html[data-keyboard-navigation] .replyBranchCollapse:focus-visible {
 /* Each reply's own avatar anchors its hook, so the hook lands on the avatar
    whatever renders around it: reactions, delivery notices, an open agents
    disclosure, or an agent's activity on the reply, whose avatar is not the
-   reply's. */
+   reply's. Activity that continues the reply's group ends it with the
+   reply's avatar, so there the hook lands on that one. */
 .replyItem {
   anchor-scope: --reply-avatar, --reply-edge;
 }
 :where(.replyItem) .messageAvatar:not([data-message-activity] *),
+:where(.replyItem [data-continues-message]) .messageAvatar,
 :where(.replyItem .audienceLine) > .audienceAvatar:first-child {
   anchor-name: --reply-avatar;
 }
@@ -2363,7 +2584,9 @@ html[data-keyboard-navigation] .replyBranchCollapse:focus-visible {
    so there the last file or tile takes the name too. A reply on the end side
    meets its hook at the start, where the box and its content begin together.
    A relayed line has no avatar for the hook to turn at, so its open body is
-   left out and the row shows only the line, open or closed. */
+   left out and the row shows only the line, open or closed.
+   Activity that draws the reply's avatar is the box beside it. */
+:where(.replyItem [data-continues-message] .messageAvatar) ~ .messageBubble,
 :where(.replyItem)
   .messageContent
   > :is(.messagePayload, .messageBubble):not(
@@ -2380,7 +2603,7 @@ html[data-keyboard-navigation] .replyBranchCollapse:focus-visible {
     .audienceRow *,
     .relayedRow *
   )
-  > :is([data-link-previews], .messageAttachments)
+  > :is([data-link-previews], [data-large-rail], [data-message-attachments])
   > :last-child,
 :where(.replyItem)
   .messageContent
@@ -2393,7 +2616,8 @@ html[data-keyboard-navigation] .replyBranchCollapse:focus-visible {
   )
   > .messageAttachments
   > :last-child
-  :is(.fileGroup > :last-child, .imageGrid > :last-child),
+  .imageGrid
+  > :last-child,
 :where(.replyItem)
   .audienceEntry:not(:has(> .audienceTime, > .audiencePanel))
   > .audienceLine:not([data-message-activity] *, .messageBubble *),
@@ -2417,11 +2641,21 @@ html[data-keyboard-navigation] .replyBranchCollapse:focus-visible {
   }
 }
 /* Stacked bubbles share the last one's avatar, so only that row hooks in.
-   Match the row's own marker, not rows nested inside an agents disclosure. */
+   Match the row's own marker, not rows nested inside an agents disclosure.
+   A reply whose own activity continues its group holds that last row while
+   the activity shows. Activity that is leaving draws no avatar. */
 .replyBranchPanel
   > ol
   > .replyItem:has(
     > .replyBranch > .replyBranchMessage > [data-message-id] > [data-stack-next]
+  ):not(
+    :has(
+      > .replyBranch
+        > .replyBranchMessage
+        > [data-message-id]
+        > [data-message-activity]:not([data-leaving])
+        > [data-continues-message]
+    )
   )::before {
   content: none;
 }
@@ -2964,6 +3198,14 @@ html[data-keyboard-navigation] .rawDiff:focus-visible {
   grid-template-columns: 1.5rem minmax(0, 1fr);
   column-gap: var(--space-2);
 }
+/* Nested comment branches share ThreadPanel's spine and hooks while keeping
+   comment row spacing inside each list item so sibling spines connect cleanly. */
+:where(.mediaReviewViewer .mediaReviewThread) .replyBranch {
+  --reply-spine-start: calc(100% - var(--space-2));
+}
+.mediaReviewViewer .mediaReviewThread .replyItem {
+  display: flow-root;
+}
 
 .mediaReviewViewer .threadNote {
   padding: var(--space-6) var(--space-3);
@@ -3281,6 +3523,7 @@ html[data-keyboard-navigation] .rawDiff:focus-visible {
   translate: 0 0;
   --message-link: var(--text-message-link);
   --message-inset: var(--space-2);
+  --message-inline-padding: var(--space-4);
   --message-radius: calc(
     var(--text-message) *
     var(--text-message--line-height) /
@@ -3298,7 +3541,7 @@ html[data-keyboard-navigation] .rawDiff:focus-visible {
   max-width: 100%;
   min-width: 0;
   margin-top: var(--space-1);
-  padding: var(--space-2) var(--space-4);
+  padding: var(--space-2) var(--message-inline-padding);
   border-radius: var(--message-radius);
   background: var(--surface-message);
   color: var(--text-standard);
@@ -3306,6 +3549,7 @@ html[data-keyboard-navigation] .rawDiff:focus-visible {
 }
 /* Compact is a flat list without a bubble surface; see the flat list rules. */
 :where(html[data-message-density="compact"]) .messageBubble {
+  --message-inline-padding: 0px;
   --surface-message: transparent;
   --surface-message-hover: transparent;
   margin-top: 0;
@@ -3490,7 +3734,8 @@ html[data-keyboard-navigation] .rawDiff:focus-visible {
 .messageAttachments .attachmentImage {
   margin-block: 0;
 }
-.messageAttachments > * {
+.messageAttachments > *,
+.mediaList > * {
   max-width: 100%;
   margin-block: 0;
 }
@@ -3577,6 +3822,33 @@ html[data-keyboard-navigation] .rawDiff:focus-visible {
 }
 :where(html[data-message-density="compact"]) .message[data-stack-previous] {
   padding-top: var(--space-1);
+}
+/* A renderer that draws its own frame would touch the rows it stacks with, so
+   on those sides it keeps the 16px (compact: 12px) between ungrouped rows,
+   less what the stacked neighbour already pads. Under another such row, the
+   one above already pads the gap. Activity and relayed bodies keep their own
+   rhythm. */
+.message[data-unboxed-row][data-stack-previous]:not(
+  [data-previous-unboxed]
+):not(:is(.audienceBody, .relayedBody) *) {
+  padding-top: var(--space-4);
+}
+.message[data-unboxed-row][data-stack-next]:not(
+  :is(.audienceBody, .relayedBody) *
+) {
+  padding-bottom: calc(var(--space-4) - var(--space-half));
+}
+:where(html[data-message-density="compact"])
+  .message[data-unboxed-row][data-stack-previous]:not(
+    [data-previous-unboxed]
+  ):not(:is(.audienceBody, .relayedBody) *) {
+  padding-top: var(--space-2);
+}
+:where(html[data-message-density="compact"])
+  .message[data-unboxed-row][data-stack-next]:not(
+    :is(.audienceBody, .relayedBody) *
+  ) {
+  padding-bottom: var(--space-2);
 }
 .message .byline {
   padding-inline-start: var(--space-4);
@@ -3709,7 +3981,28 @@ html[data-keyboard-navigation] .rawDiff:focus-visible {
 .message[data-viewer-message] > .messageBody > [data-reply-connector] {
   margin-inline-end: calc(var(--space-4) + var(--space-3));
 }
-.message[data-viewer-message] > .messageBody > [data-reply-connector]::before {
+/* An own row's summary line mirrors: summary at the end, accessories before it. */
+.message[data-viewer-message] > .messageBody > .summaryLine {
+  align-self: flex-end;
+  flex-direction: row-reverse;
+}
+.message[data-viewer-message]
+  > .messageBody
+  > .summaryLine
+  > [data-thread-summary] {
+  margin-inline: 0 var(--space-3);
+}
+.message[data-viewer-message]
+  > .messageBody
+  > .summaryLine
+  > [data-reply-connector] {
+  margin-inline: 0 calc(var(--space-4) + var(--space-3));
+}
+.message[data-viewer-message] > .messageBody > [data-reply-connector]::before,
+.message[data-viewer-message]
+  > .messageBody
+  > .summaryLine
+  > [data-reply-connector]::before {
   inset-inline-start: auto;
   inset-inline-end: calc(0px - var(--space-3));
   border-inline-start: 0;
@@ -3724,6 +4017,19 @@ html[data-keyboard-navigation] .rawDiff:focus-visible {
   align-items: flex-end;
 }
 
+.message[data-viewer-message]
+  > .messageBody
+  > .messageContent
+  .messageAttachments
+  > .mediaGroup
+  > .mediaList {
+  align-items: flex-end;
+}
+
+.messageAttachments[data-forwarded-attachments] > .mediaGroup[data-collapsed] {
+  align-self: flex-start;
+}
+
 .text pre {
   text-wrap-style: auto;
 }
@@ -3735,7 +4041,7 @@ html[data-keyboard-navigation] .rawDiff:focus-visible {
   color: var(--text-standard);
 }
 
-.messageAttachments :is(.imageList, .fileGroup) {
+.messageAttachments .imageList {
   gap: var(--space-half);
 }
 
@@ -3760,7 +4066,7 @@ html[data-keyboard-navigation] .rawDiff:focus-visible {
   align-items: center;
   gap: var(--space-3);
   margin: var(--space-2) auto;
-  color: var(--text-subtle);
+  color: var(--text-unread-divider);
   @apply text-caption;
 }
 .newMessages::before,
@@ -3769,7 +4075,7 @@ html[data-keyboard-navigation] .rawDiff:focus-visible {
   height: 1px;
   min-width: 0;
   flex: 1;
-  background: var(--border-standard);
+  background: var(--border-unread-divider);
 }
 .activityExpansionRoot {
   display: contents;
@@ -4688,10 +4994,16 @@ html[data-keyboard-navigation]
 }
 /* A thread title's line: its title gives up room first, so who started it,
    its summary and the time stay readable. */
+/* A plugin badge may draw at any size; the box sizes it like the thread icon. */
 .threadTitleIcon {
+  display: grid;
   flex: none;
   inline-size: var(--space-4);
   block-size: var(--space-4);
+}
+.threadTitleIcon svg {
+  inline-size: 100%;
+  block-size: 100%;
 }
 /* Reactions and the work the title started sit under its text, inside the
    line's fill: the entry takes the fill from its header and grows to hold
@@ -4725,6 +5037,19 @@ html[data-keyboard-navigation]
   overflow: hidden;
   text-overflow: ellipsis;
   color: var(--text-standard);
+}
+.threadTitleAttachments {
+  @apply text-caption;
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-half);
+  color: var(--text-subtle);
+}
+.threadTitleAttachmentIcon {
+  flex: none;
+  inline-size: var(--space-3);
+  block-size: var(--space-3);
 }
 /* Points right while closed and down while open, as other disclosures do. */
 .relayedCaret {
@@ -5001,7 +5326,63 @@ html[data-keyboard-navigation]
 }
 
 /* Virtua's layout containment gives every item its own stacking context.
-   A seam's overflowing mark must paint and hit-test above adjacent messages. */
+   A seam's overflowing mark must paint and hit-test above adjacent messages.
+   Keep the item wrapper transparent to pointers so a divider-led gutter item
+   below cannot intercept events over an earlier seam mark, and restore
+   hit-testing on the mark and its expanded tray unless Virtua suppresses list
+   pointers while scrolling. */
 .feed ol > li:has([data-gutter-run]) {
   z-index: 2;
+  pointer-events: none;
+}
+.feed
+  ol:not([style*="pointer-events: none"])
+  [data-gutter-run]
+  > :is([data-gutter-side], [data-gutter-tray]) {
+  pointer-events: auto;
+}
+
+/* A message's photos and videos in rows of the rail's large height, which
+   never changes with the column's width or as they load. As wide as they are
+   in one row at that height, which a narrower column cuts to its width, so a
+   row that fits keeps its photos' widths and an own message's ends at its
+   end edge. The tiles are placed in script, which reads the gap back; each
+   crops its media to its shape. */
+.masonry {
+  position: relative;
+  gap: var(--space-half);
+  width: calc(
+    var(--rail-large-height) *
+    var(--masonry-ratios) +
+    var(--space-half) *
+    var(--masonry-gaps)
+  );
+  max-width: 100%;
+  height: var(--rail-large-height);
+}
+.masonryTile {
+  position: absolute;
+}
+.masonryTile > .attachmentImage {
+  margin: 0;
+}
+.masonryTile .attachmentImage :is(img, video, canvas) {
+  object-fit: cover;
+}
+/* An unavailable photo fills its tile edge to edge, like the photos beside
+   it. Last, so the inset it keeps elsewhere comes first. */
+.masonryTile .attachmentImageUnavailable,
+.masonryTile .attachmentImageUnavailable > span {
+  padding: 0;
+}
+/* A video plays in place, at its tile's size and cropped to its shape like
+   the photos beside it. Last, after the player's own size. */
+.masonryTile > .mediaPreview {
+  max-height: none;
+  margin: 0;
+}
+.masonryTile
+  .mediaPreview
+  :is(.mediaVideo, .mediaPoster, .mediaStill > canvas) {
+  object-fit: cover;
 }

@@ -1,10 +1,11 @@
 import type { Context } from "@deepseek-ai/cordis";
 import { invoke } from "@tauri-apps/api/core";
 import { recoveryMessage } from "../../../features/federated-identity/CommunitySignIn";
-import type {
-  FederatedIdentity,
-  SessionSnapshot,
-  SignInOptions,
+import {
+  waitForSignInSnapshot,
+  type FederatedIdentity,
+  type SessionSnapshot,
+  type SignInOptions,
 } from "../../../features/federated-identity/service";
 import type { StorageResult } from "../../../plugins/types";
 import manifest from "../manifest.json";
@@ -169,21 +170,7 @@ async function federatedCredential(
     // browser step's or, for a renewal that stays signed in, the session
     // before it: wait for this session's own, unless something newer (a
     // cancel, another sign-in) replaces it first.
-    const pending = () => {
-      const now = identity.snapshot();
-      return (
-        now.revision !== session.revision &&
-        (now.status === "signing-in" || earlier.includes(now.revision))
-      );
-    };
-    while (pending()) {
-      await new Promise<void>((resolve) => {
-        wake = resolve;
-      });
-      signal.throwIfAborted();
-    }
-    if (identity.snapshot().revision !== session.revision)
-      throw new Error(recoveryMessage("sign-in-canceled"));
+    await waitForSignInSnapshot(identity, session, earlier, signal);
     const account = await federatedAccount(identity).catch(() => undefined);
     signal.throwIfAborted();
     if (!account || identity.snapshot().revision !== session.revision)
@@ -261,6 +248,17 @@ export function createFirstRunLogin(
       } finally {
         if (attempt === current) attempt = undefined;
       }
+    },
+    /** A purpose login renewed the session this first-run owner already holds. */
+    adoptRevision(expected: string, revision: string) {
+      if (
+        !credential ||
+        state.status !== "signed-in" ||
+        credential.revision !== expected
+      )
+        return false;
+      credential = Object.freeze({ ...credential, revision });
+      return true;
     },
     cancel: () => reset(),
     /** Rejects the account: ends the attempt and signs its session out. A

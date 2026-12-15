@@ -1,3 +1,9 @@
+import type { ConversationExtensions } from "../conversation/contracts";
+import {
+  useGutterMarks,
+  matchingGutterMark,
+  GutterMarkBadge,
+} from "../conversation/GutterMark";
 import { SurfaceButton } from "../../shared/design-system/ui/SurfaceButton";
 import {
   useId,
@@ -12,7 +18,6 @@ import type { RelaySession } from "../relay/session";
 import { useChannelIdentityNames } from "../identity-names/react";
 import { Avatar } from "../../shared/design-system/ui/Avatar";
 import { PreviewCard } from "../../shared/design-system/ui/PreviewCard";
-import { ThreadIcon } from "../../shared/design-system/icons";
 import { avatarMedia } from "../../shared/avatar-source";
 import { formatTime } from "../../shared/datetime";
 import { useMessageDensity } from "../../shared/theme/message-density";
@@ -53,8 +58,212 @@ function textEdge(row: HTMLElement, last: boolean) {
 }
 
 type Gap = { before: number; after: number; left: number; right: number };
+
+const clips = (style: CSSStyleDeclaration) =>
+  style.overflowX !== "visible" ||
+  style.overflowY !== "visible" ||
+  style.clipPath !== "none" ||
+  style.clip !== "auto";
+const painted = (element: Element, style: CSSStyleDeclaration) =>
+  style.visibility === "visible" &&
+  (/^(img|svg|video|canvas)$/i.test(element.tagName) ||
+    // Computed colors drop an opaque alpha, so only a written zero alpha is
+    // transparent; three channels ending in 0 are an opaque color.
+    !/^(?:transparent|rgba\([^)]*,\s*0\)|[^)]*\/\s*0\))$/.test(
+      style.backgroundColor,
+    ) ||
+    style.backgroundImage !== "none" ||
+    style.boxShadow !== "none" ||
+    Number.parseFloat(style.borderTopWidth) > 0 ||
+    Number.parseFloat(style.borderBottomWidth) > 0);
+
+/** The edge of a neighboring row's painted content within a horizontal band:
+ * text, media and boxes with a fill, border or shadow, such as a bubble, a
+ * relayed line's pill or a thread summary. Popovers float above the timeline,
+ * and hidden or clipped parts (screen reader text, an ellipsis's overflow)
+ * paint nothing there, so none of them count. */
+function paintedEdge(
+  row: HTMLElement,
+  band: { left: number; right: number },
+  last: boolean,
+) {
+  const styles = new Map<Element, CSSStyleDeclaration>();
+  const style = (element: Element) => {
+    let computed = styles.get(element);
+    if (!computed) {
+      computed = getComputedStyle(element);
+      styles.set(element, computed);
+    }
+    return computed;
+  };
+  let edge: number | undefined;
+  const add = (from: Element, box: DOMRect) => {
+    let { left, right, top, bottom } = box;
+    for (
+      let parent: Element | null = from;
+      parent && parent !== row.parentElement;
+      parent = parent.parentElement
+    ) {
+      if (!clips(style(parent))) continue;
+      const clip = parent.getBoundingClientRect();
+      left = Math.max(left, clip.left);
+      right = Math.min(right, clip.right);
+      top = Math.max(top, clip.top);
+      bottom = Math.min(bottom, clip.bottom);
+    }
+    // A 1px box is how visually hidden text keeps its place.
+    if (right - left <= 1 || bottom - top <= 1) return;
+    if (right <= band.left || left >= band.right) return;
+    const at = last ? bottom : top;
+    edge =
+      edge === undefined ? at : last ? Math.max(edge, at) : Math.min(edge, at);
+  };
+  const walker = document.createTreeWalker(
+    row,
+    NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT,
+    {
+      acceptNode(node) {
+        if (node.nodeType === Node.TEXT_NODE)
+          return node.textContent?.trim()
+            ? NodeFilter.FILTER_ACCEPT
+            : NodeFilter.FILTER_REJECT;
+        const element = node as Element;
+        if (element.hasAttribute("popover")) return NodeFilter.FILTER_REJECT;
+        const computed = style(element);
+        if (computed.display === "none" || computed.opacity === "0")
+          return NodeFilter.FILTER_REJECT;
+        if (!clips(computed)) return NodeFilter.FILTER_ACCEPT;
+        // A clipping box bounds everything inside it: skip a subtree outside
+        // the band, or one that can't move the edge. A painted one counts
+        // whole, so a long code block isn't walked line by line.
+        const box = element.getBoundingClientRect();
+        if (box.right <= band.left || box.left >= band.right)
+          return NodeFilter.FILTER_REJECT;
+        if (painted(element, computed)) {
+          add(element, box);
+          return NodeFilter.FILTER_REJECT;
+        }
+        return edge !== undefined &&
+          (last ? box.bottom <= edge : box.top >= edge)
+          ? NodeFilter.FILTER_REJECT
+          : NodeFilter.FILTER_ACCEPT;
+      },
+    },
+  );
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    const parent = node.parentElement;
+    if (node.nodeType === Node.TEXT_NODE) {
+      if (!parent || style(parent).visibility !== "visible") continue;
+      const range = document.createRange();
+      range.selectNodeContents(node);
+      if (typeof range.getClientRects === "function")
+        for (const box of Array.from(range.getClientRects())) add(parent, box);
+      continue;
+    }
+    const element = node as Element;
+    const box = element.getBoundingClientRect();
+    if (box.right <= band.left || box.left >= band.right) continue;
+    if (painted(element, style(element))) add(element, box);
+  }
+  return edge;
+}
+
+/** Keeps each mark, count chip and badge included, off what borders its seam:
+ * the neighboring rows' painted content, a divider above the run and the New
+ * messages line. The seam measurement places marks first; this only moves a
+ * mark that would overlap, so other placements are unchanged. */
+function clearObstacles(
+  list: HTMLElement,
+  node: HTMLElement,
+  before: HTMLElement | undefined,
+  after: HTMLElement | undefined,
+  y: number,
+  total: number,
+  gap: Gap,
+) {
+  const clear = 2;
+  const line = list
+    .querySelector("[data-new-messages-boundary]")
+    ?.getBoundingClientRect();
+  // Dividers draw their rules with pseudo elements, so they count whole.
+  const siblings = [...(node.parentElement?.children ?? [])];
+  const dividers = siblings
+    .slice(0, siblings.indexOf(node))
+    .map((divider) => divider.getBoundingClientRect());
+  for (const mark of node.querySelectorAll<HTMLElement>(
+    ":scope > [data-gutter-side]",
+  )) {
+    const side = mark.dataset.gutterSide as "left" | "right";
+    const pill = mark.getBoundingClientRect();
+    // Unrendered parts (an SVG title or defs in a plugin badge, hidden
+    // elements) report an empty box at the viewport origin.
+    const boxes = [mark, ...mark.querySelectorAll("*")]
+      .map((part) => part.getBoundingClientRect())
+      .filter((box) => box.width > 0 && box.height > 0);
+    const band = {
+      left: Math.min(...boxes.map((box) => box.left)) - clear,
+      right: Math.max(...boxes.map((box) => box.right)) + clear,
+    };
+    const center = (pill.top + pill.bottom) / 2;
+    const up = center - Math.min(...boxes.map((box) => box.top));
+    const down = Math.max(...boxes.map((box) => box.bottom)) - center;
+    // Edges above are relative to the run's top, which stays put; edges below
+    // are relative to its bottom, which moves with its padding.
+    const aboveEdges = [
+      before && paintedEdge(before, band, true),
+      ...dividers
+        .filter((box) => box.right > band.left && box.left < band.right)
+        .map((box) => box.bottom),
+      line && line.top < y ? line.bottom : undefined,
+    ].filter((edge): edge is number => edge !== undefined);
+    const belowEdges = [
+      after && paintedEdge(after, band, false),
+      line && line.top >= y ? line.top : undefined,
+    ].filter((edge): edge is number => edge !== undefined);
+    const above = aboveEdges.length ? Math.max(...aboveEdges) - y : undefined;
+    const below = belowEdges.length
+      ? Math.min(...belowEdges) - y - total
+      : undefined;
+    let at = gap.before + gap[side];
+    if (above !== undefined && at - up < above + clear)
+      at = Math.ceil(above + clear + up);
+    if (
+      below !== undefined &&
+      at + down > gap.before + gap.after + below - clear
+    ) {
+      const raised = Math.floor(gap.before + gap.after + below - clear - down);
+      at =
+        above === undefined || raised - up >= above + clear
+          ? raised
+          : Math.ceil(above + clear + up);
+      gap.after = Math.max(
+        gap.after,
+        Math.ceil(at + down + clear - gap.before - below),
+      );
+    }
+    gap[side] = at - gap.before;
+  }
+}
 const emptyGap: Gap = { before: 0, after: 0, left: 0, right: 0 };
 type PointerPosition = { clientX: number; clientY: number };
+type OpenThread = (id: string, rootId: string) => void;
+
+/** Up to two faces, one per author in first-appearance order. */
+function gutterFaces(rows: readonly ChannelMessage[]) {
+  const faces: ChannelMessage[] = [];
+  for (const row of rows) {
+    if (faces.length === 2) break;
+    if (!faces.some((face) => face.authorId === row.authorId)) faces.push(row);
+  }
+  return faces;
+}
+
+/** The chip counts the threads no face stands for, so faces and chip add up
+ * to the rows the hover card lists. */
+const gutterOverflow = (
+  rows: readonly ChannelMessage[],
+  faces: readonly ChannelMessage[],
+) => rows.length - faces.length;
 
 export function GutterMarkRun({
   rows,
@@ -69,9 +278,11 @@ export function GutterMarkRun({
   previousId,
   nextId,
   onReveal,
+  gutterMarks,
 }: {
   /** Place the mark and report whether its virtual neighbors have measured. */
   onReveal?(target: HTMLElement): boolean;
+  gutterMarks?: ConversationExtensions["gutterMarks"] | undefined;
   rows: readonly ChannelMessage[];
   session: RelaySession;
   profiles: ReadonlyMap<string, Profile>;
@@ -79,11 +290,15 @@ export function GutterMarkRun({
   viewer?: string | undefined;
   expanded: boolean;
   onToggle(): void;
-  renderHistory(row: ChannelMessage): ReactNode;
-  onOpenThread?: ((id: string, rootId: string) => void) | undefined;
+  /** `openTitle` is a tray row's title-line tap: the gutter mark's
+   * destination, then the host thread. Other thread controls keep the host
+   * thread. */
+  renderHistory(row: ChannelMessage, openTitle: () => void): ReactNode;
+  onOpenThread?: OpenThread | undefined;
   previousId?: string | undefined;
   nextId?: string | undefined;
 }) {
+  const contributions = useGutterMarks(gutterMarks);
   const density = useMessageDensity();
   const compact = density === "compact";
   const resolveName = useChannelIdentityNames(session, rows[0]?.channelId);
@@ -101,7 +316,43 @@ export function GutterMarkRun({
       row.authorId,
       profiles.get(row.authorId)?.name ?? row.authorId.slice(0, 10),
     );
-  const title = (row: ChannelMessage) => threadTitleText(row.content);
+  const title = (row: ChannelMessage) =>
+    threadTitleText(row.content, row.attachments);
+  /** Whether the matching mark opened its own destination. */
+  const openMark = (row: ChannelMessage) => {
+    try {
+      return (
+        matchingGutterMark(
+          gutterMarks?.snapshot() ?? contributions,
+          row,
+        )?.open?.(row) === true
+      );
+    } catch {
+      /* A failed optional destination falls back to the host. */
+      return false;
+    }
+  };
+  /** The matching mark's destination first, then the host thread. */
+  const openRow = (row: ChannelMessage) => {
+    if (!openMark(row)) onOpenThread?.(row.id, row.id);
+  };
+  const latest = useRef({ rows, openRow });
+  useLayoutEffect(() => {
+    latest.current = { rows, openRow };
+  });
+  // Memoized tray rows keep one title opener per thread across renders.
+  const titleOpeners = useRef(new Map<string, () => void>());
+  const titleOpener = (id: string) => {
+    let opener = titleOpeners.current.get(id);
+    if (!opener) {
+      opener = () => {
+        const row = latest.current.rows.find((entry) => entry.id === id);
+        if (row) latest.current.openRow(row);
+      };
+      titleOpeners.current.set(id, opener);
+    }
+    return opener;
+  };
   const avatar = (row: ChannelMessage, size: "fill" | "tiny") => (
     <Avatar
       alt=""
@@ -153,8 +404,8 @@ export function GutterMarkRun({
       if (!mutations) return;
       mutations.disconnect();
       mutations.observe(list, { childList: true, subtree: true });
-      if (!compact) return;
-      // A text edit can change the seam clearance without resizing the row.
+      // A text edit can change the seam clearance without resizing the row,
+      // such as a one-line bubble or pill growing beside the mark.
       if (before)
         mutations.observe(before, { characterData: true, subtree: true });
       if (after)
@@ -177,7 +428,7 @@ export function GutterMarkRun({
       if (previous !== before || next !== after) {
         before = watch(before, previous);
         after = watch(after, next);
-        if (compact) observeMutations();
+        observeMutations();
       }
       // Read committed padding: a second measurement can precede React's
       // commit of the result from the first one.
@@ -219,6 +470,7 @@ export function GutterMarkRun({
               ? Math.min(0, (n ?? 0) - 16 + result.after)
               : 0;
       }
+      clearObstacles(list, node, before, after, y, total, result);
       const unchanged = Object.keys(result).every(
         (key) =>
           appliedGap.current[key as keyof Gap] === result[key as keyof Gap],
@@ -403,6 +655,9 @@ export function GutterMarkRun({
       {groups.map(({ side, rows: items }) => {
         const item = items[0];
         if (!item) return null;
+        const contribution = matchingGutterMark(contributions, item);
+        const faces = gutterFaces(items);
+        const overflow = gutterOverflow(items, faces);
         return (
           <PreviewCard
             key={side}
@@ -429,7 +684,6 @@ export function GutterMarkRun({
                 type="button"
                 data-buzz-ui=""
                 data-gutter-side={side}
-                data-single={items.length === 1 || undefined}
                 data-preview-message-id={
                   expanded ? undefined : items.at(-1)?.id
                 }
@@ -439,14 +693,14 @@ export function GutterMarkRun({
                 aria-controls={expanded ? trayId : undefined}
                 aria-label={
                   items.length === 1
-                    ? `${name(item)} thread: ${title(item)}`
+                    ? `${name(item)} ${contribution?.title ?? "thread"}: ${title(item)}`
                     : `${items.length} updates`
                 }
                 onClick={(event) => {
                   opener.current = event.currentTarget;
                   if ((event.metaKey || event.ctrlKey) && items.length === 1) {
                     setPreview(undefined);
-                    onOpenThread?.(item.id, item.id);
+                    openRow(item);
                     return;
                   }
                   if (expanded) {
@@ -458,7 +712,7 @@ export function GutterMarkRun({
                 }}
               >
                 <span className={styles.faces} aria-hidden="true">
-                  {items.slice(0, 2).map((row) => (
+                  {faces.map((row) => (
                     <span key={row.id} className={styles.face}>
                       {avatar(row, "fill")}
                     </span>
@@ -466,52 +720,60 @@ export function GutterMarkRun({
                 </span>
                 {items.length === 1 && (
                   <span className={styles.badge} aria-hidden="true">
-                    <ThreadIcon />
+                    <GutterMarkBadge mark={contribution} />
                   </span>
                 )}
-                {items.length > 2 && (
+                {overflow > 0 && (
                   <span className={styles.count} aria-hidden="true">
-                    +{items.length - 2}
+                    +{overflow}
                   </span>
                 )}
               </SurfaceButton>
             }
           >
-            {items.map((row) => (
-              <SurfaceButton
-                key={row.id}
-                type="button"
-                tabIndex={-1}
-                className={styles.previewRow}
-                aria-label={`Open thread: ${title(row)} by ${name(row)}`}
-                onClick={() => {
-                  // Thread navigation remembers the opener for return focus.
-                  root.current
-                    ?.querySelector<HTMLButtonElement>(
-                      `[data-gutter-side="${side}"]`,
-                    )
-                    ?.focus({ preventScroll: true });
-                  setPreview(undefined);
-                  onOpenThread?.(row.id, row.id);
-                }}
-              >
-                {avatar(row, "tiny")}
-                <span className={styles.previewBadge} aria-hidden="true">
-                  <ThreadIcon />
-                </span>
-                <span className={styles.previewTitle}>{title(row)}</span>
-                <span className={styles.previewTime}>
-                  {formatTime(row.createdAt)}
-                </span>
-              </SurfaceButton>
-            ))}
+            {items.map((row) => {
+              const mark = matchingGutterMark(contributions, row);
+              return (
+                <SurfaceButton
+                  key={row.id}
+                  type="button"
+                  tabIndex={-1}
+                  className={styles.previewRow}
+                  aria-label={`${mark?.open ? mark.title : "Open thread"}: ${title(row)} by ${name(row)}`}
+                  onClick={() => {
+                    // Thread navigation remembers the opener for return focus.
+                    root.current
+                      ?.querySelector<HTMLButtonElement>(
+                        `[data-gutter-side="${side}"]`,
+                      )
+                      ?.focus({ preventScroll: true });
+                    setPreview(undefined);
+                    openRow(row);
+                  }}
+                >
+                  {avatar(row, "tiny")}
+                  <span className={styles.previewBadge} aria-hidden="true">
+                    <GutterMarkBadge mark={mark} />
+                  </span>
+                  <span className={styles.previewTitle}>{title(row)}</span>
+                  <span className={styles.previewTime}>
+                    {formatTime(row.createdAt)}
+                  </span>
+                </SurfaceButton>
+              );
+            })}
           </PreviewCard>
         );
       })}
       {expanded && (
-        <section id={trayId} className={styles.tray} aria-label={updatesLabel}>
+        <section
+          id={trayId}
+          className={styles.tray}
+          data-gutter-tray=""
+          aria-label={updatesLabel}
+        >
           {rows.map((row) => (
-            <div key={row.id}>{renderHistory(row)}</div>
+            <div key={row.id}>{renderHistory(row, titleOpener(row.id))}</div>
           ))}
         </section>
       )}

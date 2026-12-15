@@ -11,7 +11,10 @@ import { NotificationsService } from "../../features/notifications/service";
 import { createNotificationPreferences } from "../../features/notifications/preferences";
 import type { NotificationPlatform } from "../../features/notifications/platform";
 import type { Navigation } from "../../features/navigation/controller";
-import { apply } from "./index";
+import { apply, suggestsIn } from "./index";
+import type { MessageAction } from "../../features/conversation/contracts";
+import type { ChannelMessage } from "../../features/relay/contracts";
+import type { RelaySession } from "../../features/relay/session";
 
 const viewer = "a".repeat(64);
 const target = {
@@ -94,6 +97,7 @@ function mount(notifications?: unknown) {
     pages: { register: vi.fn() },
     navigation: {},
     conversation: { registerMessageAction: vi.fn() },
+    inject: vi.fn(),
     effect: (body: () => () => void) => void stop.push(body()),
   };
   apply(ctx as unknown as Parameters<typeof apply>[0]);
@@ -109,7 +113,12 @@ function mount(notifications?: unknown) {
   const dispose = () => {
     for (const body of stop.splice(0)) body();
   };
-  return { submit, connect, dispose };
+  return {
+    submit,
+    connect,
+    dispose,
+    actions: ctx.conversation.registerMessageAction,
+  };
 }
 
 const at = (seconds: number) => vi.setSystemTime(seconds * 1000);
@@ -668,6 +677,11 @@ async function launch(options: Launch) {
       memberships: [{ id: origin, name: "Restart" }],
     }),
     subscribe: () => () => {},
+    // The access check reads the session held for the target's own community.
+    retained: (to: { viewer: string; communityOrigin: string }) =>
+      to.viewer === key.pubkey && to.communityOrigin === origin
+        ? connection.snapshot()
+        : undefined,
   };
   const show = vi.fn<NotificationPlatform["show"]>(async () => {});
   // A click opens its target; navigation itself is frozen, so wrap a copy.
@@ -1331,5 +1345,55 @@ it("does not save from a ready list while the live connection is down", async ()
   await vi.advanceTimersByTimeAsync(1_000);
   expect(stored.get(`buzz-reminders-checked.v1:origin:${viewer}`)).not.toBe(
     "100",
+  );
+});
+
+it("offers Save and mark unread only where the message can be marked unread", () => {
+  const { actions } = mount();
+  const action = actions.mock.calls
+    .map(([value]) => value as MessageAction)
+    .find((value) => value.id === "save-unread");
+  const joined = { id: "c", name: "general", channelType: "stream" };
+  const session = (channel: object) =>
+    ({
+      reminders: {},
+      viewer,
+      channels: { list: () => ({ status: "ready", channels: [channel] }) },
+    }) as unknown as RelaySession;
+  const message = {
+    id: "m",
+    channelId: "c",
+    authorId: "b".repeat(64),
+  } as ChannelMessage;
+  expect(action?.matches(message, session(joined))).toBe(true);
+  // Marking these unread would fail after the save had landed.
+  expect(
+    action?.matches({ ...message, authorId: viewer }, session(joined)),
+  ).toBe(false);
+  expect(action?.matches(message, session({ ...joined, cached: true }))).toBe(
+    false,
+  );
+  expect(
+    action?.matches({ ...message, delivery: "failed" }, session(joined)),
+  ).toBe(false);
+});
+
+it("asks for a label only in channels whose text may leave the device", () => {
+  const session = (channels: object[]) =>
+    ({
+      channels: { list: () => ({ status: "ready", channels }) },
+    }) as unknown as RelaySession;
+  const of = (channelType?: string) => session([{ id: "c", channelType }]);
+  expect(suggestsIn(of("stream"), "c")).toBe(true);
+  expect(suggestsIn(of("forum"), "c")).toBe(true);
+  expect(suggestsIn(of(undefined), "c")).toBe(true);
+  expect(suggestsIn(of("dm"), "c")).toBe(false);
+  expect(suggestsIn(of("solo"), "c")).toBe(false);
+  expect(suggestsIn(of("system"), "c")).toBe(false);
+  // Unknown until the list holds it, or until its metadata arrives: a DM is
+  // listed before its type is known.
+  expect(suggestsIn(session([]), "c")).toBe(false);
+  expect(suggestsIn(session([{ id: "c", metadataPending: true }]), "c")).toBe(
+    false,
   );
 });

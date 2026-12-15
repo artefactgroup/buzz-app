@@ -8,6 +8,8 @@ import { ProfilesContext } from "./people";
 import { RelayStaff } from "./RelayStaff";
 import type { Staff } from "./staff";
 
+const OPERATOR_SCREENS = new Set<Screen>(["staff", "backfills"]);
+
 /** The Settings group for every relay-wide staff entry. */
 export const GROUP = "Moderation";
 
@@ -22,7 +24,8 @@ export const apply: PluginModule["apply"] = (ctx) => {
 
 /**
  * One Settings entry per screen, all sharing `staff`, so a held write and its
- * request id outlive moving between entries. Staff is for operators only.
+ * request id outlive moving between entries. Staff and Backfills are for
+ * operators only.
  */
 export function cards(
   staff: Staff,
@@ -34,7 +37,9 @@ export function cards(
     icon: SCREENS[screen].icon,
     group: GROUP,
     visibility: {
-      snapshot: screen === "staff" ? staff.operatorVisible : staff.visible,
+      snapshot: OPERATOR_SCREENS.has(screen)
+        ? staff.operatorVisible
+        : staff.visible,
       subscribe: staff.subscribe,
       ensure: staff.ensure,
     },

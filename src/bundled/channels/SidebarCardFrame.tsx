@@ -13,6 +13,7 @@ export function SidebarCardFrame({
   dragging = false,
   menuOpen = false,
   headerless = false,
+  unpadded = false,
   children,
 }: {
   sectionKey: string;
@@ -26,6 +27,8 @@ export function SidebarCardFrame({
   menuOpen?: boolean;
   /** The card draws no title row: its body is the whole card. */
   headerless?: boolean;
+  /** The card body sits flush against the card's rounded edges with no host inset padding. */
+  unpadded?: boolean;
   children: ReactNode;
 }) {
   return (
@@ -35,6 +38,7 @@ export function SidebarCardFrame({
       data-sidebar-card=""
       data-sidebar-section={sectionKey}
       data-sidebar-headerless={headerless || undefined}
+      data-sidebar-unpadded={unpadded || undefined}
       data-drop-target={dropTarget || undefined}
       data-drop-edge={dropEdge}
       data-section-dragging={dragging || undefined}

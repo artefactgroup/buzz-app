@@ -140,8 +140,15 @@ export function Button({
 
 export const plugin = pluginProps<ButtonProps>()({
   children: node,
-  variant: oneOf("prominent", "subtle", "ghost", "destructive").or("subtle"),
-  size: oneOf("sm", "md").or("md"),
+  variant: oneOf(
+    "prominent",
+    "subtle",
+    "ghost",
+    "destructive",
+    "outline-subtle",
+  ).or("subtle"),
+  size: oneOf("xs", "sm", "md").or("md"),
+  shape: oneOf("capsule", "control").or("capsule"),
   loading: bool.or(false),
   disabled: bool.or(false),
   type: oneOf("button", "submit", "reset").or("button"),

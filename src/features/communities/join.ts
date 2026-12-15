@@ -1,3 +1,4 @@
+import { keptHandle } from "../profiles/share-time-zone";
 import { communityRequest, inspectProfile, publishProfile } from "./api";
 import {
   deviceTimeZone,
@@ -110,7 +111,7 @@ export async function admitCommunity({
 
 /**
  * The dialog's profile step: with `publish`, journal the draft, read the
- * profile afresh (native only; the browser path keeps the admission's read),
+ * profile afresh so a concurrent protect or rename is kept,
  * publish only when it differs, read it back to confirm the accepted event is
  * current, then save the membership last and clear the journal. Without
  * `publish` there is no remote write to confirm, so the membership is saved
@@ -140,7 +141,7 @@ export async function completeJoin({
   let next: PersonalProfile;
   if (publish) {
     transaction = journal?.begin(community, publish);
-    const read = journal ? await inspectProfile(community) : found;
+    const read = await inspectProfile(community);
     if (!current(transaction)) return false;
     next =
       read.exists && profilesEqual(publish, read.profile)
@@ -152,10 +153,22 @@ export async function completeJoin({
           };
     if (!read.exists || !profilesEqual(next, read.profile)) {
       // Local time is shared by default from the first publication.
+      const existing = withDeviceTimeZone(
+        read.existing ?? {},
+        deviceTimeZone(),
+      );
+      // Signed after the head it replaces, so a same-second write can't tie.
+      // It keeps that head's protection, and its handle unless the join
+      // renames it.
       await publishProfile(
         community,
         next,
-        withDeviceTimeZone(read.existing ?? {}, deviceTimeZone()),
+        existing,
+        read.exists && next.name === read.profile.name.trim()
+          ? keptHandle(read.existing ?? {})
+          : undefined,
+        read.signedAt,
+        read.protected === true,
       );
       if (!current(transaction)) return false;
       // An accepted replaceable event may already be superseded.

@@ -2,6 +2,12 @@
 export const MIB = 1024 * 1024;
 export const UPLOAD_MAX_BYTES = 500 * MIB;
 export const UPLOAD_TIMEOUT_MS = 600_000;
+/** How an uploaded image will be shown, sent as the upload's `usage` tag
+ * (block/buzz docs/nips/NIP-B7-labels.md) so the relay can build the variant
+ * that use reads before its first request. The desktop host keeps a copy in
+ * `upload_tags`. */
+export const UPLOAD_USAGES = ["emoji", "attachment", "avatar"] as const;
+export type UploadUsage = (typeof UPLOAD_USAGES)[number];
 /** The relay refuses images with more pixels (block/buzz check_image_pixels). */
 export const IMAGE_MAX_PIXELS = 25_000_000;
 /** The largest size with the same aspect ratio that the relay accepts. */

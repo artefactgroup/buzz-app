@@ -33,6 +33,15 @@ Never use `git stash`; worktrees share one stash list.
   plugin in [buzz-plugins](https://github.com/block/buzz-plugins). Bundling a
   plugin here needs a core maintainer's agreement each time. When changing a
   shipped plugin's default, follow [plugin defaults](docs/plugin-defaults.md).
+  [Plugin API design](docs/plugin-api-design.md) says what belongs in core.
+- **Plugin API.** When a plugin needs something the API can't do, add the
+  smallest generic host capability in its own PR, and keep the feature in the
+  plugin. Name and document it by what the host does (a row control, a message
+  action, a slot), never by one plugin's concept, unless the host already has
+  it. The plugin owns wording, policy and when things show. Make a slot that
+  several plugins could want a keyed list, ship a capability marker and a guide
+  entry, and name a second plausible consumer in the PR. Reviewers treat a
+  plugin-specific host API as a blocking finding.
 - **Help guide.** When a change makes a significant product change, update
   [the help guide](docs/buzz-help.md). Agents answer product questions from it,
   so keep it short.
@@ -102,7 +111,9 @@ The rule covers functionality, not only identifiers. Every feature here must be 
 
 Tests, fixtures, docs, and examples use example values (`example.org`, `example-org`, fictional names).
 
-The same goes for issues, PR text, commit messages and reviews: no quotes, links or attributions from internal discussions.
+The same goes for issues, PR text, commit messages and reviews: no quotes, links or attributions from internal discussions. The one exception is a Buzz agent's commit attribution: its address names the relay it runs on, bb-block hosts included (see [Commits and PRs](#commits-and-prs)).
+
+This covers a commit's changes and message text, not its identity metadata: the author and committer fields and the `Co-authored-by` and `Signed-off-by` trailers may carry an internal address, such as an agent's `<pubkey>@<relay host>`. See [Commits and PRs](#commits-and-prs).
 
 Reviewers treat a violation as a blocking finding.
 
@@ -123,7 +134,9 @@ Protocol changes (event kinds, NIPs) start in block/buzz; the apps follow its sp
 
 Sign off every commit with `git commit --signoff`. An agent committing as its
 human adds a `Co-authored-by` trailer for itself, and an agent committing as
-itself credits its human.
+itself credits its human. A Buzz agent's trailer uses its Buzz identity:
+`Co-authored-by: <agent name> <<pubkey hex>@<relay host>>`. Other agents use
+their tool's usual co-author line.
 
 ## Inspect a live agent session
 

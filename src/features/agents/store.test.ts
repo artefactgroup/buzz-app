@@ -200,6 +200,54 @@ it("skips objects over the count limit in slug order, and refuses to add more", 
   ).toThrow(`at most ${OBJECT_LIMIT}`);
 });
 
+it("treats a schedule's days as a set when deciding it changed", () => {
+  const timer = {
+    type: "timer",
+    interest_id: "x",
+    prompt: "tick",
+    enabled: true,
+    schedule: { time: "09:00", days: ["mon", "tue"], time_zone: "UTC" },
+    armed_at: 0,
+    max_occurrences: null,
+    expires_at: null,
+  } as const;
+  const armed = setAttention(record, "watch/t", timer, 0);
+  // Overdue: due at the first Monday 09:00, now long past.
+  const state = armed.timers?.["watch/t"];
+  const later = 30 * 86_400;
+  // Another writer's order of days, or of the schedule's keys, is no change.
+  const reordered = {
+    ...timer,
+    schedule: { time_zone: "UTC", days: ["tue", "mon"], time: "09:00" },
+  } as const;
+  expect(
+    setAttention(armed, "watch/t", reordered, later).timers?.["watch/t"],
+  ).toEqual(state);
+  // Every day listed is the same as no days.
+  const daily = { ...timer, schedule: { time: "09:00", time_zone: "UTC" } };
+  const all = {
+    ...timer,
+    schedule: {
+      time: "09:00",
+      days: ["sun", "mon", "tue", "wed", "thu", "fri", "sat"],
+      time_zone: "UTC",
+    },
+  } as const;
+  const dailyArmed = setAttention(record, "watch/t", daily, 0);
+  expect(
+    setAttention(dailyArmed, "watch/t", all, later).timers?.["watch/t"],
+  ).toEqual(dailyArmed.timers?.["watch/t"]);
+  // A new time is a change: the next run moves after now.
+  expect(
+    setAttention(
+      armed,
+      "watch/t",
+      { ...timer, schedule: { ...timer.schedule, time: "10:00" } },
+      later,
+    ).timers?.["watch/t"]?.nextDue,
+  ).toBeGreaterThan(later);
+});
+
 it("keeps a timer's budget across edits; only a rearm moves its deadline", () => {
   const timer = {
     type: "timer",

@@ -2177,6 +2177,55 @@ it.each(
     }
   },
 );
+it("a held reader stays in place through style changes inside a row, and still holds through later moves", async () => {
+  const h = mount(true);
+  await frame();
+  const region = screen.getByRole("region", {
+    name: "Channel message history",
+  });
+  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(
+    function (this: HTMLElement) {
+      return new DOMRect(
+        0,
+        this.closest("ol") ? 520 - region.scrollTop : 0,
+        800,
+        100,
+      );
+    },
+  );
+  region.scrollTop = 1400;
+  fireEvent.scroll(region);
+  fireEvent.pointerDown(region);
+  try {
+    region.scrollTop = 400;
+    fireEvent.scroll(region);
+    h.pageAroundAnchor();
+    await h.measured();
+    expect(region.scrollTop).toBe(400);
+    const list = screen.getByRole("list");
+    // A row's content restyles itself, as an avatar or a progress bar does.
+    const inner = list.querySelector("[data-message-id] *") as HTMLElement;
+    expect(inner).not.toBeNull();
+    for (let index = 0; index < 5; index++)
+      await act(async () => {
+        inner.style.opacity = String(index / 10);
+        await Promise.resolve();
+      });
+    expect(region.scrollTop).toBe(400);
+    // The reader moves, and a real height change lands before that move's
+    // scroll event: the hold still keeps the move.
+    region.scrollTop -= 50;
+    await act(async () => {
+      scroll.size = 2500;
+      list.style.height = "2500px";
+      await Promise.resolve();
+    });
+    expect(region.scrollTop).toBe(350);
+  } finally {
+    fireEvent.pointerUp(region);
+    h.unmount();
+  }
+});
 it.each([
   [true, false],
   [false, true],

@@ -13,6 +13,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { AgentSaveState } from "../../features/agents/AgentSaveButton";
 import type { Context } from "../../plugins/author";
 import { createTab, describe } from "./Tab";
+import { apply } from "./index";
 import { AttentionSonar } from "./AttentionSonar";
 
 afterEach(cleanup);
@@ -1860,4 +1861,244 @@ it("confirms deleting an Interest whose only watch was skipped", () => {
   fireEvent.click(screen.getByRole("menuitem", { name: "Delete" }));
   expect(screen.getByRole("alertdialog")).toBeTruthy();
   expect(save).not.toHaveBeenCalled();
+});
+const hostedAgent = {
+  key: "membership-h",
+  pubkey: "h",
+  owner: viewer,
+  relay: "wss://example.com",
+  name: "Hal",
+  place: "hosted",
+  attention: {},
+  skipped: {},
+  timers: {},
+  attentionEnabled: false,
+};
+const hostedAnswer = {
+  shown: true,
+  timers: {},
+  attention: {
+    "interest/digest": {
+      slug: "interest/digest",
+      modifiedAt: 0,
+      value: { type: "interest", instructions: "Post the daily digest." },
+    },
+    "watch/daily": {
+      slug: "watch/daily",
+      modifiedAt: 0,
+      value: {
+        type: "timer",
+        interest_id: "digest",
+        enabled: true,
+        prompt: "Post it.",
+        armed_at: Math.floor(Date.now() / 1000),
+        interval_secs: 86_400,
+        max_occurrences: null,
+        expires_at: null,
+      },
+    },
+  },
+};
+function renderHosted(read: () => Promise<unknown>) {
+  const hostedAttention = vi.fn(read);
+  const snapshot = { status: "ready", running: [] };
+  const disconnected = { status: "disconnected", ...community };
+  const ctx = {
+    react: React,
+    agents: {
+      presentWatch: () => undefined,
+      snapshot: () => snapshot,
+      subscribe: () => () => {},
+      save: vi.fn(),
+      hostedAttention: () => ({ key: "k", read: hostedAttention }),
+    },
+    relay: { snapshot: () => disconnected, subscribe: () => () => {} },
+  } as unknown as Context;
+  render(React.createElement(createTab(ctx), { agent: hostedAgent as never }));
+  return { ctx, hostedAttention };
+}
+
+it("shows a hosted agent's attention from its provider, without controls", async () => {
+  const { ctx, hostedAttention } = renderHosted(async () => hostedAnswer);
+  const page = screen.getByRole("region", { name: "Attention" });
+  expect(within(page).getByText("Loading watches…")).toBeTruthy();
+  expect(
+    await within(page).findByRole("heading", { name: "digest" }),
+  ).toBeTruthy();
+  expect(within(page).getByText(/runs on its host/)).toBeTruthy();
+  expect(within(page).getAllByText("Active")).toHaveLength(2);
+  // Its provider runs it: nothing here pauses or deletes it.
+  expect(within(page).queryByRole("button", { name: /status for/ })).toBeNull();
+  // And it keeps no history to show for a watch.
+  fireEvent.click(
+    within(page).getAllByRole("button", {
+      name: /^Details for/,
+    })[0] as HTMLElement,
+  );
+  expect(within(page).queryByLabelText(/Show activity for/)).toBeNull();
+  expect(ctx.agents.save).not.toHaveBeenCalled();
+  expect(hostedAttention).toHaveBeenCalledTimes(1);
+});
+
+it("reads a hosted agent's attention again on Retry after a failure", async () => {
+  const { hostedAttention } = renderHosted(async () => {
+    throw new Error("Builderlab is unavailable.");
+  });
+  expect(await screen.findByText("Builderlab is unavailable.")).toBeTruthy();
+  hostedAttention.mockResolvedValue(hostedAnswer);
+  fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+  expect(await screen.findByRole("heading", { name: "digest" })).toBeTruthy();
+  expect(hostedAttention).toHaveBeenCalledTimes(2);
+});
+
+it("drops a hosted read from a stale handle and reads again with no error", async () => {
+  const read = vi
+    .fn<() => Promise<unknown>>()
+    .mockRejectedValueOnce(new DOMException("Stale", "AbortError"))
+    .mockResolvedValue(hostedAnswer);
+  renderHosted(read);
+  expect(await screen.findByRole("heading", { name: "digest" })).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+  expect(read).toHaveBeenCalledTimes(2);
+});
+
+it("settles a hosted read that throws at once as an error to retry", async () => {
+  renderHosted(() => {
+    throw new Error("Finish the agent's setup first");
+  });
+  expect(
+    await screen.findByText("Finish the agent's setup first"),
+  ).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
+  expect(screen.queryByText("Loading watches…")).toBeNull();
+});
+
+it("lists what its provider's attention holds that can't be read", async () => {
+  renderHosted(async () => ({
+    shown: true,
+    attention: {},
+    timers: {},
+    skipped: {
+      "interest/digest": {
+        slug: "interest/digest",
+        value: {},
+        modifiedAt: 0,
+        problem: "Unknown schema agent-attention/v2",
+      },
+    },
+  }));
+  expect(
+    await screen.findByText("Unknown schema agent-attention/v2"),
+  ).toBeTruthy();
+  expect(screen.queryByText("Stray watches")).toBeNull();
+  expect(
+    screen.queryByRole("button", { name: /Remove unreadable/ }),
+  ).toBeNull();
+});
+
+it("keeps a hosted agent's Attention selected through a failed read and Retry", async () => {
+  const start = Date.now();
+  const now = vi.spyOn(Date, "now").mockReturnValue(start);
+  try {
+    const registerTab = vi.fn();
+    const read = vi.fn(async (_signal?: AbortSignal) => hostedAnswer);
+    const snapshot = { status: "ready", running: [] };
+    const disconnected = { status: "disconnected", ...community };
+    apply({
+      effect: () => {},
+      agents: {
+        controlAttention: vi.fn(),
+        registerTab,
+        presentWatch: () => undefined,
+        snapshot: () => snapshot,
+        subscribe: () => () => {},
+        save: vi.fn(),
+        hostedAttention: () => ({ key: "k", read }),
+      },
+      relay: { snapshot: () => disconnected, subscribe: () => () => {} },
+      navigation: {},
+    } as never);
+    const tab = registerTab.mock.calls[0]?.[0];
+    const Tab = tab.component;
+    const selected = () => tab.when(hostedAgent);
+    render(React.createElement(Tab, { agent: hostedAgent as never }));
+    expect(await screen.findByRole("heading", { name: "digest" })).toBeTruthy();
+    expect(selected()).toBe(true);
+    // A minute on, the refresh fails: its answer and a Retry both show.
+    now.mockReturnValue(start + 60_000);
+    read.mockRejectedValueOnce(new Error("Builderlab is unavailable."));
+    expect(selected()).toBe(true);
+    expect(await screen.findByText("Builderlab is unavailable.")).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "digest" })).toBeTruthy();
+    expect(selected()).toBe(true);
+    // The tab stays selected while Retry reads.
+    let answer: (value: typeof hostedAnswer) => void = () => {};
+    read.mockReturnValueOnce(
+      new Promise<typeof hostedAnswer>((resolve) => {
+        answer = resolve;
+      }),
+    );
+    const retry = screen.getByRole("button", { name: "Retry" });
+    act(() => retry.focus());
+    fireEvent.click(retry);
+    await waitFor(() => expect(read).toHaveBeenCalledTimes(3));
+    expect(selected()).toBe(true);
+    // Retry stays, busy and focused, over the old answer while it reads.
+    const busy = screen.getByRole("button", { name: "Retry" });
+    expect(busy.getAttribute("aria-busy")).toBe("true");
+    expect(busy).toBe(document.activeElement);
+    expect(screen.getByRole("heading", { name: "digest" })).toBeTruthy();
+    await act(async () => answer(hostedAnswer));
+    expect(screen.queryByText("Builderlab is unavailable.")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+    // Focus lands on the page, not the document.
+    expect(document.activeElement).toBe(
+      screen.getByRole("region", { name: "Attention" }),
+    );
+    expect(selected()).toBe(true);
+  } finally {
+    now.mockRestore();
+  }
+});
+
+function registerHosted(read: () => Promise<unknown>) {
+  const registerTab = vi.fn();
+  const snapshot = { status: "ready", running: [] };
+  const disconnected = { status: "disconnected", ...community };
+  apply({
+    effect: () => {},
+    agents: {
+      controlAttention: vi.fn(),
+      registerTab,
+      presentWatch: () => undefined,
+      snapshot: () => snapshot,
+      subscribe: () => () => {},
+      save: vi.fn(),
+      hostedAttention: () => ({ key: "k", read }),
+    },
+    relay: { snapshot: () => disconnected, subscribe: () => () => {} },
+    navigation: {},
+  } as never);
+  return registerTab.mock.calls[0]?.[0];
+}
+
+it("hides a hosted agent's tab once its provider stops showing its attention", async () => {
+  const start = Date.now();
+  const now = vi.spyOn(Date, "now").mockReturnValue(start);
+  try {
+    const read = vi
+      .fn<() => Promise<unknown>>()
+      .mockResolvedValueOnce(hostedAnswer)
+      .mockResolvedValue({ shown: false });
+    const tab = registerHosted(read);
+    render(React.createElement(tab.component, { agent: hostedAgent as never }));
+    expect(await screen.findByRole("heading", { name: "digest" })).toBeTruthy();
+    expect(tab.when(hostedAgent)).toBe(true);
+    now.mockReturnValue(start + 60_000);
+    tab.when(hostedAgent);
+    await waitFor(() => expect(read).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(tab.when(hostedAgent)).toBe(false));
+  } finally {
+    now.mockRestore();
+  }
 });

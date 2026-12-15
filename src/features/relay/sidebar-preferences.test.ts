@@ -314,14 +314,27 @@ it("reads legacy preferences through the production session, transport, and boun
     try {
       const held = [];
       for (let i = 0; i < 2; i++) held.push(await upload());
-      expect(await (await upload("[]")).response).toBe(429);
+      // Uploads past the slots wait unread, so the slots bound what is buffered.
+      const abandoned = await upload();
+      const waiting = await upload("[]");
+      let answered = false;
+      void waiting.response.then(() => {
+        answered = true;
+      });
+      for (let i = 0; i < 5; i++) await new Promise(setImmediate);
+      expect(answered).toBe(false);
+      expect(waiting.incoming.readableFlowing).toBeNull();
+      // A waiter whose client left must not keep the slot it is handed.
       const first = held[0];
       if (!first) throw new Error("Missing held upload");
-      const aborted = new Promise<void>((resolve) =>
-        first.incoming.once("close", resolve),
-      );
-      first.outgoing.destroy();
-      await aborted;
+      for (const { outgoing, incoming } of [abandoned, first]) {
+        const aborted = new Promise<void>((resolve) =>
+          incoming.once("close", resolve),
+        );
+        outgoing.destroy();
+        await aborted;
+      }
+      expect(await waiting.response).toBe(200);
       // Oversize and successful completion both return their slot.
       expect(
         await (await upload(JSON.stringify("x".repeat(960 * 1024)))).response,

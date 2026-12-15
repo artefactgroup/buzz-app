@@ -330,3 +330,50 @@ it("leaves focus alone on mount and keeps thread recovery off the hidden compose
   );
   outside.remove();
 });
+
+it("treats same-community HTTPS /open/ links as internal in Huddle discussion and leaves other origins external", () => {
+  const origin = "https://community.example";
+  const sameLink = `${origin}/open/channel/alpha`;
+  const otherLink = "https://other.example/open/channel/alpha";
+  const openLink = vi.fn(() => true);
+  const base = discussion("failed");
+  const firstRow = base.rows[0];
+  assert.exists(firstRow);
+  const value: HuddleDiscussion = {
+    ...base,
+    communityOrigin: origin,
+    rows: [
+      {
+        ...firstRow,
+        delivery: "seen",
+        text: `${sameLink} and ${otherLink}`,
+      },
+    ],
+  };
+  render(
+    <HuddleDiscussionView
+      discussion={value}
+      composer={null}
+      older={() => {}}
+      retry={() => {}}
+      recover={() => {}}
+      openLink={openLink}
+    />,
+  );
+  const links = screen.getAllByRole("link");
+  const sameAnchor = links.find((a) => a.getAttribute("href") === sameLink);
+  const otherAnchor = links.find((a) => a.getAttribute("href") === otherLink);
+  assert.exists(sameAnchor);
+  assert.exists(otherAnchor);
+  // Middle-click opens internal links in-app and right-click does not offer Open in browser.
+  fireEvent(
+    sameAnchor,
+    new MouseEvent("auxclick", { bubbles: true, cancelable: true, button: 1 }),
+  );
+  expect(openLink).toHaveBeenCalledWith(sameLink);
+  fireEvent.contextMenu(sameAnchor);
+  expect(screen.queryByText("Open in browser")).toBeNull();
+  // Another community's /open/ link remains an external web link.
+  fireEvent.contextMenu(otherAnchor);
+  expect(screen.getByText("Open in browser")).toBeTruthy();
+});

@@ -1,7 +1,7 @@
 import { fixtureAliases } from "../relay-config.ts";
 import { build } from "./vite-server.mjs";
 import react from "@vitejs/plugin-react";
-import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
+import { cp, mkdtemp, readdir, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -27,6 +27,18 @@ const DIAGNOSTICS_LABELS = [
 ];
 
 const root = fileURLToPath(new URL("../../", import.meta.url));
+const profiling = !!process.env.PERF_PROFILE;
+// CPU profiles (`PERF_PROFILE=1 bin/pnpm perf`) need function names and
+// source positions.
+const profiledBuild = profiling ? { minify: false, sourcemap: true } : {};
+
+/** Keeps a profiled bundle and its source maps beside the run's profiles. */
+async function keepProfiledBundle(directory) {
+  if (!profiling || !process.env.PERF_RUN_DIR) return;
+  await cp(join(directory, "dist"), join(process.env.PERF_RUN_DIR, "dist"), {
+    recursive: true,
+  });
+}
 
 // Playwright owns this worker-scoped build. Only compiled assets are shared;
 // each test still owns its server, identities, relay state and browser storage.
@@ -134,7 +146,11 @@ export async function buildApp(
           ? { "process.env.NODE_ENV": '"development"' }
           : {}),
       },
-      build: { outDir: join(directory, "dist"), emptyOutDir: true },
+      build: {
+        outDir: join(directory, "dist"),
+        emptyOutDir: true,
+        ...profiledBuild,
+      },
       // As in vite.config.ts, for the diff highlighting worker.
       worker: { format: "es" },
     };
@@ -238,6 +254,7 @@ export async function buildApp(
           `The release bundle carries Diagnostics tools: ${JSON.stringify(carried)}. Keep them behind diagnosticsAvailable.`,
         );
     }
+    await keepProfiledBundle(directory);
     await use({ config, durationMs });
   } finally {
     await rm(directory, { recursive: true, force: true });

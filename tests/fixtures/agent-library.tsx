@@ -1,3 +1,5 @@
+// The app loads its styles first, so they set the order of the CSS layers.
+import "../../src/shared/styles/globals.css";
 import { finalizeEvent, generateSecretKey } from "nostr-tools";
 import type { RelayEvent } from "../../src/features/relay/events";
 import {
@@ -43,7 +45,6 @@ import type { CodexRuntime } from "../../src/bundled/codex/runtime";
 import type { Spawn } from "../../src/bundled/codex/rpc";
 import type { CodexSetup } from "../../src/bundled/codex/setup";
 import type { RolloutFiles } from "../../src/bundled/codex/transcript";
-import "../../src/shared/styles/globals.css";
 
 const harness = new URLSearchParams(location.search).get("harness");
 const settingsSync = new URLSearchParams(location.search).has("settingsSync");
@@ -549,6 +550,7 @@ const agents = {
   addedTabs: () => [],
   registerTab: () => {},
   controlAttention: () => {},
+  memoryEditable: () => false,
   joinable: () => (teamImport ? joining : []),
   join: async (key: string) => {
     joined.push(key);

@@ -82,6 +82,60 @@ it.each([true, false])(
   },
 );
 
+it.each([
+  [undefined, undefined, false, "auto"],
+  ["https://fixture.test/poster.jpg", undefined, false, "metadata"],
+  ["https://fixture.test/poster.jpg", "none", false, "none"],
+  [undefined, "none", true, "none"],
+] as const)(
+  "caps auto preload to metadata without raising none (%s, %s, compact=%s)",
+  (previewUrl, preload, compact, expected) => {
+    const { container } = render(
+      <MediaAttachment
+        attachment={{ ...videoAttachment, ...(previewUrl && { previewUrl }) }}
+        media={media}
+        {...(preload && { preload })}
+        compact={compact}
+      />,
+    );
+    expect(container.querySelector("video")).toHaveAttribute(
+      "preload",
+      expected,
+    );
+  },
+);
+
+it.each(["loadedData", "playing"] as const)(
+  "keeps the poster overlay after play until %s arrives",
+  (readyEvent) => {
+    const posterUrl = "https://fixture.test/poster.jpg";
+    const { container } = render(
+      <MediaAttachment
+        attachment={{ ...videoAttachment, previewUrl: posterUrl }}
+        media={media}
+      />,
+    );
+    const video = container.querySelector("video");
+    const preview = container.querySelector("[data-video-preview]");
+    if (!video || !preview) throw new Error("Missing video preview");
+    Object.defineProperty(video, "readyState", {
+      configurable: true,
+      value: HTMLMediaElement.HAVE_METADATA,
+    });
+    const poster = () =>
+      container.querySelector(`img[src="${media(posterUrl)}"]`);
+    expect(poster()).not.toBeNull();
+
+    fireEvent.play(video);
+    expect(preview).toHaveAttribute("data-started", "true");
+    expect(preview).toHaveAttribute("data-playing", "true");
+    expect(poster()).not.toBeNull();
+
+    fireEvent[readyEvent](video);
+    expect(poster()).toBeNull();
+  },
+);
+
 it("tracks received video play, pause, time updates, and review handoff", () => {
   const onPlayback = vi.fn();
   const onOpenReview = vi.fn();
@@ -729,10 +783,12 @@ it("reuses a captured opening frame when a virtualized preview remounts", async 
   const url = "https://fixture.test/remount.mp4";
   const first = mountCapturable(url);
   expect(first.video).not.toHaveAttribute("poster");
+  expect(first.video).toHaveAttribute("preload", "auto");
   fireEvent.loadedData(first.video);
   expect(first.seek).toHaveBeenCalledWith(0.1);
   fireEvent.seeked(first.video);
   await waitFor(() => expect(first.video).toHaveAttribute("poster", FRAME));
+  expect(first.video).toHaveAttribute("preload", "metadata");
   const poster = first.container.querySelector(`img[src="${FRAME}"]`);
   if (!poster) throw new Error("Missing poster");
   // jsdom decodes nothing; give the painted frame its size.
@@ -742,6 +798,7 @@ it("reuses a captured opening frame when a virtualized preview remounts", async 
 
   const second = mountCapturable(url);
   expect(second.video).toHaveAttribute("poster", FRAME);
+  expect(second.video).toHaveAttribute("preload", "metadata");
   // A new element would paint empty for a frame in WebKit.
   expect(second.container.querySelector(`img[src="${FRAME}"]`)).toBe(poster);
   expect(second.video.style.getPropertyValue("--media-ratio")).toBe(

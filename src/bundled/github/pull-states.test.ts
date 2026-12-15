@@ -2167,6 +2167,10 @@ it("drops a kept diff when any read of its pull request fails", async () => {
 });
 
 it("keeps a diff for a pull request left unread while reads are public", async () => {
+  const fetch = vi.fn(async (_url: string) =>
+    Response.json({ title: "A", state: "open" }),
+  );
+  vi.stubGlobal("fetch", fetch);
   let offline = false;
   const gh = ghFor(() => {
     if (offline) throw new GhUnavailable("error connecting to api.github.com");
@@ -2181,13 +2185,22 @@ it("keeps a diff for a pull request left unread while reads are public", async (
   await states.read(pull, { maxAge: 0, level: "state" }).catch(() => {});
   await states.diff(pull, head);
   // Only an agent's feedback watch, which public reads cannot serve.
-  states.watch(pull, () => {}, "feedback");
-  await vi.waitFor(() =>
-    expect(states.readAt(pull)?.error?.message).toBe(
-      "Reading feedback needs gh",
-    ),
-  );
-  expect(states.diffDrops(pull)).toBe(0);
+  const stop = states.watch(pull, () => {}, "feedback");
+  try {
+    await vi.waitFor(() =>
+      expect(states.readAt(pull)?.error?.message).toBe(
+        "Reading feedback needs gh",
+      ),
+    );
+    expect(states.diffDrops(pull)).toBe(0);
+    // The store turns fetch failures into read errors, so a request to any
+    // other destination must fail here rather than inside the store.
+    expect(fetch.mock.calls.map(([url]) => url)).toEqual([
+      "https://api.github.com/repos/block/buzz-app/pulls/7",
+    ]);
+  } finally {
+    stop();
+  }
 });
 
 it("tells a pull request whose reads keep failing once", async () => {

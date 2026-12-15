@@ -38,7 +38,7 @@ describe("placeOpening", () => {
 
   it("keeps a live panel, an existing tab and a view without dialogs as tabs", () => {
     setThreadPlacementPreference("inline");
-    // Huddles, Canvas and apps declare `inline: false`.
+    // Huddles and apps declare `inline: false`.
     expect(placeOpening(live, open)).toBe("tab");
     expect(
       placeOpening({ kind: "panel", panel: {} }, { ...open, hasTab: true }),

@@ -1,3 +1,4 @@
+import { LineBuffer } from "../../shared/line-buffer";
 import { writeJSON } from "../../features/agent-protection/json-stream";
 import { ContextMeters } from "../../features/agent-harness/context-meter";
 import type { Model } from "./config";
@@ -64,7 +65,7 @@ export class AppServer {
   >();
   private process?: HostProcess;
   private failure?: Error;
-  private buffer = "";
+  private stdout = new LineBuffer();
   private stderr = "";
   private listeners = new Set<(message: Wire) => void>();
   private readonly unconfirmedReleases = new Set<string>();
@@ -142,7 +143,8 @@ export class AppServer {
     delete this.failure;
     this.closing = undefined;
     this.gone = false;
-    this.buffer = this.stderr = "";
+    this.stdout = new LineBuffer();
+    this.stderr = "";
     this.unconfirmedReleases.clear();
     this.contexts.clear();
     return this.open(spawn, cwd, protectedRuntime);
@@ -179,16 +181,12 @@ export class AppServer {
     };
   }
   private read(data: string) {
+    if (this.failure) return;
     // Always return to Tauri's channel handler, including malformed output or
     // a throwing consumer; otherwise the final exit event can be stranded.
     try {
-      this.buffer += data;
-      let newline = this.buffer.indexOf("\n");
-      while (newline >= 0) {
-        if (newline > 4 * 1024 * 1024) throw new Oversized();
-        const line = this.buffer.slice(0, newline);
-        this.buffer = this.buffer.slice(newline + 1);
-        newline = this.buffer.indexOf("\n");
+      for (const line of this.stdout.lines(data)) {
+        if (line.length > 4 * 1024 * 1024) throw new Oversized();
         if (!line.trim()) continue;
         const message: Wire = JSON.parse(line);
         const waiter =
@@ -234,7 +232,7 @@ export class AppServer {
           this.emit(message);
         }
       }
-      if (this.buffer.length > 4 * 1024 * 1024) throw new Oversized();
+      if (this.stdout.length > 4 * 1024 * 1024) throw new Oversized();
     } catch (error) {
       this.fail(error instanceof Error ? error : new Error(String(error)));
       void this.close();

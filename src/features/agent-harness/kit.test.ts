@@ -353,6 +353,34 @@ describe("a turn the host placed", () => {
 });
 
 describe("harnessKit.turnPrompt", () => {
+  it("says which agent wrote what the owner relayed, in the event and in context", async () => {
+    const worker = "d".repeat(64);
+    const relayed = reply("2", "1", "Worker result");
+    relayed.tags.push(["relayed-from", worker]);
+    const event = reply("3", "1", "@Ampy go on");
+    const { kit, delivery } = setup({
+      thread: [message("1", "Kick off"), relayed, event],
+    });
+    const record = async (trigger: RelayEvent, tag: string) => {
+      const d = delivery({ type: "mention", event: trigger });
+      const conversation = await kit.conversation(d, "thread");
+      if (!conversation) throw new Error("not admitted");
+      const { text } = await kit.turnPrompt(d, conversation);
+      return JSON.parse(
+        text.match(new RegExp(`<${tag}>\\n([^\\n]*)`))?.[1] ?? "{}",
+      );
+    };
+    expect((await record(relayed, "buzz-event")).relayed_from).toEqual({
+      pubkey: worker,
+    });
+    const context = await record(event, "thread-context");
+    expect(
+      context.messages.map(
+        (item: { relayed_from?: unknown }) => item.relayed_from,
+      ),
+    ).toEqual([undefined, { pubkey: worker }]);
+  });
+
   it("shows what the session has not seen, takes notes and restores them", async () => {
     const root = message("1", "Kick off");
     const earlier = reply("2", "1", "Some context");

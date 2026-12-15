@@ -244,6 +244,41 @@ describe("on macOS and Linux", () => {
     ]);
   });
 
+  it("names the releases its processes still run from until they exit", async () => {
+    const fake = fakeHost();
+    const launcher = new CodexLauncher(fake.host);
+    let exit = (_code: number) => {};
+    fake.state.exited = new Promise((resolve) => {
+      exit = resolve;
+    });
+    await launcher.spawn("app-server");
+    fake.state.exited = undefined;
+    await launcher.spawn("codex", { version: "0.2.0", args: ["--version"] });
+    await new Promise((resolve) => setTimeout(resolve));
+    expect(launcher.runningReleases()).toEqual(["0.1.0"]);
+    exit(0);
+    await new Promise((resolve) => setTimeout(resolve));
+    expect(launcher.runningReleases()).toEqual([]);
+  });
+
+  it("names a release while its process is starting, and not after it failed to", async () => {
+    const fake = fakeHost();
+    let names: string[] = [];
+    const launcher: CodexLauncher = new CodexLauncher({
+      ...fake.host,
+      spawn: async (id, options) => {
+        names = launcher.runningReleases();
+        return fake.host.spawn(id, options);
+      },
+    });
+    fake.state.missing.add("0.2.0");
+    await expect(launcher.spawn("codex", { version: "0.2.0" })).rejects.toThrow(
+      /not-installed/,
+    );
+    expect(names).toEqual(["0.2.0"]);
+    expect(launcher.runningReleases()).toEqual([]);
+  });
+
   it("reports Codex not installed", async () => {
     const fake = fakeHost({ current: null });
     await expect(new CodexLauncher(fake.host).spawn("codex")).rejects.toThrow(

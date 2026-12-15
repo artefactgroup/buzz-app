@@ -4,7 +4,11 @@ import { afterEach, expect, it, vi } from "vitest";
 import { PluginRuntime } from "../plugins/runtime";
 import type { PluginInfo } from "../plugins/types";
 import { createAppearance } from "../shared/theme/service";
-import { deviceSettings, provideDeviceSettings } from "./device-settings";
+import {
+  type DeviceSettingKey,
+  deviceSettings,
+  provideDeviceSettings,
+} from "./device-settings";
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -20,11 +24,7 @@ const set = (
 
 it("offers appearance, clock, names and the message and agent preferences, and nothing else", () => {
   const appearance = createAppearance(window);
-  expect(
-    deviceSettings(appearance)
-      .list()
-      .map(({ key, value, saved }) => ({ key, value, saved })),
-  ).toEqual([
+  const expected = [
     { key: "appearance.mode", value: "system", saved: true },
     { key: "appearance.interface_size", value: 100, saved: true },
     { key: "appearance.accent", value: "citrus", saved: true },
@@ -56,9 +56,23 @@ it("offers appearance, clock, names and the message and agent preferences, and n
     { key: "conversations.autocorrect", value: false, saved: true },
     { key: "conversations.disable_live_formatting", value: false, saved: true },
     { key: "conversations.convert_emoticons", value: true, saved: true },
+    { key: "conversations.smooth_mouse_wheel", value: true, saved: true },
     { key: "agents.remember_mentioned", value: true, saved: true },
     { key: "search.unread_first", value: true, saved: true },
-  ]);
+    { key: "search.message_sort", value: "relevance", saved: true },
+  ] as const;
+  type ExpectedKey = (typeof expected)[number]["key"];
+  // Keep DeviceSettingKey narrowed to the exact literal union, never `string`.
+  type AssertNever<T extends never> = T;
+  type _NoExtraKeys = AssertNever<Exclude<DeviceSettingKey, ExpectedKey>>;
+  type _NoMissingKeys = AssertNever<Exclude<ExpectedKey, DeviceSettingKey>>;
+  const _checked: [_NoExtraKeys?, _NoMissingKeys?] = [];
+  void _checked;
+  expect(
+    deviceSettings(appearance)
+      .list()
+      .map(({ key, value, saved }) => ({ key, value, saved })),
+  ).toEqual(expected);
   appearance.dispose();
 });
 
@@ -171,30 +185,43 @@ it("changes the message and agent preferences through their own setters", () => 
   const events = [
     "buzz-follow-up-behavior-changed",
     "buzz-message-autocorrect-changed",
+    "buzz-smooth-mouse-wheel-changed",
     "buzz-remember-mentioned-agents-changed",
+    "buzz-search-message-sort-changed",
   ];
   for (const event of events) window.addEventListener(event, changed);
   expect(set(settings, "conversations.follow_up_behavior", "queue").value).toBe(
     "queue",
   );
   expect(set(settings, "conversations.autocorrect", true).value).toBe(true);
+  expect(set(settings, "conversations.smooth_mouse_wheel", false).value).toBe(
+    false,
+  );
   expect(set(settings, "agents.remember_mentioned", false).value).toBe(false);
-  expect(changed).toHaveBeenCalledTimes(3);
+  expect(set(settings, "search.message_sort", "newest").value).toBe("newest");
+  expect(changed).toHaveBeenCalledTimes(5);
   expect(localStorage.getItem("buzz-follow-up-behavior.v1")).toBe("queue");
   expect(localStorage.getItem("buzz-message-autocorrect.v1")).toBe("on");
+  expect(localStorage.getItem("buzz-smooth-mouse-wheel.v1")).toBe("off");
   expect(localStorage.getItem("buzz-remember-mentioned-agents.v1")).toBe("off");
+  expect(localStorage.getItem("buzz-search-message-sort.v1")).toBe("newest");
   // Booleans take only true or false, not their stored spelling.
   for (const value of ["on", "off", 1, 0])
     expect(() => set(settings, "agents.remember_mentioned", value)).toThrow(
       "agents.remember_mentioned takes true or false",
     );
+  expect(() => set(settings, "search.message_sort", "recent")).toThrow(
+    /search.message_sort takes/,
+  );
   vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
     throw new Error("QuotaExceededError");
   });
   for (const [key, value] of [
     ["conversations.follow_up_behavior", "immediate"],
     ["conversations.autocorrect", false],
+    ["conversations.smooth_mouse_wheel", true],
     ["agents.remember_mentioned", true],
+    ["search.message_sort", "relevance"],
   ] as const)
     expect(set(settings, key, value)).toMatchObject({
       value,
@@ -206,7 +233,9 @@ it("changes the message and agent preferences through their own setters", () => 
   for (const key of [
     "conversations.follow_up_behavior",
     "conversations.autocorrect",
+    "conversations.smooth_mouse_wheel",
     "agents.remember_mentioned",
+    "search.message_sort",
   ])
     expect(set(settings, key, settings.get(key).value).saved).toBe(true);
   for (const event of events) window.removeEventListener(event, changed);
@@ -259,11 +288,15 @@ it("tells a subscriber about changes from the registry and from each owner", () 
   set(settings, "clock.seconds", true);
   set(settings, "people.show_by", "full-name");
   set(settings, "conversations.autocorrect", true);
-  expect(changed).toHaveBeenCalledTimes(5);
+  set(settings, "conversations.smooth_mouse_wheel", false);
+  set(settings, "search.message_sort", "newest");
+  expect(changed).toHaveBeenCalledTimes(7);
   stop();
   set(settings, "clock.seconds", false);
   set(settings, "people.show_by", "username");
-  expect(changed).toHaveBeenCalledTimes(5);
+  set(settings, "conversations.smooth_mouse_wheel", true);
+  set(settings, "search.message_sort", "relevance");
+  expect(changed).toHaveBeenCalledTimes(7);
   appearance.dispose();
 });
 

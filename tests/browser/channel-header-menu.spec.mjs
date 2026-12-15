@@ -1,3 +1,4 @@
+import { openCanvasSource } from "./canvas-controls.mjs";
 import { checkDurationConsumer } from "./duration-layout.mjs";
 import { test, expect } from "./fixture.mjs";
 import { openPage } from "./navigation.mjs";
@@ -319,7 +320,7 @@ test("header actions use the full-size menu and retain pane/dialog focus owners"
   await expect(
     canvas.getByRole("article", { name: "Saved Canvas" }),
   ).toBeVisible();
-  await canvas.getByRole("tab", { name: "Edit", exact: true }).click();
+  await openCanvasSource(canvas);
   await expect(
     canvas.getByRole("textbox", { name: "Canvas Markdown", exact: true }),
   ).toBeEnabled();
@@ -481,10 +482,7 @@ test.describe("dialog origin retirement", () => {
         }),
     ).toBeVisible();
   }
-  test("Canvas stays open for its channel until closed, without reading the next channel", async ({
-    page,
-    app,
-  }) => {
+  test("Canvas stays with its channel until closed", async ({ page, app }) => {
     await start(page, app);
     await page
       .getByRole("button", { name: "Channel actions", exact: true })
@@ -501,9 +499,9 @@ test.describe("dialog origin retirement", () => {
       exact: true,
     });
     const view = canvas.getByRole("article", { name: "Saved Canvas" });
-    const edit = canvas.getByRole("tab", { name: "Edit", exact: true });
+
     await expect(view).toBeVisible();
-    await edit.click();
+    await openCanvasSource(canvas);
     await expect(editor).toBeEnabled();
     await editor.fill("Draft belongs to the original channel");
     const canvasReads = () =>
@@ -512,7 +510,15 @@ test.describe("dialog origin retirement", () => {
     expect(before.length).toBeGreaterThan(0);
     await back(page);
     await expect(canvas).toHaveCount(0);
-    expect(canvasReads()).toEqual(before);
+    // The next channel's header may look up whether its Canvas shortcut exists.
+    // Closing the editor itself must not issue any additional Canvas reads.
+    expect(
+      canvasReads()
+        .slice(before.length)
+        .filter(
+          ({ filter }) => filter.limit !== 1 || filter["#h"]?.[0] !== "beta",
+        ),
+    ).toEqual([]);
     await page.goForward();
     await expect(
       page.getByRole("button", {
@@ -522,7 +528,7 @@ test.describe("dialog origin retirement", () => {
     ).toBeVisible();
     // Returning shows the open Canvas; Edit still holds the channel's draft.
     await expect(canvas).toBeVisible();
-    await edit.click();
+    await openCanvasSource(canvas);
     await expect(editor).toHaveValue("Draft belongs to the original channel");
     // Choosing channels from the sidebar keeps the tab the same way.
     await page.locator('button[data-channel-id="beta"]').click();
@@ -532,7 +538,7 @@ test.describe("dialog origin retirement", () => {
     await expect(canvas).toHaveCount(0);
     await page.locator(`button[data-channel-id="${channelId}"]`).click();
     await expect(canvas).toBeVisible();
-    await edit.click();
+    await openCanvasSource(canvas);
     await expect(editor).toHaveValue("Draft belongs to the original channel");
     await page
       .getByRole("button", { name: "Close Canvas tab", exact: true })

@@ -48,7 +48,7 @@ export function setMessageAutocorrectPreference(enabled: boolean): void {
 }
 
 /** The composer's spelling-correction opt-in as a device setting. */
-export const autocorrectSetting: DeviceSetting = {
+export const autocorrectSetting = {
   key: "conversations.autocorrect",
   description: "Lets macOS correct misspelled words in messages.",
   schema: { type: "boolean" },
@@ -62,4 +62,4 @@ export const autocorrectSetting: DeviceSetting = {
   }),
   write: (value) => setMessageAutocorrectPreference(value as boolean),
   subscribe,
-};
+} as const satisfies DeviceSetting;

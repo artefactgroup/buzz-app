@@ -30,7 +30,7 @@ const events: SignInEnding[] = new URLSearchParams(location.search).has(
         ["already-ended", null],
         ["ended-by-server", "reauthentication-required"],
         ["not-confirmed", "clock-unavailable"],
-        ["signed-out", null],
+        ["unusable", "dpop-refused"],
         ["not-confirmed", "storage-busy"],
         ["expired", null],
         ["not-confirmed", "network-unavailable"],

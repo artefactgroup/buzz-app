@@ -110,3 +110,8 @@
 .field .editorBody [contenteditable] > p + p {
   margin-block-start: var(--space-2);
 }
+
+.toolbarAction {
+  flex: none;
+  margin-inline-start: var(--space-2);
+}

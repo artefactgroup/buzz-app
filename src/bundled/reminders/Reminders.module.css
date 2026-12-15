@@ -15,6 +15,22 @@
   padding: 0 var(--space-panel-inset);
 }
 
+/* Activity's filter bar: its first tab's text starts under the header's icon. */
+.toolbar {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  min-height: var(--size-panel-header);
+  padding-inline: calc(var(--space-1) + var(--space-2));
+  border-bottom: 1px solid var(--border-standard);
+}
+
+/* The panel tab strip insets its tabs by the focus ring's room. */
+.typeTabs {
+  min-width: 0;
+  margin-inline: calc(var(--space-1) * -1);
+}
+
 .sections {
   position: relative;
   display: flex;
@@ -24,9 +40,7 @@
   min-height: 0;
   overflow-y: auto;
   width: 100%;
-  max-width: 45rem;
-  margin-inline: auto;
-  padding: var(--space-6) var(--space-panel-inset);
+  padding: var(--space-4) var(--space-panel-inset) var(--space-6);
   container-name: reminders-list;
   container-type: inline-size;
 }
@@ -62,27 +76,28 @@
 .rowSurface {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr) auto;
-  align-items: center;
+  /* Rows grow to three lines of text; controls stay on the first line. */
+  align-items: start;
   gap: var(--space-1);
   min-width: 0;
   padding-block: var(--space-2);
 }
 
+/* Mark done and Restore are medium icon buttons, centered on the avatar:
+   the slot is their size, as tall as the avatar's line. */
 .completion {
   display: flex;
   align-items: center;
-  width: var(--size-control-sm);
+  width: var(--size-control);
+  min-block-size: var(--size-control);
 }
 
+/* The row's padding puts its avatar this far down; the controls match it. */
 .rowActions {
   display: flex;
   align-items: center;
   gap: var(--space-1);
-}
-
-.avatar {
-  display: inline-flex;
-  align-items: center;
+  padding-block-start: var(--space-1);
 }
 
 /* Keep the actions from consuming the label in a narrow pane. */
@@ -99,19 +114,10 @@
 /* A reminder with no message to open keeps the row's layout without being a control. */
 .static {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   gap: var(--space-row-gap);
   min-width: 0;
   padding: var(--space-1) var(--space-control-inset);
-}
-
-.content {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-1);
-  min-width: 0;
-  white-space: normal;
-  padding-block: var(--space-1);
 }
 
 .due {
@@ -133,16 +139,18 @@
   overflow-wrap: anywhere;
 }
 
-/* Only a message preview clamps: the row opens the full message. Notes have
-   nowhere else to be read, so they always wrap in full. */
+/* A message preview clamps at three lines (about 45 words); the row opens
+   the full message. A note is cut at NOTE_LIMIT characters in code, with its
+   full text in the tooltip and for screen readers. */
 .preview[data-message] {
   display: -webkit-box;
-  -webkit-line-clamp: 1;
+  -webkit-line-clamp: 3;
   -webkit-box-orient: vertical;
   overflow: hidden;
 }
 
-.note {
+.note,
+.preview:not([data-message]) {
   white-space: pre-wrap;
 }
 
@@ -170,4 +178,63 @@
 .marker {
   display: inline-flex;
   color: var(--text-subtle);
+}
+
+/* A label picker row: the name, and a quiet hint under it. */
+.option {
+  display: grid;
+  gap: var(--space-half);
+}
+
+/* Read on the row, so the menu's highlighted row brightens it. */
+.hint {
+  color: var(--text-metadata);
+}
+
+/* A disabled row greys its name; the hint follows. */
+[data-disabled] .hint {
+  color: inherit;
+}
+
+/* Matches the menu icon box, held to the name's line, not the pair's middle. */
+.optionDot {
+  display: grid;
+  width: 1rem;
+  height: 1lh;
+  flex: none;
+  place-items: center;
+  align-self: flex-start;
+}
+
+.dot {
+  flex: none;
+  width: var(--space-2);
+  height: var(--space-2);
+  border-radius: var(--radius-pill);
+}
+
+.dot[data-color="orange"] {
+  background: var(--icon-categorical-orange);
+}
+
+.dot[data-color="blue"] {
+  background: var(--icon-categorical-blue);
+}
+
+.dot[data-color="purple"] {
+  background: var(--icon-categorical-purple);
+}
+
+.dot[data-color="green"] {
+  background: var(--icon-categorical-green);
+}
+
+.dot[data-color="amber"] {
+  background: var(--icon-categorical-amber);
+}
+
+/* A closed row's status sits after the source and never truncates. */
+.closed {
+  flex: none;
+  white-space: nowrap;
 }

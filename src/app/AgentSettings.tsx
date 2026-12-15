@@ -8,6 +8,7 @@ import {
 import { AgentDefaults } from "../bundled/agents/AgentDefaults";
 import { AgentEnvironment } from "../bundled/agents/AgentEnvironment";
 import { BaseInstructions } from "../features/agents/BaseInstructions";
+import { AutoResumePreference } from "../features/agents/AutoResumePreference";
 import { Header, InlineHeader } from "../shared/design-system/ui/Header";
 
 import { SettingsGroup } from "../shared/design-system/ui/SettingsGroup";
@@ -112,6 +113,9 @@ export function AgentSettings({
             checked={rememberAgents}
             onCheckedChange={changeRememberAgents}
           />
+          {agents && (
+            <AutoResumePreference store={agents.storage} active={active} />
+          )}
           {types.map((type) => {
             const Behavior = type.Behavior;
             if (!Behavior) return null;

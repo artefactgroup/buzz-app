@@ -19,6 +19,8 @@ import { Button } from "./Button";
 import { IconButton } from "./IconButton";
 
 const ToastHost = createContext("");
+/** Mounted toast hosts, newest last; imperative callers use the newest. */
+const hosts: string[] = [];
 
 /** Space reserved by mounted surfaces at the top window edge. */
 const clearances = new Map<object, number>();
@@ -195,15 +197,16 @@ export function ToastProvider({
       document.removeEventListener("focusin", trackReturn, true);
     };
   }, []);
-  useEffect(
-    () => () => {
+  useEffect(() => {
+    hosts.push(id);
+    return () => {
+      hosts.splice(hosts.lastIndexOf(id), 1);
       for (const notice of toast.getToasts()) {
         if ("toasterId" in notice && notice.toasterId === id)
           toast.dismiss(notice.id);
       }
-    },
-    [id],
-  );
+    };
+  }, [id]);
   return (
     <ToastHost value={id}>
       {createPortal(
@@ -451,56 +454,75 @@ export function useToastDismiss() {
   return toast.dismiss;
 }
 
+type NotificationArgs = [
+  title: string,
+  tone: "success" | "error" | "info",
+  action?: {
+    label: string;
+    onClick(): void;
+    timeout?: number;
+    /** Let people reach the action when the source is a modal. */
+    reachableOverModal?: boolean;
+  },
+  /** Milliseconds shown; Infinity holds it until dismissed. */
+  duration?: number,
+];
+
 /** Completed actions outlive their originating row. */
 export function useToastNotification() {
   const toasterId = useContext(ToastHost);
-  return (
-    title: string,
-    tone: "success" | "error" | "info",
-    action?: {
-      label: string;
-      onClick(): void;
-      timeout?: number;
-      /** Let people reach the action when the source is a modal. */
-      reachableOverModal?: boolean;
-    },
-    /** Milliseconds shown; Infinity holds it until dismissed. */
-    duration?: number,
-  ) => {
-    // The card stays focusable while Sonner animates it out; act once.
-    let acted = false;
-    return String(
-      toast.custom(
-        (id) => (
-          <ToastCard
-            title={title}
-            tone={tone}
-            reachableOverModal={action?.reachableOverModal}
-            onClose={() => {
-              toast.dismiss(id);
-            }}
-          >
-            {action && (
-              <Button
-                size="compact"
-                onClick={() => {
-                  if (acted) return;
-                  acted = true;
-                  toast.dismiss(id);
-                  action.onClick();
-                }}
-              >
-                {action.label}
-              </Button>
-            )}
-          </ToastCard>
-        ),
-        {
-          id: crypto.randomUUID(),
-          toasterId,
-          duration: duration ?? (action ? (action.timeout ?? 8000) : 4000),
-        },
+  return (...args: NotificationArgs) => notification(toasterId, ...args);
+}
+
+/** The same notification from outside React, in the newest mounted host.
+ * Returns its id, or `undefined` when no host is mounted. */
+export function showHostToast(...args: NotificationArgs) {
+  const toasterId = hosts.at(-1);
+  return toasterId === undefined ? undefined : notification(toasterId, ...args);
+}
+
+/** Closes a toast that `showHostToast` returned, if it still shows. */
+export function dismissHostToast(id: string) {
+  toast.dismiss(id);
+}
+
+function notification(
+  toasterId: string,
+  ...[title, tone, action, duration]: NotificationArgs
+) {
+  // The card stays focusable while Sonner animates it out; act once.
+  let acted = false;
+  return String(
+    toast.custom(
+      (id) => (
+        <ToastCard
+          title={title}
+          tone={tone}
+          reachableOverModal={action?.reachableOverModal}
+          onClose={() => {
+            toast.dismiss(id);
+          }}
+        >
+          {action && (
+            <Button
+              size="compact"
+              onClick={() => {
+                if (acted) return;
+                acted = true;
+                toast.dismiss(id);
+                action.onClick();
+              }}
+            >
+              {action.label}
+            </Button>
+          )}
+        </ToastCard>
       ),
-    );
-  };
+      {
+        id: crypto.randomUUID(),
+        toasterId,
+        duration: duration ?? (action ? (action.timeout ?? 8000) : 4000),
+      },
+    ),
+  );
 }

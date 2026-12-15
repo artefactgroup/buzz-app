@@ -1,5 +1,5 @@
 use super::{authorization::Authorization, *};
-use hmac::{Hmac, Mac};
+use hmac::{Hmac, KeyInit, Mac};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
@@ -205,7 +205,7 @@ fn account<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> Result<PathBuf, Stri
 }
 
 fn account_id(path: &Path) -> String {
-    format!("{:x}", Sha256::digest(path.as_os_str().as_encoded_bytes()))
+    hex::encode(Sha256::digest(path.as_os_str().as_encoded_bytes()))
 }
 
 fn lock(path: &Path) -> Result<std::fs::File, String> {

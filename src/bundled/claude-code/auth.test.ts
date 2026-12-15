@@ -319,6 +319,20 @@ it("links a turn that failed for want of a working key to Settings", async () =>
   expect(auth.explainTurn("Error: overloaded", settings)).toBe(
     "Error: overloaded",
   );
+  // No key fixes an expired session, and a key's setup has no sign-in.
+  const expired = auth.explainTurn(
+    "Failed to authenticate: OAuth session expired and could not be refreshed",
+    settings,
+  );
+  expect(expired).toContain("Claude CLI");
+  expect(expired).toContain(`[Settings](${settings})`);
+  expect(expired).not.toMatch(/key|sign in/i);
+  const signedOut = auth.explainTurn(
+    "Not logged in · Please run /login",
+    settings,
+  );
+  expect(signedOut).toContain(`[Settings](${settings})`);
+  expect(signedOut).not.toMatch(/sign in|replace/i);
 });
 
 it("points a refusal at both the saved key and the own setup while protected launches use the key", async () => {
@@ -476,6 +490,7 @@ it("points a refused own setup at the Claude CLI rather than a key", async () =>
   for (const error of [
     "Invalid API key · Please run /login",
     "OAuth token has expired. Please run /login",
+    "Not logged in · Please run /login",
   ])
     expect(auth.explainTurn(error, settings)).toBe(
       "Claude could not authenticate with your own Claude setup. Fix it with the Claude CLI, then try again.",
@@ -483,12 +498,13 @@ it("points a refused own setup at the Claude CLI rather than a key", async () =>
   expect(auth.explainTurn("Error: overloaded", settings)).toBe(
     "Error: overloaded",
   );
-  // A sign-in that expired and could not be refreshed points at the CLI.
+  // Expiry still offers recovery when the cached setup check says signed in.
   const expired =
     "Failed to authenticate: OAuth session expired and could not be refreshed";
   const explained = auth.explainTurn(expired, settings);
   expect(explained).not.toContain(expired);
   expect(explained).toContain("Claude CLI");
+  expect(explained).toContain(`[Settings](${settings})`);
 });
 
 it("keeps the person's own setup with a device-list key: no key is asked for", async () => {

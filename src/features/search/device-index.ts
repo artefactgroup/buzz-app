@@ -222,10 +222,13 @@ export function startDeviceIndex(relay: RelayData, cap = DEVICE_MESSAGES_CAP) {
       }, 1000);
     };
     const stopView = view.subscribe(observed);
-    const stopList = session.channels.subscribeList(() => {
-      evict();
-      relabel();
-    });
+    const stopList = session.channels.subscribeList(
+      () => {
+        evict();
+        relabel();
+      },
+      { traffic: false },
+    );
     const stopProfiles = session.profiles.subscribe(relabel);
     // Deletions made while the live connection was down may never arrive,
     // so a drop keeps only what the view still holds, as the session does.

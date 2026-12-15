@@ -1031,7 +1031,14 @@ it("a new visit after Back from a join releases that join's code", async () => {
 async function backAndForward(current: AppServices) {
   const shown = current.navigation.snapshot().entry;
   act(() => current.navigation.back());
-  await waitFor(() => expect(joinDialog()).toBeNull());
+  // History traverses after this returns, and Forward before Back has landed
+  // does nothing. The dialog's title is no sign of it: its profile step is not
+  // named "Join a community".
+  await waitFor(() => {
+    expect(current.navigation.snapshot().entry.id).not.toBe(shown.id);
+    expect(joinDialog()).toBeNull();
+    expect(profileStep()).toBeNull();
+  });
   act(() => current.navigation.forward());
   await waitFor(() =>
     expect(current.navigation.snapshot().entry.id).toBe(shown.id),

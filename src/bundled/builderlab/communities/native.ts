@@ -18,6 +18,7 @@ import {
   boundKey,
   type Account,
   type Backend,
+  type Reply,
 } from "./api";
 
 const MAX_RESPONSE_BYTES = 64 * 1024;
@@ -25,7 +26,8 @@ const MAX_RESPONSE_BYTES = 64 * 1024;
 /** Account routes forwarded with allowlisted string fields only. */
 const ROUTES: Record<string, readonly [string, readonly string[]]> = {
   identity: ["/v1/buzz/nostr-identities/current", []],
-  unbind: ["/v1/buzz/nostr-identities/delete", []],
+  unbind: ["/v1/buzz/nostr-identities/unpair", ["expected_pubkey_hex"]],
+  "legacy-unbind": ["/v1/buzz/nostr-identities/delete", []],
   list: ["/v1/buzz/communities/list", []],
   availability: ["/v1/buzz/communities/availability", ["name"]],
   create: ["/v1/buzz/communities", ["name"]],
@@ -216,18 +218,41 @@ export function createNativeBackend(
       void bridge.invoke("nsec_backup_retry").catch(() => {});
     return settle(verified);
   };
-  const call = (action: string, input?: Record<string, unknown>) => {
+  const call = async (action: string, input?: Record<string, unknown>) => {
+    const credential = session.credential();
     const route = Object.hasOwn(ROUTES, action) ? ROUTES[action] : undefined;
     if (!route) throw new Error("Unknown Builderlab route");
     const [path, fields] = route;
-    const body: Record<string, string> = {};
+    const body: Record<string, unknown> = {};
     for (const field of fields) {
       const value = input?.[field];
       if (typeof value !== "string" || !value || value.length > 253)
         throw new Error(`Missing ${field}`);
+      if (field.endsWith("pubkey_hex") && !/^[0-9a-f]{64}$/.test(value))
+        throw new Error("Invalid public key");
       body[field] = value;
     }
-    return request(path, body);
+    if (action === "unbind" || action === "legacy-unbind") {
+      const expected = input?.expected_pubkey_hex;
+      if (typeof expected !== "string" || !/^[0-9a-f]{64}$/.test(expected))
+        throw new Error("Invalid expected public key");
+      const current = await request(
+        "/v1/buzz/nostr-identities/current",
+        {},
+        credential,
+      );
+      const state = current.value as Reply;
+      if (state.error) return current;
+      if (
+        boundKey(state.identity) !== expected ||
+        (state.capabilities?.can_repair_identity === true) !==
+          (action === "unbind")
+      )
+        throw new Error(
+          "The account’s identity actions changed. Refresh and review the consequences again.",
+        );
+    }
+    return request(path, body, credential);
   };
   return {
     get origin() {

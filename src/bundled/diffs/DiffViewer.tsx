@@ -28,7 +28,7 @@ import { useColorMode } from "../../shared/color-mode";
 import { gitPatch, type FileData } from "./parse";
 import styles from "./Diffs.module.css";
 
-const theme = { light: "pierre-light", dark: "pierre-dark" } as const;
+export const theme = { light: "pierre-light", dark: "pierre-dark" } as const;
 
 /** The grammar that highlights a file: "text" keeps the diff view without
  * tokens. @pierre/diffs stores partial patches compactly, so absolute line
@@ -84,9 +84,9 @@ function useNearView(element: RefObject<HTMLElement | null>, active: boolean) {
   return near;
 }
 
-/** A collision-resistant cache key for a patch's text, so the shared worker's
+/** A collision-resistant cache key for text, so the shared worker's
  * cache never serves one file's highlighting under another file's header. */
-function textKey(text: string) {
+export function textKey(text: string) {
   return bytesToHex(sha256(utf8ToBytes(text)));
 }
 
@@ -114,6 +114,7 @@ export function DiffViewer({
   viewType = "unified",
   visible = true,
   hideFileHeader = false,
+  splitLabels,
 }: {
   content: string;
   files: FileData[] | undefined;
@@ -121,6 +122,7 @@ export function DiffViewer({
   viewType?: "unified" | "split";
   visible?: boolean | undefined;
   hideFileHeader?: boolean;
+  splitLabels?: Readonly<{ old: string; new: string }> | undefined;
 }) {
   if (!files) return <RawDiff content={content} />;
   if (!files.length) return <p className="text-body-sm">No diff content</p>;
@@ -135,6 +137,7 @@ export function DiffViewer({
       viewType={viewType}
       visible={visible}
       hideFileHeader={hideFileHeader}
+      splitLabels={splitLabels}
     />
   );
 }
@@ -146,6 +149,7 @@ function ParsedDiff({
   viewType,
   visible,
   hideFileHeader,
+  splitLabels,
 }: {
   content: string;
   files: FileData[];
@@ -153,6 +157,7 @@ function ParsedDiff({
   viewType: "unified" | "split";
   visible: boolean;
   hideFileHeader: boolean;
+  splitLabels: Readonly<{ old: string; new: string }> | undefined;
 }) {
   const parsed = useMemo(() => {
     try {
@@ -226,6 +231,7 @@ function ParsedDiff({
           onFailure={() => setFailed(true)}
           themeType={themeType}
           viewType={viewType}
+          splitLabels={splitLabels}
           visible={visible}
         />
       ))}
@@ -241,6 +247,7 @@ function PierreFile({
   onFailure,
   themeType,
   viewType,
+  splitLabels,
   visible,
 }: {
   file: FileDiffMetadata;
@@ -251,6 +258,7 @@ function PierreFile({
   onFailure: () => void;
   themeType: "light" | "dark";
   viewType: "unified" | "split";
+  splitLabels: Readonly<{ old: string; new: string }> | undefined;
   visible: boolean;
 }) {
   // A long diff draws only the files near view; the rest hold their place
@@ -274,7 +282,9 @@ function PierreFile({
         code.setAttribute("role", "region");
         code.setAttribute(
           "aria-label",
-          `${file.name} ${viewType === "split" ? (index === 0 ? "old code" : "new code") : "code"}`,
+          (viewType === "split" &&
+            (index === 0 ? splitLabels?.old : splitLabels?.new)) ||
+            `${file.name} ${viewType === "split" ? (index === 0 ? "old code" : "new code") : "code"}`,
         );
       }
       if (
@@ -288,7 +298,7 @@ function PierreFile({
         });
       }
     },
-    [file.lang, file.name, viewType],
+    [file.lang, file.name, viewType, splitLabels],
   );
   return (
     <section

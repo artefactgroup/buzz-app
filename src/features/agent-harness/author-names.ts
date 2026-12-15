@@ -2,6 +2,7 @@
 import type { AgentReads } from "../agents/reads";
 import type { EventData } from "../relay/events";
 import { messageAuthor } from "../relay/fold";
+import { relayedFromClaim } from "../relay/relayed-from";
 import type { AuthorNames } from "./turn-records";
 
 /** How long a turn waits for profiles before naming whom it can. */
@@ -20,7 +21,14 @@ export async function readAuthorNames(
   if (!reads || !names) return () => undefined;
   const pubkeys = [
     ...new Set(
-      messages.map((message) => messageAuthor(message, signingAuthority)),
+      // The agent a message names as relayed from, for its `relayed_from`.
+      messages.flatMap((message) => {
+        const agent = relayedFromClaim(message)?.agent;
+        return [
+          messageAuthor(message, signingAuthority),
+          ...(agent ? [agent] : []),
+        ];
+      }),
     ),
   ];
   if (pubkeys.length) {

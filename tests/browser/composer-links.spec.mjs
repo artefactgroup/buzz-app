@@ -42,7 +42,13 @@ test("editable composer renders links and mentions while preserving source and n
     );
     await page.mouse.move(0, 0);
     await expect(preview.getByRole("link")).toHaveCount(0);
-    await expect(preview.getByRole("button")).toHaveCount(0);
+    // No controls in the draft, except each recipient chip's pointer-only
+    // remove X (out of the tab order; Backspace is the keyboard path).
+    await expect(
+      preview
+        .getByRole("button")
+        .and(preview.locator(":not(.inline-chip-remove)")),
+    ).toHaveCount(0);
 
     // Select-all includes the full painted token, not only its text label.
     const initialSource = await input.evaluate((el) => el.value);

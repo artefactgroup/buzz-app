@@ -34,8 +34,11 @@ export function completionTarget(
     kind: "conversation",
     scope,
     channelId: work.channelId,
-    ...(work.thread ? { threadRootId: work.threadRootId } : {}),
     ...(messageId ? { messageId } : {}),
+    // A page may claim the thread, as it may a link to it.
+    ...(work.thread && messageId
+      ? { threadRootId: work.threadRootId, messageLink: "thread" as const }
+      : {}),
   };
 }
 

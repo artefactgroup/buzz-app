@@ -20,6 +20,7 @@ import {
   GitHubIssueIcon,
   GitCommitIcon,
   FolderSimpleIcon,
+  FileCodeIcon,
   GithubLogoIcon,
 } from "../../shared/design-system/icons/index";
 import type { PluginModule } from "../../plugins/api";
@@ -76,6 +77,9 @@ import { PullFiles } from "./PullFiles";
 import { PullConversation } from "./PullConversation";
 import { GitHubSettings } from "./GitHubSettings";
 import { openGitHubLinksInBuzz } from "./link-preference";
+import { openLinksInBrowser } from "../../features/browser/link-preference";
+import { CodeRailCard, CodePanel } from "./CodePreview";
+import { createCodeReader, parseCodeLink } from "./code";
 
 /** How often an open pull request panel reads GitHub again. */
 export const REFRESH_MS = PANEL_REFRESH_MS;
@@ -110,7 +114,9 @@ export const apply: PluginModule["apply"] = (ctx) => {
     ),
     deferUntilShown: true,
     matches: (target) =>
-      openGitHubLinksInBuzz() && !!parseGitHubReference(target),
+      !openLinksInBrowser() &&
+      openGitHubLinksInBuzz() &&
+      !!parseGitHubReference(target),
     component: (props: PanelProps) => {
       const channelId = props.context?.channelId;
       return (
@@ -151,7 +157,9 @@ export const apply: PluginModule["apply"] = (ctx) => {
   ctx.conversation.registerLink({
     id: "pull",
     title: "GitHub links",
-    matches: (url) => !!parseGitHubReference(url, { pullSubtargets: true }),
+    matches: (url) =>
+      !!parseGitHubReference(url, { pullSubtargets: true }) ||
+      !!parseCodeLink(url),
     // Links claims GitHub at the default band, 0, and a tie falls to the
     // contribution key; only a lower order makes this the GitHub renderer
     // whichever plugin registered first. Other GitHub pages stay with Links.
@@ -172,6 +180,33 @@ export const apply: PluginModule["apply"] = (ctx) => {
         pulls={pullsFor(session)}
       />
     ),
+  });
+  const code = createCodeReader(gh);
+  // A line link gets a card with its lines in the message's preview rail; a
+  // whole-file link only its label. Opening either shows the file in the
+  // panel.
+  ctx.conversation.registerLinkPreview({
+    id: "code",
+    title: "Code viewer",
+    matches: (url) => !!parseCodeLink(url)?.lines,
+    rail: true,
+    // Code is a picture of the thing, so it prefers the large slot.
+    sizes: () => ({ small: true, large: { aspect: 1.6 }, prefer: "large" }),
+    component: (props) => <CodeRailCard {...props} reader={code} />,
+  });
+  ctx.panels.register({
+    id: "code",
+    title: "File",
+    linkMenu: {
+      label: "Open file",
+      icon: () => <FileCodeIcon size={16} />,
+    },
+    deferUntilShown: true,
+    matches: (target) =>
+      !openLinksInBrowser() &&
+      openGitHubLinksInBuzz() &&
+      !!parseCodeLink(target),
+    component: (props: PanelProps) => <CodePanel {...props} reader={code} />,
   });
   ctx.conversation.registerChatMenu(({ session, channelId }) => (
     <SoloPullMenu
@@ -818,6 +853,32 @@ function ObjectPanel({
                             <span className={styles.deletions}>
                               −{value.deletions}
                             </span>
+                            {!!value.breakdown?.length && (
+                              <span className={styles.changeBreakdown}>
+                                {value.breakdown.map((entry, index) => (
+                                  <span
+                                    key={entry.label}
+                                    className={styles.changeBreakdownItem}
+                                  >
+                                    {index > 0 && (
+                                      <span
+                                        className={styles.changeBreakdownSep}
+                                        aria-hidden="true"
+                                      >
+                                        ·
+                                      </span>
+                                    )}
+                                    {entry.label}{" "}
+                                    <span className={styles.additions}>
+                                      +{entry.additions}
+                                    </span>{" "}
+                                    <span className={styles.deletions}>
+                                      −{entry.deletions}
+                                    </span>
+                                  </span>
+                                ))}
+                              </span>
+                            )}
                           </>
                         )}
                       </dd>

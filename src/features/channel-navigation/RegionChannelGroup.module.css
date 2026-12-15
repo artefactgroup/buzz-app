@@ -5,7 +5,7 @@
 
 @container solo-channel-group (max-width: 9rem) {
   .teamRow
-    [data-solo-channel-new-task]:not(
+    [data-solo-channel-create-action]:not(
       [data-has-metadata] *,
       [data-reserve-space] *:focus
     ) {
@@ -14,7 +14,7 @@
 }
 
 @container solo-channel-group (max-width: 12rem) {
-  .group [data-solo-channel-new-task]:not(:focus) {
+  .group [data-solo-channel-create-action]:not(:focus) {
     display: none;
   }
 
@@ -24,7 +24,7 @@
 }
 
 @media (hover: none) {
-  .group [data-solo-channel-new-task] {
+  .group [data-solo-channel-create-action] {
     display: none;
   }
 }
@@ -43,7 +43,7 @@
   padding-inline-end: var(--space-half);
 }
 
-/* A Team row heads its group: the row, its disclosure and task action share a
+/* A Team row heads its group: the row, its disclosure and create action share a
    line, with the group's content beneath. */
 .teamRow {
   display: grid;
@@ -60,7 +60,7 @@
 }
 
 @media (hover: hover) and (pointer: fine) {
-  /* The row keeps the full width: its disclosure and task action sit on it. */
+  /* The row keeps the full width: its disclosure and create action sit on it. */
   .teamRow {
     position: relative;
     grid-template-columns: minmax(0, 1fr);
@@ -70,7 +70,7 @@
     --team-row-accessory-hold: var(--sidebar-action-hover-duration, 0s);
   }
 
-  .teamRowSlot > [data-solo-channel-new-task] {
+  .teamRowSlot > [data-solo-channel-create-action] {
     position: absolute;
     z-index: 2;
     inset-block-start: calc(-1 * var(--space-half));
@@ -83,21 +83,21 @@
         background-color var(--duration-state) var(--easing-state),
         color var(--duration-state) var(--easing-state),
         opacity
-        var(--team-row-task-fade-duration, var(--team-row-accessory-hold, 0s))
+        var(--team-row-action-fade-duration, var(--team-row-accessory-hold, 0s))
         var(--easing-state);
     }
   }
 
-  /* New task follows Actions, as in group headings, so it keeps the edge and
-     Actions moves in beside it. Narrow rows hide New task: Actions stays put. */
+  /* The create action follows Actions, as in group headings, so it keeps the
+     edge and Actions moves in beside it. Narrow rows hide it: Actions stays put. */
   @container solo-channel-group (width > 9rem) {
     :where(.teamRow:has(> :first-child > [data-channel-row-action]))
       > .teamRowSlot
-      > [data-solo-channel-new-task] {
+      > [data-solo-channel-create-action] {
       inset-inline-end: var(--channel-row-fill-end, 0%);
     }
 
-    .teamRow:has(> .teamRowSlot > [data-solo-channel-new-task])
+    .teamRow:has(> .teamRowSlot > [data-solo-channel-create-action])
       > :first-child
       > [data-channel-row-action] {
       inset-inline-end: calc(
@@ -110,7 +110,9 @@
   /* On the row's pill the action darkens instead of gaining its own fill. */
   .teamRow
     > .teamRowSlot
-    > [data-solo-channel-new-task]:is(:hover, :active):not([data-disabled]) {
+    > [data-solo-channel-create-action]:is(:hover, :active):not(
+      [data-disabled]
+    ) {
     background: transparent;
     color: var(--text-navigation);
   }
@@ -157,8 +159,8 @@
     > .teamRowSlot > :not(.teamRowBody):hover,
     :focus-visible
   ) {
-    & > .teamRowSlot > [data-solo-channel-new-task] {
-      --team-row-task-fade-duration: 0s;
+    & > .teamRowSlot > [data-solo-channel-create-action] {
+      --team-row-action-fade-duration: 0s;
       opacity: 1;
     }
 
@@ -167,8 +169,25 @@
     }
   }
 
+  /* Clip the label immediately, even when only the portaled control is
+     hovered. The row publishes the clip, and the label rule below reads it.
+     This rule has no width or create-action condition: a change here also
+     restyles the row's own controls in WebKit, which misses the portaled
+     control's hover for the row's Actions button. */
+  .teamRow:has(
+    > :first-child:hover,
+    > [data-action-menu-open],
+    > .teamRowSlot > :not(.teamRowBody):hover,
+    :focus-visible
+  ) > :first-child:has(> [data-channel-row-action]) {
+    --team-row-label-clip: inset(
+      0 calc(var(--size-control-sm) + var(--space-1)) 0 0
+    );
+    --team-row-label-transition: none;
+  }
+
   @container solo-channel-group (width > 9rem) {
-    .teamRow:has(> .teamRowSlot > [data-solo-channel-new-task]) {
+    .teamRow:has(> .teamRowSlot > [data-solo-channel-create-action]) {
       /* Let the plus and ellipsis fade before restoring the title and badges. */
       & > :first-child [data-channel-id] {
         transition:
@@ -201,18 +220,28 @@
             transition: none;
           }
         }
+      }
 
-        /* Clip immediately, even when only the portaled control is hovered. */
-        /* biome-ignore lint/correctness/noUnknownPseudoClass: CSS Modules global selector. */
-        &:has(> [data-channel-row-action]) :global(.navigation-item-label) {
-          clip-path: inset(0 calc(var(--size-control-sm) + var(--space-1)) 0 0);
-          transition: none;
-        }
+      /* The label reads the row's state through the properties above. A state
+         :has() in this selector would make WebKit restyle every navigation
+         label in the sidebar on each focus move. At rest it keeps the channel
+         row's own values. The repeated class keeps the specificity of the state
+         rule, above the channel row's hover clip. */
+      & > :first-child:has(> [data-channel-row-action])
+      /* biome-ignore lint/correctness/noUnknownPseudoClass: CSS Modules global selector. */ :global(
+        .navigation-item-label.navigation-item-label.navigation-item-label.navigation-item-label
+      ) {
+        clip-path: var(--team-row-label-clip, none);
+        transition: var(
+          --team-row-label-transition,
+          clip-path var(--sidebar-action-hover-duration, 0s) step-end
+            allow-discrete
+        );
       }
     }
   }
 
-  .teamRow:has(
+  .teamRow:has(> .teamRowSlot > [data-solo-disclosure]):has(
       > :first-child:hover,
       > [data-action-menu-open],
       > .teamRowSlot > :not(.teamRowBody):hover,
@@ -272,7 +301,7 @@
 }
 
 /* The controls sit over their space, beside the row's button, not inside it.
-   They stack above the resting, invisible New task, which shares their place. */
+   They stack above the resting, invisible create action, which shares their place. */
 
 [data-channel-sidebar-row] > .controlSlot {
   position: absolute;

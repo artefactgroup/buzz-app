@@ -38,17 +38,15 @@ afterEach(() => {
 });
 
 async function fixture(subject = "account-a") {
+  const account = {
+    subject,
+    email: "a@example.com",
+    canUseRemoteAgents: true,
+    canUseBuilderlabDecisions: false,
+    canUseHostedTranscription: false,
+  };
   const session = createTestSession(
-    async () => ({
-      revision: "credential",
-      account: {
-        subject,
-        email: "a@example.com",
-        canUseRemoteAgents: true,
-        canUseBuilderlabDecisions: false,
-        canUseHostedTranscription: false,
-      },
-    }),
+    async () => ({ revision: "credential", account }),
     undefined,
     { request: (input) => host.request(input) },
   );
@@ -73,6 +71,7 @@ async function fixture(subject = "account-a") {
   const type = builderlabType(client, session, relay);
   if (!type.remote) throw new Error("Missing hosted adapter");
   return {
+    account,
     request,
     session,
     client,
@@ -518,4 +517,11 @@ it("refuses instructions the provider cannot take, and an agent it does not list
   await expect(h.remote.instructions?.get(edit)).rejects.toThrow(
     "Agent not found in this Builderlab account.",
   );
+});
+
+it("offers no attention session once the account loses remote agents in the same sign-in", async () => {
+  const h = await fixture();
+  expect(h.remote.attention?.session?.()).toBeDefined();
+  h.account.canUseRemoteAgents = false;
+  expect(h.remote.attention?.session?.()).toBeUndefined();
 });

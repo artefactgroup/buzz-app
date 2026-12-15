@@ -9,6 +9,7 @@ import {
   delivered,
   finished,
   HEARD_LIMIT,
+  heardAfter,
   heardOf,
   readCheckpoints,
   readWindow,
@@ -224,6 +225,53 @@ it("writes the agents whose streams changed, and no other", async () => {
   await writeCheckpoints(storage, { [a]: first }, saved);
   expect(storage.get(catchUpKey(id(11)))).toBeNull();
   expect(storage.get(catchUpKey(id(10)))).not.toBeNull();
+});
+
+it("saves the same text for the same progress however it was reached", async () => {
+  const c = streamKey(id(10), "watch/other");
+  const d = streamKey(id(11), "watch/other");
+  const heardAt = (n: number) => ({ created_at: 100 + n, id: id(n) });
+  const steps = [
+    { [c]: { through: 100 }, [a]: { through: 100 }, [b]: { through: 100 } },
+    // Moved in turn, as ticks and live events do.
+    {
+      [c]: { through: 100, heard: [heardAt(1)] },
+      [a]: { through: 105 },
+      [b]: { through: 100 },
+    },
+    {
+      [c]: { through: 100, heard: [heardAt(1), heardAt(2)] },
+      [a]: { through: 110 },
+      [b]: { through: 100 },
+      [d]: { through: 110 },
+    },
+    // Back to a state an earlier save held.
+    {
+      [c]: { through: 100, heard: [heardAt(1)] },
+      [a]: { through: 105 },
+      [d]: { through: 110 },
+    },
+  ];
+  const storage = memoryStorage();
+  let saved = {};
+  for (const step of steps) {
+    await writeCheckpoints(storage, step, saved);
+    saved = step;
+  }
+  const fresh = memoryStorage();
+  await writeCheckpoints(fresh, steps.at(-1) ?? {}, {});
+  for (const agent of [id(10), id(11)])
+    expect(storage.get(catchUpKey(agent))).toBe(fresh.get(catchUpKey(agent)));
+  expect(storage.get(catchUpKey(id(10)))).toBe(
+    JSON.stringify({
+      version: 1,
+      streams: {
+        [a]: { through: 105 },
+        [c]: { through: 100, heard: [heardAt(1)] },
+      },
+    }),
+  );
+  expect(readCheckpoints(storage)).toEqual(steps.at(-1));
 });
 
 it("serialises the same however many agents did not change", async () => {
@@ -485,4 +533,30 @@ it("lists what a cursor saved without an overlap passed, once a read with one go
   if (!again) throw new Error("no window");
   const done = finished(again, cut.heard, overlap);
   expect((await readWindow(all, done, 210, read))?.events ?? []).toEqual([]);
+});
+
+it("heardAfter matches heardOf at HEARD_LIMIT edges and equal-second id ties", () => {
+  const filled = heardOf(
+    { through: 100 },
+    Array.from({ length: HEARD_LIMIT - 1 }, (_, i) => ({
+      created_at: 200,
+      id: id(i + 1),
+    })),
+  );
+  // Equal created_at, higher id at HEARD_LIMIT - 1 (fast path).
+  const tieAfter = { created_at: 200, id: id(HEARD_LIMIT + 10) };
+  expect(heardAfter(filled, tieAfter)).toEqual(
+    heardOf(filled, [...(filled.heard ?? []), tieAfter]),
+  );
+  // Equal created_at, lower id at HEARD_LIMIT - 1 (fallback sort).
+  const tieBefore = { created_at: 200, id: id(0) };
+  expect(heardAfter(filled, tieBefore)).toEqual(
+    heardOf(filled, [...(filled.heard ?? []), tieBefore]),
+  );
+  // Reaching HEARD_LIMIT + 1 advances through via heardOf.
+  const full = heardAfter(filled, tieAfter);
+  const overflow = { created_at: 201, id: id(HEARD_LIMIT + 11) };
+  expect(heardAfter(full, overflow)).toEqual(
+    heardOf(full, [...(full.heard ?? []), overflow]),
+  );
 });

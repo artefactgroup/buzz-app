@@ -173,7 +173,7 @@ describe("attention records", () => {
         value: interest,
       }),
       content: JSON.stringify({
-        schema: "agent-attention/v2",
+        schema: "agent-attention/v3",
         slug: "interest/z",
         value: interest,
       }),
@@ -461,7 +461,7 @@ describe("one writer revision", () => {
     expect(tag(r.sent[2] as RelayEvent, "prev")).toBe(updated?.id);
   });
 
-  it("refuses a calendar timer, which v1 can't store, before publishing any change", async () => {
+  it("refuses to write a calendar timer, and reads one only as v2", async () => {
     const r = relay();
     const scheduled = {
       ...timer,
@@ -472,7 +472,10 @@ describe("one writer revision", () => {
       { slug: "interest/x", value: interest },
       { slug: "watch/cal", value: scheduled },
     ]);
-    await expect(write).rejects.toMatchObject({ code: "invalid" });
+    await expect(write).rejects.toMatchObject({
+      code: "invalid",
+      message: expect.stringMatching(/can't save calendar timers/),
+    });
     expect(r.sent).toHaveLength(0);
     // A calendar timer another writer stored as v1 is skipped, not run.
     const stored = sign({
@@ -494,6 +497,123 @@ describe("one writer revision", () => {
     expect(set.skipped["watch/cal"]?.problem).toBe(
       "Calendar timers are not part of agent-attention/v1",
     );
+    // Stored as v2, by a build that writes it, the same timer runs.
+    const v2 = sign({
+      ...revision({
+        channel,
+        d: await attentionD(channel, "watch/cal"),
+        slug: "watch/cal",
+        op: "create",
+        value: timer,
+      }),
+      content: JSON.stringify({
+        schema: "agent-attention/v2",
+        slug: "watch/cal",
+        value: scheduled,
+      }),
+    });
+    const read = await attentionSet(channel, [v2]);
+    expect(read.skipped).toEqual({});
+    expect(read.attention["watch/cal"]?.value).toEqual(
+      JSON.parse(JSON.stringify(scheduled)),
+    );
+  });
+
+  it("skips a v2 calendar timer whose time_zone is not an IANA name", async () => {
+    const d = await attentionD(channel, "watch/off");
+    const record = (time_zone: string) =>
+      sign({
+        ...revision({
+          channel,
+          d,
+          slug: "watch/off",
+          op: "create",
+          value: interest,
+        }),
+        content: JSON.stringify({
+          schema: "agent-attention/v2",
+          slug: "watch/off",
+          value: {
+            ...timer,
+            interval_secs: undefined,
+            schedule: { time: "09:00", time_zone },
+          },
+        }),
+      });
+    const off = await attentionSet(channel, [record("+05:30")]);
+    expect(off.skipped["watch/off"]?.problem).toMatch(/IANA time zone name/);
+    const named = await attentionSet(channel, [record("Asia/Kolkata")]);
+    expect(named.skipped).toEqual({});
+  });
+
+  it("skips a calendar timer whose first time has no date, and applies the rest", async () => {
+    const r = relay();
+    const store = async (slug: string, value: unknown) => {
+      const d = await attentionD(channel, slug);
+      r.heads.set(
+        d,
+        sign({
+          ...revision({ channel, d, slug, op: "create", value: interest }),
+          content: JSON.stringify({
+            schema: "agent-attention/v2",
+            slug,
+            value,
+          }),
+        }),
+      );
+    };
+    // Valid: NIP-AP lets armed_at reach the last second a Date holds, but the
+    // first 09:00 after it is past that.
+    await store("interest/x", interest);
+    await store("watch/far", {
+      ...timer,
+      interval_secs: undefined,
+      schedule: { time: "09:00", time_zone: "America/New_York" },
+      armed_at: 8_640_000_000_000 - 3600,
+    });
+    const set = await r.set();
+    expect(Object.keys(set.attention)).toEqual(["interest/x"]);
+    expect(set.skipped["watch/far"]?.problem).toMatch(/past the last date/);
+    // The set applies; before, setting the timer threw and none of it did.
+    expect(mirrored(blank, set).attention["interest/x"]).toBeDefined();
+    // And the skipped record can still be removed.
+    expect(
+      await publishChange(r.io, set, { slug: "watch/far", value: null }),
+    ).toBeNull();
+    expect((await r.set()).skipped).toEqual({});
+  });
+
+  it("says Remove only for a calendar timer that is already there", async () => {
+    const r = relay();
+    const scheduled = {
+      ...timer,
+      interval_secs: undefined,
+      schedule: { time: "09:00", time_zone: "America/New_York" },
+    } as AttentionValue;
+    const created = publishChanges(r.io, await r.set(), [
+      { slug: "watch/cal", value: scheduled },
+    ]);
+    await expect(created).rejects.toThrow(
+      /watch\/cal: This build can't save calendar timers in a community yet\.$/,
+    );
+    const set = await r.set();
+    const existing = {
+      ...set,
+      attention: {
+        ...set.attention,
+        "watch/cal": { slug: "watch/cal", value: scheduled, modifiedAt: 1 },
+      },
+    };
+    const edited = publishChanges(r.io, existing, [
+      {
+        slug: "watch/cal",
+        value: { ...scheduled, prompt: "Other" } as AttentionValue,
+      },
+    ]);
+    await expect(edited).rejects.toThrow(
+      /Remove it, or change it from a newer build\.$/,
+    );
+    expect(r.sent).toHaveLength(0);
   });
 
   it("fails a stale write with conflict and does not retry", async () => {

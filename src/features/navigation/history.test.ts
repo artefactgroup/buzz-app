@@ -73,3 +73,31 @@ it("closing one join leaves another opening over the same view", () => {
   history.back();
   expect(history.snapshot().current.id).toBe(first);
 });
+
+it("names the visit a dismissal leaves beneath the visits it retires", () => {
+  const opener: OpenTarget = {
+    version: 1,
+    kind: "page",
+    pluginId: "example.tasks",
+    pageId: "task",
+  };
+  const sheet = (messageId?: string): OpenTarget => ({
+    version: 1,
+    kind: "conversation",
+    scope: { viewer, communityOrigin: "https://relay.example" },
+    channelId: "alpha",
+    inline: "b".repeat(64),
+    ...(messageId ? { messageId } : {}),
+  });
+  const history = createMemoryHistory(page);
+  history.push(opener);
+  history.push(sheet());
+  history.push(sheet("c".repeat(64)));
+  const retired = (target: OpenTarget) =>
+    target.kind === "conversation" && target.inline !== undefined;
+  // Every visit of the sheet goes, so the page beneath them is left.
+  expect(history.beneath(retired)?.target).toEqual(opener);
+  history.dismiss(retired, opener);
+  expect(history.snapshot().current.target).toEqual(opener);
+  expect(history.snapshot().canGoForward).toBe(false);
+});

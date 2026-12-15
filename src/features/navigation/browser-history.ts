@@ -452,6 +452,27 @@ export function createBrowserHistory(host: Window): NavigationHistory {
       }
       publish();
     },
+    beneath(visits) {
+      // As dismiss names them: a copied opener only by its ID.
+      const observed = [...known].filter(([index]) => !copied.has(index));
+      const closes = dismissalOf(
+        observed.map(([, entry]) => entry),
+        visits,
+      );
+      for (
+        let next = adjacent(stamp.index, -1);
+        next !== -1;
+        next = adjacent(next, -1)
+      ) {
+        const entry = known.get(next);
+        if (!entry) return undefined;
+        const closing = copied.has(next)
+          ? typeof visits !== "function" && visits.includes(entry.id)
+          : closes(entry);
+        if (!closing) return entry;
+      }
+      return undefined;
+    },
     back() {
       const next = adjacent(stamp.index, -1);
       if (!disposed && next !== -1) host.history.go(next - stamp.index);

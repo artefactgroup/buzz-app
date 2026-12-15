@@ -2,10 +2,27 @@ type Point = { x: number; y: number };
 type Hover = {
   row: HTMLElement;
   bar: HTMLElement;
+  scope?(): Element | null;
   hit(target: EventTarget | null): boolean;
   retain(target: EventTarget | null, point: Point): boolean;
   changed(hovered: boolean): void;
 };
+
+/** Native histories mark their scroller; embedded rows can live in any page. */
+export function messageActionScroller(row: HTMLElement): HTMLElement | null {
+  const marked = row.closest<HTMLElement>("[data-message-scroller]");
+  if (marked) return marked;
+  const documentScroller = row.ownerDocument.scrollingElement;
+  for (let node = row.parentElement; node; node = node.parentElement) {
+    if (node === documentScroller || node === row.ownerDocument.body) continue;
+    if (
+      /^(auto|scroll|overlay)$/.test(getComputedStyle(node).overflowY) &&
+      node.scrollHeight - node.clientHeight > 1
+    )
+      return node;
+  }
+  return null;
+}
 
 // Travel may cross another message, but resting there must select that message.
 export const MESSAGE_ACTION_TRAVEL_IDLE_MS = 150;
@@ -120,6 +137,7 @@ function hoverOwner(document: Document) {
       return;
     }
     const scope =
+      current?.scope?.() ??
       current?.row.closest("[data-message-scroller]") ??
       current?.row.closest("[data-message-id]")?.parentElement ??
       current?.row.parentElement;

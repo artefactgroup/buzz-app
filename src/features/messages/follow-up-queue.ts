@@ -258,8 +258,33 @@ function createQueue(session: RelaySession) {
     emit();
     return true;
   }
+  /** Releases of the foreground holds on conversations with queued work. */
+  const foreground = new Map<string, () => void>();
+  /** A queued send leaves as soon as its agent finishes, so the conversations
+   * it waits on hear live evidence at once, as shown ones do. */
+  function holdForeground() {
+    const waiting = new Set(
+      stop
+        ? [
+            ...waits.keys(),
+            ...handoffs.keys(),
+            ...entries.map((entry) => entry.channelId),
+          ]
+        : [],
+    );
+    for (const [channelId, release] of foreground)
+      if (!waiting.has(channelId)) {
+        release();
+        foreground.delete(channelId);
+      }
+    for (const channelId of waiting)
+      if (!foreground.has(channelId)) {
+        const release = session.foreground?.(channelId);
+        if (release) foreground.set(channelId, release);
+      }
+  }
   function watch() {
-    if (stop) return;
+    if (stop) return holdForeground();
     activating = true;
     const unsubscribe = session.agentActivity.subscribe(pump);
     const deactivate = session.agentActivity.activate();
@@ -359,6 +384,7 @@ function createQueue(session: RelaySession) {
       deactivate();
     };
     activating = false;
+    holdForeground();
   }
   function waitForMessage(
     entry: Pick<Entry, "channelId" | "recipients">,
@@ -730,6 +756,7 @@ function createQueue(session: RelaySession) {
       stop = undefined;
       dispose?.();
     }
+    holdForeground();
   }
   async function remove(id: string, locked = false) {
     const entry = entries.find((item) => item.id === id);

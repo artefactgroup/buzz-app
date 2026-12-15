@@ -1,7 +1,12 @@
 import type { ChannelMessage } from "../relay/contracts";
+import { isThreadTitleLine } from "./thread-title-line";
+
+const foldsAsActivity = (row: ChannelMessage) =>
+  row.audience === "agents" && !row.membership && !isThreadTitleLine(row);
 
 /** Only consecutive agent-only messages on one local day fold together.
- * Human messages, public agent replies and membership notices stay visible. */
+ * Human messages, public agent replies, membership notices and thread titles
+ * stay visible. */
 export function activityRuns(
   rows: readonly ChannelMessage[],
   requests?: ReadonlyMap<string, string>,
@@ -10,7 +15,7 @@ export function activityRuns(
   let group: ChannelMessage[] | undefined;
   let previous: ChannelMessage | undefined;
   for (const row of rows) {
-    if (row.audience !== "agents" || row.membership) {
+    if (!foldsAsActivity(row)) {
       group = undefined;
     } else {
       if (

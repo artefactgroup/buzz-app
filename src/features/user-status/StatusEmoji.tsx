@@ -51,7 +51,7 @@ export function StatusEmoji({
   const code = /^:([^:\s]+):$/.exec(value)?.[1];
   const [failed, setFailed] = useState<readonly string[]>([]);
   const usable = (original: string | undefined) => {
-    const source = original ? session.media(original) : undefined;
+    const source = original ? session.media(original, "emoji") : undefined;
     return source && !failed.includes(source) ? source : undefined;
   };
   // An unloadable event URL falls back to the catalog, like a two-value status.

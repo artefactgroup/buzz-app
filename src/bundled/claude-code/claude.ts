@@ -1,3 +1,4 @@
+import { LineBuffer } from "../../shared/line-buffer";
 import {
   isTextSource,
   snapshotJSON,
@@ -255,7 +256,7 @@ export class ClaudeProcess {
   /** The model the session reported when it began. */
   private reported: string | undefined;
   private waiters: ((settled: Settled) => void)[] = [];
-  private buffer = "";
+  private readonly stdout = new LineBuffer();
   private stderr = "";
   private lastError: string | undefined;
   /** A `/compact` was sent: its failure fails the turn, unlike an automatic
@@ -1084,12 +1085,8 @@ export class ClaudeProcess {
     this.stderr = (this.stderr + data).slice(-STDERR_LIMIT);
   }
   private read(data: string) {
-    this.buffer += data;
-    let newline = this.buffer.indexOf("\n");
-    while (newline >= 0) {
-      const line = this.buffer.slice(0, newline).trim();
-      this.buffer = this.buffer.slice(newline + 1);
-      newline = this.buffer.indexOf("\n");
+    for (const raw of this.stdout.lines(data)) {
+      const line = raw.trim();
       if (!line) continue;
       let message: Message;
       try {

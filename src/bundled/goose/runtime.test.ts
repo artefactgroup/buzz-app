@@ -3169,6 +3169,26 @@ it.each([
   }
 });
 
+it("marks a turn its provider has no model for, so its owner can pick another", async () => {
+  const f = setup({
+    wrap: failing("session/prompt", {
+      code: -32603,
+      message: "Internal error",
+      data: "Request failed: Resource not found (404) at https://example.test/serving-endpoints: 'databricks-retired-model' does not exist.",
+    }),
+  });
+  try {
+    await f.deliver(message("1", "@Gander hi"));
+    await vi.waitFor(() => expect(f.published).toHaveLength(1));
+    expect(f.published[0]?.tags).toContainEqual([
+      "buzz:model-unavailable",
+      "databricks-retired-model",
+    ]);
+  } finally {
+    f.runtime.dispose();
+  }
+});
+
 it("waits for the community before it routes a mention, a workflow's or its owner's", async () => {
   const relay = keypair();
   const f = setup({ workflowAuthority: relay.pubkey });
@@ -5859,6 +5879,177 @@ describe("goose turns through the agent gateway", () => {
       // Its goose and Buzz tools' server are gone with it.
       await expect(call()).rejects.toThrow("No Buzz MCP server");
       expect(write).toHaveBeenCalledTimes(1);
+    } finally {
+      f.runtime.dispose();
+    }
+  });
+
+  it("opens a turn at the revision its route moved on to before it opened, unless that leaves goose out", async () => {
+    // As while the app starts after a reload: the turn was dispatched at
+    // revision 2, and its route has moved on by the time it opens.
+    let route: GatewayRoute = { ...enabled, revision: 3 };
+    const g = gateway();
+    const forwarding = new GatewayForwarding(
+      { id: "buzz.goose", revision: "r1" },
+      { upstream: "goose", native: "goose" },
+      async () => ({ lists: ["", ""], proxied: false }),
+      g.native,
+      {
+        routeFor: () => route,
+        routeForTurn: async () => route,
+        subscribeRoute: () => () => {},
+      },
+    );
+    const f = setup({ forwarding, provider: "databricks" });
+    try {
+      await f.deliver(root, dispatched());
+      await vi.waitFor(() => expect(g.calls).toContain("close 1"));
+      expect(g.opens.map((open) => open.routeRevision)).toEqual([3]);
+      expect(f.fake.geese[0]?.turns).toHaveLength(1);
+      expect(f.published.map((event) => event.content)).not.toContainEqual(
+        expect.stringContaining("couldn't finish"),
+      );
+      // A route that moved on to one leaving goose out still fails the
+      // turn, before any goose starts.
+      route = { ...enabled, revision: 4, harnesses: ["codex"] };
+      await f.deliver(message("2", "Again"), dispatched());
+      await vi.waitFor(() =>
+        expect(f.published.map((event) => event.content)).toContainEqual(
+          expect.stringContaining("gateway access changed"),
+        ),
+      );
+      expect(g.opens).toHaveLength(1);
+      expect(f.fake.geese).toHaveLength(1);
+    } finally {
+      f.runtime.dispose();
+    }
+  });
+
+  it("closes a generation its route moved on from while it opened, and opens the turn at the new revision", async () => {
+    let route: GatewayRoute = enabled;
+    const listeners = new Set<() => void>();
+    const g = gateway();
+    const native: ForwardNative = {
+      ...g.native,
+      open: async (owner, options) => {
+        const opened = await g.native.open(owner, options);
+        if (route.revision === enabled.revision) {
+          route = { ...enabled, revision: 3 };
+          for (const listener of listeners) listener();
+        }
+        return opened;
+      },
+    };
+    const forwarding = new GatewayForwarding(
+      { id: "buzz.goose", revision: "r1" },
+      { upstream: "goose", native: "goose" },
+      async () => ({ lists: ["", ""], proxied: false }),
+      native,
+      {
+        routeFor: () => route,
+        routeForTurn: async () => route,
+        subscribeRoute: (_key, listener) => {
+          listeners.add(listener);
+          return () => listeners.delete(listener);
+        },
+      },
+    );
+    const f = setup({ forwarding, provider: "databricks" });
+    try {
+      await f.deliver(root, dispatched());
+      await vi.waitFor(() => expect(g.calls).toContain("close 2"));
+      expect(g.opens.map((open) => open.routeRevision)).toEqual([2, 3]);
+      // The revoked generation is closed before the turn runs on the next.
+      expect(g.calls.indexOf("close 1")).toBeLessThan(
+        g.calls.findIndex((call) => call.startsWith("associate 2")),
+      );
+      expect(g.calls).not.toContainEqual(expect.stringMatching(/^associate 1/));
+      expect(f.fake.geese).toHaveLength(1);
+    } finally {
+      f.runtime.dispose();
+    }
+  });
+
+  it("waits out a reload in place before reopening at the route its new session gets, and never for another identity", async () => {
+    // Cmd+R reloads the community in place: its session is cleared, so the
+    // route is pending with no access check in flight until the new one.
+    let route: GatewayRoute = {
+      kind: "blocked",
+      revision: 3,
+      gatewayOrigin: "https://gateway.example",
+      reason: "readiness_pending",
+      message: "Gateway pending",
+    };
+    let next: GatewayRoute = { ...enabled, revision: 4 };
+    const g = gateway();
+    const forwarding = new GatewayForwarding(
+      { id: "buzz.goose", revision: "r1" },
+      { upstream: "goose", native: "goose" },
+      async () => ({ lists: ["", ""], proxied: false }),
+      g.native,
+      {
+        routeFor: () => route,
+        routeForTurn: async () => route,
+        subscribeRoute: () => () => {},
+      },
+    );
+    const f = setup({ forwarding, provider: "databricks" });
+    const settle = vi.fn(async () => {
+      route = next;
+      return true;
+    });
+    Object.assign(f.agent, { settle });
+    try {
+      await f.deliver(root, dispatched());
+      await vi.waitFor(() => expect(g.calls).toContain("close 1"));
+      expect(settle).toHaveBeenCalledWith(expect.any(AbortSignal), true);
+      expect(g.opens.map((open) => open.routeRevision)).toEqual([4]);
+      expect(f.fake.geese).toHaveLength(1);
+      // A new session for another identity never takes the turn.
+      route = { ...enabled, revision: 5 };
+      next = {
+        ...enabled,
+        revision: 6,
+        identity: { ...identity, human_pubkey: "b".repeat(64) },
+      };
+      await f.deliver(message("2", "Again"), dispatched());
+      await vi.waitFor(() =>
+        expect(f.published.map((event) => event.content)).toContainEqual(
+          expect.stringContaining("gateway access changed"),
+        ),
+      );
+      expect(g.opens).toHaveLength(1);
+      expect(f.fake.geese).toHaveLength(1);
+    } finally {
+      f.runtime.dispose();
+    }
+  });
+
+  it("fails a turn whose route keeps moving before its generation opens", async () => {
+    let route: GatewayRoute = enabled;
+    const g = gateway();
+    const read = () => (route = { ...enabled, revision: route.revision + 1 });
+    const forwarding = new GatewayForwarding(
+      { id: "buzz.goose", revision: "r1" },
+      { upstream: "goose", native: "goose" },
+      async () => ({ lists: ["", ""], proxied: false }),
+      g.native,
+      {
+        routeFor: read,
+        routeForTurn: async () => read(),
+        subscribeRoute: () => () => {},
+      },
+    );
+    const f = setup({ forwarding, provider: "databricks" });
+    try {
+      await f.deliver(root, dispatched());
+      await vi.waitFor(() =>
+        expect(f.published.map((event) => event.content)).toContainEqual(
+          expect.stringContaining("gateway access changed"),
+        ),
+      );
+      expect(g.opens).toHaveLength(0);
+      expect(f.fake.geese).toHaveLength(0);
     } finally {
       f.runtime.dispose();
     }

@@ -223,6 +223,26 @@ it("caps rich edits at the decoder ceiling while preserving the source budget", 
   expect(h.change).toHaveBeenLastCalledWith(`${accepted}\n\nRaw source`);
 });
 
+it("lists every whole paragraph or line a document selection touches", () => {
+  const h = mount({}, { initialValue: "Alpha one\\\nBeta two\n\nGamma" });
+  const input = screen.getByRole("textbox", {
+    name: "Document body",
+  }) as ComposerInputElement;
+  act(() => {
+    input.focus();
+    input.setSelectionRange(3, 21);
+    input.toggleFormat("bullet_list");
+  });
+  expect(h.change).toHaveBeenLastCalledWith("- Alpha one\n- Beta two\n- Gamma");
+  act(() => {
+    input.setSelectionRange(12, 13);
+    input.toggleFormat("bullet_list");
+  });
+  expect(h.change).toHaveBeenLastCalledWith(
+    "- Alpha one\n\nBeta two\n\n- Gamma",
+  );
+});
+
 it("keeps quoted paragraphs when editing outside their quote", () => {
   const h = mount(
     {},

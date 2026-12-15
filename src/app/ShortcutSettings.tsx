@@ -6,6 +6,7 @@ import { SwitchPreferenceRow } from "../shared/design-system/ui/SwitchPreference
 import { Header, InlineHeader } from "../shared/design-system/ui/Header";
 import {
   Fragment,
+  useCallback,
   useEffect,
   useId,
   useRef,
@@ -196,10 +197,15 @@ function useShortcutGroups({
   desktop?: boolean;
   apple?: boolean;
 }) {
-  const host = useSyncExternalStore(
-    shortcuts.hostSubscribe,
-    shortcuts.hostSnapshot,
+  const subscribeHost = useCallback(
+    (listener: () => void) => shortcuts.hostSubscribe(listener),
+    [shortcuts],
   );
+  const getHostSnapshot = useCallback(
+    () => shortcuts.hostSnapshot(),
+    [shortcuts],
+  );
+  const host = useSyncExternalStore(subscribeHost, getHostSnapshot);
   const contributed = useSyncExternalStore(
     shortcuts.subscribe,
     shortcuts.snapshot,

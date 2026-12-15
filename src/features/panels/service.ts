@@ -109,7 +109,8 @@ export type Panel = Readonly<{
   }>;
   /**
    * Channel launchers default to the bottom drawer; side reuses the companion
-   * column; tab opens a tab in the channel's side pane beside its threads.
+   * column; tab uses the channel's side pane unless placement opens the panel
+   * inline.
    */
   channelPlacement?: "bottom" | "side" | "tab";
   /** Tabs opened from links stay until closed, like a channel tool's, instead
@@ -119,8 +120,8 @@ export type Panel = Readonly<{
   addressable?: true;
   /**
    * False keeps it a tab when the viewer opens things inline. A dialog
-   * unmounts on Back and Close, so a panel with a live lifetime (a call, an
-   * editor, a running app) stays a tab until that lifetime survives it.
+   * unmounts on Back and Close. Use false for panels that must stay mounted
+   * when their view closes, such as a call or a running app.
    */
   inline?: false;
   /** Mount tab content on first selection, then retain it for the workspace visit.

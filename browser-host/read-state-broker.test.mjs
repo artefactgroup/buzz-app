@@ -1,5 +1,5 @@
 import { brokerSocket, openBrokerSocket } from "../tests/broker-socket.mjs";
-import { createServer } from "node:http";
+import { createServer, request } from "node:http";
 import { createHash } from "node:crypto";
 import { afterEach, expect, it } from "vitest";
 import {
@@ -139,6 +139,8 @@ async function harness(discovered = true) {
   const base = `http://127.0.0.1:${server.address().port}`;
   const transport = await connectBrokerTransport(base);
   const requests = createRelayReader(transport);
+  const arrival = () =>
+    new Promise((resolve) => server.once("request", resolve));
   disposals.push(() => requests.dispose());
   return {
     key,
@@ -150,6 +152,28 @@ async function harness(discovered = true) {
     },
     reader: requests.reader,
     calls,
+    /** Resolves once the broker has taken the next request. */
+    arrival,
+    /** Starts an upload the broker is left reading until `finish` is called. */
+    async heldPost(route, value) {
+      const bytes = Buffer.from(JSON.stringify(value));
+      const arrived = arrival();
+      const client = request(`${base}/api/relay/${route}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+      });
+      const status = new Promise((resolve, reject) =>
+        client
+          .once("response", (res) => resolve(res.resume().statusCode))
+          .once("error", reject),
+      );
+      client.write(bytes.subarray(0, -1));
+      await arrived;
+      return () => {
+        client.end(bytes.subarray(-1));
+        return status;
+      };
+    },
     envelope(events = []) {
       return {
         read_state_snapshot: 1,
@@ -190,6 +214,17 @@ it("real broker discovery -> reader snapshot and scoped encrypted signing/public
   expect(await h.transport.readState.decode([event], signal)).toEqual([
     { eventId: event.id, blob },
   ]);
+  // The app starts more decodes at once than the broker reads at a time, so a
+  // decode that finds every slot taken waits for one.
+  const held = [
+    await h.heldPost("read-state-decode", [event]),
+    await h.heldPost("thread-follows-decode", []),
+  ];
+  const arrived = h.arrival();
+  const waiting = h.transport.readState.decode([event], signal);
+  await arrived;
+  expect(await Promise.all(held.map((finish) => finish()))).toEqual([200, 200]);
+  expect(await waiting).toEqual([{ eventId: event.id, blob }]);
   await h.start();
   // A policy refusal is a definite rejection, never a send to repeat.
   h.refuseNext("blocked: writes are fenced");

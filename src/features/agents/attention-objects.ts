@@ -12,6 +12,7 @@ import {
   timerState,
   validateObject,
   watchSlug,
+  zoneProblem,
   type AttentionValue,
   type EventWatch,
   type Interest,
@@ -317,9 +318,17 @@ export async function checkedWrite(
       "invalid-operation",
       "Every write needs the expected_state of a show",
     );
-  const problem = value && validateObject(slug, value);
-  if (problem) throw new AttentionError("invalid", problem);
   const was = record.attention[slug]?.value;
+  // A zone Stable stored locally stays editable; the agent cannot set a new one.
+  const zone = (v: unknown) =>
+    (v as TimerWatch | undefined)?.schedule?.time_zone;
+  const problem =
+    value &&
+    (validateObject(slug, value) ??
+      (zone(value) !== undefined && zone(value) === zone(was)
+        ? undefined
+        : zoneProblem(value)));
+  if (problem) throw new AttentionError("invalid", problem);
   // An interval the owner set stays editable; the agent cannot set a new one.
   if (
     value?.type === "timer" &&

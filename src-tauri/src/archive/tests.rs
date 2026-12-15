@@ -4,7 +4,7 @@ use nostr::{
     key::{PublicKey, SecretKey},
     nips::nip44,
 };
-use secp256k1::{Keypair, Secp256k1};
+use secp256k1::{schnorr, Keypair};
 use sha2::{Digest, Sha256};
 
 pub(crate) fn envelope(viewer: &str, kind: u16, serial: u64) -> AgentEvent {
@@ -16,10 +16,7 @@ pub(crate) fn envelope(viewer: &str, kind: u16, serial: u64) -> AgentEvent {
 }
 pub(crate) fn envelope_at(viewer: &str, kind: u16, serial: u64, created: u64) -> AgentEvent {
     let secret = [2; 32];
-    let pair = Keypair::from_secret_key(
-        &Secp256k1::signing_only(),
-        &secp256k1::SecretKey::from_byte_array(secret).unwrap(),
-    );
+    let pair = Keypair::from_secret_key(&secp256k1::SecretKey::from_secret_bytes(secret).unwrap());
     let agent = pair.x_only_public_key().0.to_string();
     let conversation = nip44::v2::ConversationKey::derive(
         &SecretKey::from_slice(&secret).unwrap(),
@@ -41,16 +38,13 @@ pub(crate) fn envelope_at(viewer: &str, kind: u16, serial: u64, created: u64) ->
     let hash = Sha256::digest(
         serde_json::to_vec(&json!([0, agent, created, kind, tags, content])).unwrap(),
     );
-    serde_json::from_value(json!({"id":format!("{hash:x}"),"pubkey":agent,"sig":Secp256k1::signing_only().sign_schnorr_no_aux_rand(&hash,&pair).to_string(),"created_at":created,"kind":kind,"tags":tags,"content":content})).unwrap()
+    serde_json::from_value(json!({"id":hex::encode(hash),"pubkey":agent,"sig":schnorr::sign_no_aux_rand(&hash,&pair).to_string(),"created_at":created,"kind":kind,"tags":tags,"content":content})).unwrap()
 }
 fn viewer() -> String {
-    Keypair::from_secret_key(
-        &Secp256k1::signing_only(),
-        &secp256k1::SecretKey::from_byte_array([1; 32]).unwrap(),
-    )
-    .x_only_public_key()
-    .0
-    .to_string()
+    Keypair::from_secret_key(&secp256k1::SecretKey::from_secret_bytes([1; 32]).unwrap())
+        .x_only_public_key()
+        .0
+        .to_string()
 }
 #[test]
 fn storage_partition_dedup_policy_paging_and_shrinking() {

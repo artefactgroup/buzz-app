@@ -17,6 +17,7 @@ export function VideoReviewReactions({
   mediaTargetUrl,
   videoRef,
   extensions,
+  onSend,
 }: {
   session: RelaySession;
   scope: string;
@@ -26,6 +27,7 @@ export function VideoReviewReactions({
   mediaTargetUrl: string;
   videoRef: RefObject<HTMLVideoElement | null>;
   extensions?: ConversationExtensions | undefined;
+  onSend?: (() => void) | undefined;
 }) {
   const channels = useSyncExternalStore(
     session.channels.subscribeList,
@@ -54,6 +56,7 @@ export function VideoReviewReactions({
         {},
         mediaTargetUrl,
       );
+      onSend?.();
       setError(undefined);
       return true;
     } catch (reason) {

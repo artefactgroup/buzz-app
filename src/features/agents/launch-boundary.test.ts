@@ -214,11 +214,24 @@ async function setup<Config>(
   heads: [Subject, RelayEvent][],
   binding: ConfigBinding,
   initialMessages: RelayEvent[] = [],
-  prepare?: (storage: AgentStore) => unknown,
+  prepare?: (
+    storage: AgentStore,
+    native: ReturnType<typeof fakeNative>,
+  ) => unknown,
 ) {
   const storage = memoryStorage();
   seed(storage, heads);
-  await prepare?.(storage);
+  const native = fakeNative([
+    {
+      pubkey: agentKey.pubkey,
+      name: typeId,
+      owner: owner.pubkey,
+      relay: "wss://relay.example.test",
+      type: `buzz/${typeId}`,
+      deleted: false,
+    },
+  ]);
+  await prepare?.(storage, native);
   const counted = countedTransport([
     metadata(relayKey, channel, "general", undefined, [["t", "stream"]]),
     roster(relayKey, channel, [owner.pubkey, agentKey.pubkey]),
@@ -249,16 +262,6 @@ async function setup<Config>(
     subscribe: () => () => {},
     open: () => relayData,
   } as unknown as AgentCommunities;
-  const native = fakeNative([
-    {
-      pubkey: agentKey.pubkey,
-      name: typeId,
-      owner: owner.pubkey,
-      relay: "wss://relay.example.test",
-      type: `buzz/${typeId}`,
-      deleted: false,
-    },
-  ]);
   const ctx = new Context();
   ctx.provide("pluginStatus", {
     isActive: () => true,
@@ -990,7 +993,7 @@ async function agentOnlyDm({
 }
 
 async function gooseSetup(
-  prepare?: (storage: AgentStore) => unknown,
+  prepare?: Parameters<typeof setup>[6],
   initialMessages: RelayEvent[] = [],
 ) {
   const { goose, host } = gooseHost();
@@ -1227,6 +1230,34 @@ it.each([
     expect(f.deliveries).toHaveLength(1);
   },
 );
+
+it("reads no private mentions for an agent another copy of the app holds", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  const f = await gooseSetup();
+  f.native.claim.mockResolvedValue(false);
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  await vi.advanceTimersByTimeAsync(100_000);
+  expect(warn).not.toHaveBeenCalledWith(
+    expect.stringContaining("could not catch up its private mentions"),
+    expect.any(Error),
+  );
+});
+
+it("catches up a private mention sent before this copy takes the agent over", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  let held = false;
+  const f = await gooseSetup((_, native) => {
+    native.claim.mockImplementation(async () => held);
+  });
+  await vi.advanceTimersByTimeAsync(50_000);
+  const dm = await agentOnlyDm({ at: Math.floor(Date.now() / 1000) });
+  f.native.query.mockImplementation(dm.query);
+  await vi.advanceTimersByTimeAsync(50_000);
+  expect(f.deliveries).toHaveLength(0);
+  held = true;
+  await vi.advanceTimersByTimeAsync(100_000);
+  expect(f.deliveries).toHaveLength(1);
+});
 
 it("keeps the owner's mention catch-up going while the agent's own reads fail", async () => {
   vi.useFakeTimers({ shouldAdvanceTime: true });

@@ -4,6 +4,7 @@ import { ToastProvider } from "../../src/shared/design-system/ui/Toast";
 import { StrictMode, useEffect, useState, useSyncExternalStore } from "react";
 import { createRoot } from "react-dom/client";
 import { PluginRuntime } from "../../src/plugins/runtime";
+import type { PluginModule } from "../../src/plugins/api";
 import { ConversationService } from "../../src/features/conversation/service";
 import * as voiceNotes from "../../src/bundled/voice-notes";
 import { createRelaySession } from "../../src/features/relay/session";
@@ -24,12 +25,15 @@ import {
 } from "../../src/features/relay/attachments";
 import { PublishRejected } from "../../src/features/relay/outbox";
 import { attachmentDraft } from "../../src/features/messages/attachment-draft";
+import { SmallCard } from "../../src/features/messages/SmallCard";
 import "../../src/shared/styles/globals.css";
 
 const viewer = keypair(),
   authority = keypair();
 const root = new Context();
-const runtime = new PluginRuntime(root, async () => voiceNotes);
+const runtime = new PluginRuntime(root, async ({ manifest }) =>
+  manifest.id === pages.manifest.id ? pagesModule : voiceNotes,
+);
 const conversation = new ConversationService(root);
 const plugin = {
   manifest: {
@@ -42,6 +46,32 @@ const plugin = {
   revision: "one",
   previous: null,
   error: null,
+};
+// A draft's link card, which shares the composer's row with its attachments.
+// Toggling Voice Notes leaves it installed.
+const pages = {
+  ...plugin,
+  manifest: { id: "fixture.pages", name: "Pages", apiVersion: 1 as const },
+};
+const pagesModule: PluginModule = {
+  inject: ["conversation"],
+  apply: (ctx) => {
+    ctx.conversation.registerLinkPreview({
+      id: "page",
+      title: "Page",
+      drafts: true,
+      rail: true,
+      matches: (url) => url.startsWith("https://pages.example/"),
+      component: ({ url, open }) => (
+        <SmallCard
+          url={url}
+          open={open}
+          title="Example page"
+          caption="pages.example"
+        />
+      ),
+    });
+  },
 };
 const wav = encodeVoiceNoteWav(
   [Float32Array.from({ length: 72000 }, (_, n) => Math.sin(n / 12) * 0.25)],
@@ -160,14 +190,15 @@ const owner = createRelaySession(
 );
 owner.session.channels.ensureList();
 owner.session.channels.ensure("general");
-runtime.reconcile([plugin]);
+runtime.reconcile([plugin, pages]);
 Object.assign(window, {
   voiceFixture: {
     report,
     media: (url: string) => urls.get(url),
     attachmentDraft: (key: string, channelId: string) =>
       attachmentDraft(owner.session, key, channelId),
-    toggle: (enabled: boolean) => runtime.reconcile(enabled ? [plugin] : []),
+    toggle: (enabled: boolean) =>
+      runtime.reconcile(enabled ? [plugin, pages] : [pages]),
   },
 });
 function Preview() {
@@ -206,7 +237,7 @@ function Preview() {
           type="button"
           onClick={() => {
             setEnabled(!enabled);
-            runtime.reconcile(!enabled ? [plugin] : []);
+            runtime.reconcile(!enabled ? [plugin, pages] : [pages]);
           }}
         >
           {enabled ? "Disable" : "Enable"} Voice Notes

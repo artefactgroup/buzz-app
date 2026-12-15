@@ -252,9 +252,14 @@ it("publishes a differing profile, confirms it by readback, then saves the membe
     "setItem",
   ]);
   // Local time is shared by default from the first publication.
-  expect(publishProfile).toHaveBeenCalledWith(community, next, {
-    tz: new Intl.DateTimeFormat().resolvedOptions().timeZone,
-  });
+  expect(publishProfile).toHaveBeenCalledWith(
+    community,
+    next,
+    { tz: new Intl.DateTimeFormat().resolvedOptions().timeZone },
+    undefined,
+    undefined,
+    false,
+  );
   expect(service.joined).toHaveBeenCalledWith(
     { id: community, name: "relay.example.com" },
     next,
@@ -310,6 +315,23 @@ it("neither saves the membership nor clears the journal once fenced", async () =
   expect(inspectProfile).toHaveBeenCalledTimes(1);
   expect(service.joined).not.toHaveBeenCalled();
   expect(entries()).toHaveLength(1);
+});
+
+it("reads the head at submit without a journal and keeps its protection", async () => {
+  const service = communities();
+  vi.mocked(inspectProfile).mockResolvedValueOnce({
+    ...held({ name: "Ada", picture: "" }),
+    protected: true,
+  } as Awaited<ReturnType<typeof inspectProfile>>);
+  await completeJoin({
+    community,
+    membership: { id: community, name: "relay.example.com" },
+    found: none,
+    publish: { name: "Ada Lovelace", picture: "", about: "" },
+    communities: service,
+    current: () => true,
+  }).catch(() => undefined);
+  expect(vi.mocked(publishProfile).mock.calls[0]?.[5]).toBe(true);
 });
 
 it("saves the membership with the relay's profile and finishes the admission entry when nothing is published", async () => {

@@ -13,6 +13,16 @@ export const checkedHandle = (profile: Profile | undefined) =>
     ? profile.verified.username
     : undefined;
 
+/** The names the relay verified for a person on a completed check. */
+export const checkedNames = (profile: Profile | undefined) => {
+  const checked = profile?.verified;
+  return checked?.status === "checked"
+    ? [checked.displayName, checked.fullName, checked.username].filter(
+        (name): name is string => !!name,
+      )
+    : [];
+};
+
 /** The names a person's signed prose mention binds by: their shown name and,
  * when verified, their verified names and username, so prose written under
  * either name preference, or by an agent tagging their handle, stays a
@@ -62,6 +72,17 @@ export function profileMentionParts(
   // Every username these people go by, checked or not: a hyphen continues a
   // username, so none of them names anyone when one follows it.
   const usernames = new Set<string>();
+  // Names the relay verified on a completed check: only these can outrank a
+  // verified handle they extend.
+  const verifiedNames = new Set<string>();
+  // Each verified name in its own case, with the people it was verified for.
+  const verifiedHolders = new Map<string, Set<string>>();
+  const verify = (name: string, target: string) => {
+    verifiedNames.add(name.toLowerCase());
+    const holders = verifiedHolders.get(name) ?? new Set<string>();
+    holders.add(target);
+    verifiedHolders.set(name, holders);
+  };
   for (const id of new Set(identities)) {
     const target = profileTarget(id);
     if (!target) continue;
@@ -69,7 +90,13 @@ export function profileMentionParts(
     const handle = frozen ? frozen.handle : checkedHandle(profiles?.get(id));
     for (const username of [handle, profiles?.get(id)?.verified?.username])
       if (username) usernames.add(username.toLowerCase());
+    // A frozen copy's own names are the ones that bound when it was made.
+    for (const name of frozen
+      ? (frozen.verified ?? frozen.names)
+      : checkedNames(profiles?.get(id)))
+      verify(name, target);
     if (handle) {
+      verify(handle, target);
       const holders = handles.get(handle.toLowerCase()) ?? new Set<string>();
       holders.add(target);
       handles.set(handle.toLowerCase(), holders);
@@ -146,15 +173,35 @@ export function profileMentionParts(
     const handle = [...handles.keys()]
       .filter(reads)
       .sort((a, b) => b.length - a.length)[0];
-    // A longer name outranks the handle. Unqualified names bind in their own
-    // case only, so one written in another case stays plain, whole.
+    // A longer verified name outranks the handle; a longer name people gave
+    // themselves never does, so no profile can capture a verified handle.
+    // Unqualified names bind in their own case only, so one written in
+    // another case stays plain, whole.
     const longer =
       handle &&
-      candidates.find(([name]) => name.length > handle.length && reads(name));
+      candidates.find(
+        ([name]) =>
+          name.length > handle.length &&
+          verifiedNames.has(name.toLowerCase()) &&
+          reads(name),
+      );
+    // Past the handle, only a verified name written in its own case binds,
+    // and only to the people it was verified for.
+    const binding = longer
+      ? [...verifiedHolders]
+          .filter(
+            ([name]) =>
+              name.length > (handle as string).length &&
+              text.startsWith(name, i + 1) &&
+              fits(name),
+          )
+          .sort(([a], [b]) => b.length - a.length)[0]
+      : undefined;
     const candidate: readonly [string, ReadonlySet<string>] | undefined = longer
-      ? named && named[0].length > (handle as string).length
-        ? named
-        : [text.slice(i + 1, i + 1 + longer[0].length), new Set<string>()]
+      ? (binding ?? [
+          text.slice(i + 1, i + 1 + longer[0].length),
+          new Set<string>(),
+        ])
       : handle
         ? [
             text.slice(i + 1, i + 1 + handle.length),
@@ -213,6 +260,33 @@ export function renderedProfileMentionParts(
       ? { text: part.text }
       : part;
   });
+}
+
+/** Where a mention can start in `content` as the renderer reads it: each `@`
+ * outside code, links and other literal Markdown, in the prepared text
+ * returned with them. None in a body the renderer shows as plain text. */
+export function mentionStarts(content: string) {
+  const prepared = preparedMarkdown(content);
+  if (prepared.kind === "plain")
+    return { text: prepared.content, starts: [] as number[] };
+  const text = prepared.content;
+  const linkEnd = linkEnds(text);
+  const starts: number[] = [];
+  for (let i = 0; i < text.length; ) {
+    const protectedEnd = protectedTextEnd(text, i, linkEnd);
+    if (protectedEnd > i) {
+      i = protectedEnd;
+      continue;
+    }
+    if (
+      text[i] === "@" &&
+      !(i > 0 && /[\p{L}\p{N}_@/\\]/u.test(text[i - 1] ?? "")) &&
+      !prepared.literalRanges.some(({ start, end }) => start <= i && i < end)
+    )
+      starts.push(i);
+    i++;
+  }
+  return { text, starts };
 }
 
 const QUALIFIER = /^ \(([a-f0-9]{64})\)/i;

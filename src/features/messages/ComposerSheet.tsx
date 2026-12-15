@@ -664,6 +664,8 @@ export function ComposerSheet({
   readerOnly = false,
   scrollBehind = false,
   tall = false,
+  list = false,
+  leavesFocus,
   onClosed,
   onMoveToTab,
   spotlight,
@@ -699,6 +701,13 @@ export function ComposerSheet({
   /** A layer sits over it: it grows to fit that layer and its covered header
    * is inert, then settles back to its content after. */
   tall?: boolean;
+  /** A short list of rows: the sheet hugs it, even over a thread instead of
+   * covering it, and the rows' text lines up with the title while their
+   * hover backgrounds reach past it. */
+  list?: boolean;
+  /** True when the close at hand leaves focus where it is, because whoever
+   * closed it moves focus itself. */
+  leavesFocus?: (() => boolean) | undefined;
   /** Once a close has finished its motion. */
   onClosed?: (() => void) | undefined;
   /** Hands what this sheet reads to a side-pane tab. */
@@ -730,7 +739,12 @@ export function ComposerSheet({
   useStackedHeight(surface, dock, open && !containsComposer, readerOnly);
   const popup = useRef<HTMLDivElement | null>(null);
   const grown = useRef<HTMLDivElement | null>(null);
-  const focus = useFinalFocusUnlessMoved(finalFocus, undefined);
+  // Base UI returns focus to the sheet's opener; a close whose owner moves
+  // focus itself opts out, and other closes still leave focus that moved on.
+  const focus = useFinalFocusUnlessMoved(
+    leavesFocus ? () => !leavesFocus() : finalFocus,
+    undefined,
+  );
   const previousReaderKey = useRef(readerKey);
   useLayoutEffect(() => {
     if (previousReaderKey.current === readerKey) return;
@@ -789,6 +803,7 @@ export function ComposerSheet({
           data-contained-composer={containsComposer || undefined}
           data-reader-only={readerOnly || undefined}
           data-tall={tall || undefined}
+          data-list={list || undefined}
           data-quick={quick ? "" : undefined}
           // Threads and details fit their content and grow with it, up to the
           // maximum; a panel takes the full height (`data-reader-only`).

@@ -101,6 +101,7 @@ export async function wakePrompt(
             conversation: !!current.channel,
             event: trigger.event,
             ...(trigger.classifier ? { classifier: trigger.classifier } : {}),
+            owner: agent.owner,
           })
         : trigger.type === "catch-up"
           ? catchUpPrompt({
@@ -110,6 +111,7 @@ export async function wakePrompt(
               conversation: !!current.channel,
               events: trigger.events,
               skipped: !!trigger.skipped,
+              owner: agent.owner,
             })
           : timerPrompt({
               id,

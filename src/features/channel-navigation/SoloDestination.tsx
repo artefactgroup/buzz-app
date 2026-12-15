@@ -8,6 +8,7 @@ import {
   createContext,
   useCallback,
   useContext,
+  useId,
   useLayoutEffect,
   useRef,
   useState,
@@ -71,6 +72,8 @@ export const RegionDestinationContext = createContext<
 
 type ConversationState = Readonly<{
   channel: ChannelSummary;
+  rowId?: string | undefined;
+  wholeChannel: boolean;
   selected: boolean;
   menu: ReactNode;
   open(): void;
@@ -88,6 +91,7 @@ const ConversationContext = createContext<ConversationState | undefined>(
 export function RegionConversation(props: SoloConversationProps) {
   const context = useContext(RegionDestinationContext);
   const handoff = useChannelNavigation();
+  const instanceId = useId();
   const root = useRef<HTMLDivElement>(null);
   const restoreRename = useRef(false);
   const afterClose = useRef<() => void>(undefined);
@@ -200,8 +204,11 @@ export function RegionConversation(props: SoloConversationProps) {
       )}
     </>
   );
+  const sourceSelected = props.selected !== undefined;
   const state: ConversationState = {
     channel,
+    rowId: sourceSelected ? `solo-destination:${instanceId}` : undefined,
+    wholeChannel: !sourceSelected,
     selected: props.selected ?? current === channel.id,
     menu,
     open() {
@@ -306,7 +313,15 @@ function ConversationLink(props: SoloConversationLinkProps) {
   if (!state) return null;
   return (
     <NavigationItem
-      {...(primary ? { "data-solo-destination-id": state.channel.id } : {})}
+      {...(primary
+        ? {
+            "data-solo-destination-id": state.channel.id,
+            "data-sidebar-row-id": state.rowId,
+            "data-sidebar-channel-id": state.wholeChannel
+              ? state.channel.id
+              : undefined,
+          }
+        : {})}
       aria-label={props["aria-label"]}
       aria-describedby={props["aria-describedby"]}
       label={
@@ -483,6 +498,7 @@ export function RecoveryDestination({ channelId }: { channelId: string }) {
     <div data-solo-destination-root={channelId} {...focusProps}>
       <NavigationItem
         data-solo-destination-id={channelId}
+        data-sidebar-channel-id={channelId}
         label={channel.name}
         selected={context.current === channelId}
         trailing={

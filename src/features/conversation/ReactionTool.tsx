@@ -181,14 +181,11 @@ export function ReactionDelivery({
   const outbox = session.outbox;
   const selectOperation = () => {
     if (!outbox?.snapshot) return undefined;
-    for (const item of outbox.snapshot()) {
-      if (
-        (item.delivery === "failed" || item.delivery === "unknown") &&
-        session.messages.reactionTarget(item.event) === messageId
-      )
-        return item;
-    }
-    return undefined;
+    return session.messages
+      .unconfirmedReactions(outbox.snapshot(), messageId)
+      .find(
+        (item) => item.delivery === "failed" || item.delivery === "unknown",
+      );
   };
   const operation = useSyncExternalStore(
     outbox?.subscribe ?? noSubscribe,

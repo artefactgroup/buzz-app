@@ -69,7 +69,8 @@ export type ListenOptions = Readonly<{
   onCallLimit?(maxSeconds: number): void;
   /** How long the model may wait for more speech before it writes a word.
    * Dictation can ask for a longer delay than a voice command, for more
-   * accurate words. Without it the provider's default applies. */
+   * accurate words. Without it the provider's default applies. With `high`
+   * or `xhigh`, a pause also needs a longer gap in the words. */
   delay?: SpeechDelay;
   /** The transcript so far, each time it changes. */
   onText(text: string): void;
@@ -94,6 +95,11 @@ export type Listening = Readonly<{
 /** Speech that stops producing text this long has paused: reported, and
  * committed, but listening goes on. */
 const PAUSE_MS = 800;
+/** The pause for a `high` or `xhigh` delay. The model then holds words
+ * back and sends them in bursts, with gaps of up to about 1.2 seconds in the
+ * middle of a sentence. A commit there cuts the sentence, and the model
+ * loses its context, which makes more wrong words. */
+const LONG_DELAY_PAUSE_MS = 1_600;
 /** Speech that stops producing text this long has ended. */
 const END_MS = 3_000;
 /** Nothing heard this long after starting ends the attempt. */
@@ -194,6 +200,10 @@ export function listenHosted(
   connect: Connect,
 ): Listening {
   const items = transcriptItems();
+  const pauseMs =
+    options.delay === "high" || options.delay === "xhigh"
+      ? LONG_DELAY_PAUSE_MS
+      : PAUSE_MS;
   const abort = new AbortController();
   let stream: MediaStream | undefined;
   let peer: RTCPeerConnection | undefined;
@@ -278,7 +288,7 @@ export function listenHosted(
       paused = true;
       commit();
       options.onPause?.(text);
-    }, PAUSE_MS);
+    }, pauseMs);
     wait(END_MS, finish);
   };
   const receive = (event: RealtimeEvent) => {

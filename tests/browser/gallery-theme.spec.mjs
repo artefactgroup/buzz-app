@@ -2,9 +2,9 @@ import { fileURLToPath } from "node:url";
 import { test, expect } from "./fixture.mjs";
 import { open } from "./timeline.mjs";
 
-// Browser boundary: ChannelsPage's real opener must retain the collapsed batch;
+// Browser boundary: ChannelsPage's real opener must retain the whole batch;
 // native focus and key bubbling must survive Retry removing its own button.
-test("primary gallery keeps hidden media and keyboard navigation through thread retry", async ({
+test("primary gallery keeps keyboard navigation through thread retry", async ({
   page,
   app,
   context,
@@ -43,10 +43,12 @@ test("primary gallery keeps hidden media and keyboard navigation through thread 
   const row = page
     .getByRole("region", { name: "Channel message history" })
     .locator(`[data-message-id="${event.id}"]`);
-  const tiles = row
+  // The first item is a video, which plays in place; the photos open the
+  // gallery.
+  const photos = row
     .getByRole("group", { name: "6 photos and videos", exact: true })
     .getByRole("link");
-  await expect(tiles).toHaveCount(4);
+  await expect(photos).toHaveCount(5);
   let releaseFirst, releaseRetry;
   const first = new Promise((resolve) => {
     releaseFirst = resolve;
@@ -74,7 +76,7 @@ test("primary gallery keeps hidden media and keyboard navigation through thread 
     return route.continue();
   });
   try {
-    await tiles.last().click();
+    await photos.nth(2).click();
     await expect.poll(() => reads).toBe(1);
     const dialog = page.getByRole("dialog", {
       name: "Image viewer",

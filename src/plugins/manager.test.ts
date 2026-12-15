@@ -3,6 +3,7 @@ import { Context } from "@deepseek-ai/cordis";
 import * as React from "react";
 import {
   createPluginManager,
+  pluginEnabled,
   type PluginManager,
   type BundledPlugin,
 } from "./manager";
@@ -231,6 +232,12 @@ it("keeps the last usable configuration on refresh failure", async () => {
   expect(plugins.startup()).toBe("ready");
   expect(pages.snapshot()).toHaveLength(1);
   expect(plugins.snapshot().refreshError).toContain("Storage offline");
+  await expect(plugins.readCurrentConfiguration()).resolves.toBeUndefined();
+  vi.mocked(installation.getCatalog).mockResolvedValueOnce(ready(false));
+  await expect(plugins.readCurrentConfiguration()).resolves.toEqual(
+    ready(false),
+  );
+  expect(plugins.snapshot().configuration).toEqual(ready());
 });
 it("bounds startup reads, permits recovery, and ignores the late read", async () => {
   const initial = deferred();
@@ -847,4 +854,12 @@ it("retires an in-flight lazy preload when disabled back to the committed catalo
   await vi.advanceTimersByTimeAsync(0);
   expect(applyLazy).not.toHaveBeenCalled();
   expect(plugins.snapshot().activation["lazy.toggle"]).toBeUndefined();
+});
+
+it("counts a plugin as on only when it is installed, enabled and not paused", () => {
+  expect(pluginEnabled(ready(), "example")).toBe(true);
+  expect(pluginEnabled(ready(false), "example")).toBe(false);
+  expect(pluginEnabled(ready(true, true), "example")).toBe(false);
+  expect(pluginEnabled(ready(), "missing")).toBe(false);
+  expect(pluginEnabled({ status: "loading" }, "example")).toBe(false);
 });

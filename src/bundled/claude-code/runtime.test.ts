@@ -61,6 +61,7 @@ import {
   TOP_LEVEL_PROMPT,
 } from "../../buzz-mcp/prompt";
 import { ClaudeRuntime, config, DEFAULT_CONFIG, modelName } from "./runtime";
+import { formatClaudeTurnError } from "./turn-errors";
 import type { AddedTool } from "../../buzz-mcp/session-tools";
 import {
   AgentSessions,
@@ -1322,14 +1323,26 @@ it("discovers models and effort without a turn or retaining a per-agent spare", 
     expect(await runtime.models(self)).toEqual({
       current: "opus",
       models: [
-        { id: "opus", label: "Opus 5.5", efforts: EFFORTS, effort: "high" },
+        {
+          id: "opus",
+          label: "Opus 5.5",
+          resolvedModel: "claude-opus-5-5",
+          efforts: EFFORTS,
+          effort: "high",
+        },
         {
           id: "haiku",
           label: "Haiku 5.5",
+          resolvedModel: "claude-haiku-5-5",
           efforts: [EFFORTS[0], EFFORTS[2]],
           effort: "high",
         },
-        { id: "legacy", label: "Legacy 1", efforts: [] },
+        {
+          id: "legacy",
+          label: "Legacy 1",
+          resolvedModel: "claude-legacy-1",
+          efforts: [],
+        },
       ],
     });
     expect(claudes().filter((process) => !process.killed)).toHaveLength(1);
@@ -2585,6 +2598,14 @@ it("says so in the thread when a turn fails", async () => {
     ],
   });
   const { runtime, deliver, published, claudes, workingUntil } = setup();
+  // As the plugin words credential failures, for the person's own setup.
+  const settings = "buzz://settings?section=agents";
+  runtime.explain = (error) =>
+    formatClaudeTurnError(error, {
+      settings,
+      recovery: { mode: "own-setup", savedKey: false },
+      refusedByBuzz: () => false,
+    });
   runtime.sync([{ key: self, pubkey: self, config: DEFAULT_CONFIG } as Agent]);
   await flush(10);
   const [spare] = claudes();
@@ -2600,17 +2621,18 @@ it("says so in the thread when a turn fails", async () => {
   void Promise.resolve(done).then(() => (settled = true));
   await flush(10);
   expect(settled).toBe(false);
-  spare.exit(1, "Error: Invalid API key\n");
+  // A sign-in that ran out, which setup's check of it does not notice.
+  const expired =
+    "Failed to authenticate: OAuth session expired and could not be refreshed";
+  spare.exit(1, `${expired}\n`);
   await flush(10);
   expect(settled).toBe(true);
-  await expect(done).resolves.toMatchObject({
-    ok: false,
-    error: "Error: Invalid API key",
-  });
+  await expect(done).resolves.toMatchObject({ ok: false, error: expired });
   const report = published.find((event) => event.kind === 9);
-  expect(report?.content).toBe(
-    "⚠️ I couldn't finish that: Error: Invalid API key",
-  );
+  // Where to fix it, then Claude's words, once.
+  expect(report?.content).toContain(`[Settings](${settings})`);
+  expect(report?.content).toMatch(/\n\nClaude said:\n> .*$/);
+  expect(report?.content.split(expired)).toHaveLength(2);
   expect(report?.tags).toEqual([
     ["h", channel],
     ["e", mention.id, "", "reply"],

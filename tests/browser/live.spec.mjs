@@ -135,10 +135,7 @@ test("production WS → broker → mounted UI delivers messages and retries a pa
   const previewStatus = await page.evaluate(async () => {
     const response = await fetch("/api/relay/primary/query", {
       method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "X-Buzz-Read-Priority": "background",
-      },
+      headers: { "Content-Type": "application/json" },
       body: JSON.stringify([
         {
           "#h": ["alpha", "beta"],

@@ -393,7 +393,7 @@ async fn a_process_may_close_its_output_and_carry_on() {
 
 #[cfg(unix)]
 #[tokio::test]
-async fn shutdown_kills_every_group_without_waiting() {
+async fn shutdown_kills_a_group_that_ignores_the_request_to_end() {
     let processes = HostProcesses::default();
     let (channel, mut events) = channel();
     processes
@@ -412,8 +412,42 @@ async fn shutdown_kills_every_group_without_waiting() {
             break event["data"].as_str().unwrap().trim().parse().unwrap();
         }
     };
-    processes.shutdown();
+    processes.shutdown_within(Duration::from_millis(100));
     assert_dead(child).await;
+}
+
+/// Like Claude Code, which runs each tool command in a process group of its
+/// own and, asked to end, takes a moment to stop those commands.
+#[cfg(unix)]
+#[tokio::test]
+async fn shutdown_lets_a_process_stop_what_it_runs_in_other_groups() {
+    let processes = HostProcesses::default();
+    let (channel, mut events) = channel();
+    processes
+        .start(
+            0,
+            "a.plugin".into(),
+            "bash",
+            command(
+                "bash",
+                &[
+                    "-c",
+                    "set -m; sleep 30 & tool=$!; trap 'sleep 0.3; kill -TERM -$tool; exit' TERM; echo $tool; wait",
+                ],
+            ),
+            None,
+            channel,
+        )
+        .unwrap();
+    let tool: i32 = loop {
+        let event = events.recv().await.unwrap();
+        if event["type"] == "stdout" {
+            break event["data"].as_str().unwrap().trim().parse().unwrap();
+        }
+    };
+    assert_eq!(unsafe { libc::getpgid(tool) }, tool, "not in its own group");
+    processes.shutdown();
+    assert_dead(tool).await;
 }
 
 #[test]
@@ -681,7 +715,7 @@ fn artifact_program_requires_exact_executable_and_sibling_bytes() {
     std::fs::write(&executable, "#!/bin/sh\nexit 0\n").unwrap();
     std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o755)).unwrap();
     std::fs::write(&sibling, "original").unwrap();
-    let hash = |bytes: &[u8]| format!("{:x}", Sha256::digest(bytes));
+    let hash = |bytes: &[u8]| hex::encode(Sha256::digest(bytes));
     let process: HostProcess = serde_json::from_value(serde_json::json!({
         "id": "agent", "program": "agent", "artifact": {
             "path": executable.to_str().unwrap(),
@@ -745,7 +779,7 @@ async fn protected_launches_keep_the_startup_agents_root_when_release_storage_ap
     let declaration: HostProcess = serde_json::from_value(serde_json::json!({
         "id": "worker", "program": "worker", "artifact": {
             "path": "/usr/bin/true",
-            "sha256": format!("{:x}", Sha256::digest(std::fs::read("/usr/bin/true").unwrap()))
+            "sha256": hex::encode(Sha256::digest(std::fs::read("/usr/bin/true").unwrap()))
         }
     }))
     .unwrap();
@@ -835,7 +869,7 @@ fn snapshot_mcp_and_containment_keep_the_verified_target_and_argument_order() {
     use sha2::{Digest, Sha256};
     let artifact = buzzodz_plugins::ProcessArtifact {
         path: source.to_str().unwrap().into(),
-        sha256: format!("{:x}", Sha256::digest(&bytes)),
+        sha256: hex::encode(Sha256::digest(&bytes)),
         siblings: vec![],
     };
     let store = root.join("artifacts");

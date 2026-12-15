@@ -392,17 +392,16 @@ for (const nested of [false, true])
           const seen = new Promise((resolve) => {
             intercepted = resolve;
           });
-          let first = true;
+          // Hold every window read: a thread hint and StrictMode's probe run each
+          // start one before the read that reveals the thread.
           await page.route("**/api/relay/primary/query", async (route) => {
             if (
-              !first ||
               !route
                 .request()
                 .postDataJSON()
                 .some((filter) => filter.thread_window)
             )
               return route.continue();
-            first = false;
             intercepted();
             await held;
             await route.continue().catch(() => {});

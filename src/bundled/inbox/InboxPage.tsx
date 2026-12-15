@@ -1,6 +1,7 @@
 import { viewerMember } from "../../features/relay/membership";
 import {
   type ReactNode,
+  type RefObject,
   useCallback,
   useEffect,
   useId,
@@ -20,12 +21,14 @@ import type {
 import type { Navigation } from "../../features/navigation/controller";
 import type { NavigationScope } from "../../features/navigation/targets";
 import type { PageNavigation } from "../../features/navigation/service";
+import type { ThreadClaims } from "../../features/pages/message-link";
 import { reactionRows } from "./reaction-rows";
 import { routeOf } from "./route";
 import {
   hasUnread,
   InboxRowButton,
   ReactionRowButton,
+  type RowIdentity,
   rowIdentity,
   rowProfileIds,
 } from "./InboxRow";
@@ -136,6 +139,20 @@ const targetOf = (item: InboxItem) => ({
  * others open at their message. A DM row opens as its thread only when that
  * thread alone shows its unread messages; its read then stops before any
  * message outside the thread. */
+// A press on one of these, or one of these keys, chooses something else.
+const CHOICES =
+  'a[href], button, input, select, textarea, summary, [contenteditable="true"], [contenteditable=""], [role="button"], [role="tab"], [role="link"], [role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"], [role="option"], [role="checkbox"], [role="radio"], [role="switch"]';
+const CHOICE_KEYS = new Set(["Enter", " ", "Escape", "ContextMenu"]);
+const MODIFIER_KEYS = new Set([
+  "Shift",
+  "Control",
+  "Alt",
+  "Meta",
+  "CapsLock",
+  "Fn",
+  "AltGraph",
+]);
+
 const tabTarget = (
   item: Pick<
     InboxItem,
@@ -197,10 +214,13 @@ export function InboxPage({
   navigator,
   tabs,
   navigation,
+  threads,
 }: {
   relay: RelayData;
   navigator: Navigation;
   navigation?: PageNavigation | undefined;
+  /** Offers a row's thread to pages before it opens in a tab here. */
+  threads?: ThreadClaims | undefined;
   /** The host tab workspace, `conversation.ui.Tabs`, while a plugin provides it. */
   tabs?: InboxPageTabs | undefined;
 }) {
@@ -222,6 +242,7 @@ export function InboxPage({
             navigator={navigator}
             tabs={tabs}
             navigation={navigation}
+            threads={threads}
           />
         ) : (
           <div data-buzz-ui="" className={styles.page}>
@@ -260,9 +281,17 @@ type InboxViewProps = {
   navigator: Navigation;
   tabs?: InboxPageTabs | undefined;
   navigation?: PageNavigation | undefined;
+  threads?: ThreadClaims | undefined;
 };
 
 const never = () => false;
+
+/** A row's stable click, which runs the latest committed render's handler.
+ * Built outside the component so it holds only the ref and the id: a closure
+ * made in a render would keep that render's whole scope alive. */
+const latestClick =
+  (clicks: RefObject<Map<string, () => void>>, id: string) => () =>
+    clicks.current.get(id)?.();
 
 /** The conversation list is Inbox's first tab; conversations open beside it. */
 export function InboxView({ tabs: Tabs, ...props }: InboxViewProps) {
@@ -294,6 +323,7 @@ function InboxList({
   scope,
   navigator,
   navigation,
+  threads,
   open: openTab,
   close: closeTab,
   isOpen,
@@ -304,6 +334,13 @@ function InboxList({
 }) {
   const previewId = useId();
   const list = useChannelRoster(session.channels);
+  // This page shows activity from every conversation: hear it at once.
+  useEffect(() => session.foreground?.(), [session]);
+  // Rows and filters look channels up by id on every render.
+  const channelById = useMemo(
+    () => new Map(list.channels.map((channel) => [channel.id, channel])),
+    [list.channels],
+  );
   const muted = useActivityMutes(session);
   const inbox = useSyncExternalStore(
     session.unread.subscribeInbox,
@@ -404,6 +441,127 @@ function InboxList({
     return shown;
   };
   const showing = !!opened && isOpen(opened);
+  // A page may claim a row's thread, as it may a link to it, and then shows
+  // it in place of this tab. Only the latest choice, made on this visit, can:
+  // any later press or key, such as selecting another tab, cancels the offer.
+  const offering = useRef<AbortController>(undefined);
+  useEffect(() => () => offering.current?.abort(), []);
+  // `show` opens the row here; `offered` says pages already declined it, so
+  // its fallback visit must not offer it again. `claimed` runs when a page
+  // takes the row instead, before its page replaces Activity.
+  const offerThread = (
+    tab: PageTabTarget,
+    show: (offered: boolean) => void,
+    rootUnknown?: boolean,
+    claimed?: () => void,
+  ) => {
+    offering.current?.abort();
+    offering.current = undefined;
+    // A reply whose root isn't known has no thread to offer.
+    if (
+      rootUnknown ||
+      !threads?.available() ||
+      !tab.threadId ||
+      !tab.messageId
+    ) {
+      show(false);
+      return;
+    }
+    const request = new AbortController();
+    const entry = navigator.snapshot().entry.id;
+    // The latest choice, on this visit: a newer one cancels `request`.
+    const current = () =>
+      !request.signal.aborted && navigator.snapshot().entry.id === entry;
+    // Only a live, confirmed channel's thread is offered, as a link's is;
+    // any other opens here at once.
+    const confirmed = () => {
+      const channel = session.channels.get?.(tab.channelId);
+      return (
+        !!channel &&
+        !channel.cached &&
+        !channel.pending &&
+        !channel.huddle &&
+        !channel.metadataPending
+      );
+    };
+    if (!confirmed()) {
+      show(false);
+      return;
+    }
+    offering.current = request;
+    const access = new AbortController();
+    // Once the person acts, no page takes the row. An act that chooses
+    // something else, such as another tab, drops the row's open too; any
+    // other opens the row at once.
+    const interrupt = new AbortController();
+    const live = () =>
+      current() &&
+      !access.signal.aborted &&
+      !interrupt.signal.aborted &&
+      confirmed();
+    const choose = () => request.abort();
+    const chosen = (event: Event) =>
+      event.target instanceof Element && !!event.target.closest(CHOICES);
+    // A secondary button opens a menu, as a context menu key does.
+    const press = (event: PointerEvent) => {
+      if (event.button !== 0 || chosen(event)) choose();
+      else interrupt.abort();
+    };
+    // Assistive technology can click a control without pressing it.
+    const click = (event: MouseEvent) => {
+      if (chosen(event)) choose();
+    };
+    const key = (event: KeyboardEvent) => {
+      if (event.repeat || MODIFIER_KEYS.has(event.key)) return;
+      if (
+        event.ctrlKey ||
+        event.metaKey ||
+        event.altKey ||
+        CHOICE_KEYS.has(event.key) ||
+        (event.shiftKey && event.key === "F10")
+      )
+        choose();
+      else interrupt.abort();
+    };
+    const stop = session.channels.subscribeList(() => {
+      if (!confirmed()) access.abort();
+    });
+    document.addEventListener("pointerdown", press, true);
+    document.addEventListener("click", click, true);
+    document.addEventListener("keydown", key, true);
+    // Desktop tab shortcuts and menu items switch tabs with no key event.
+    window.addEventListener("buzz:next-tab", choose);
+    window.addEventListener("buzz:previous-tab", choose);
+    const settle = () => {
+      stop();
+      document.removeEventListener("pointerdown", press, true);
+      document.removeEventListener("click", click, true);
+      document.removeEventListener("keydown", key, true);
+      window.removeEventListener("buzz:next-tab", choose);
+      window.removeEventListener("buzz:previous-tab", choose);
+      if (offering.current === request) offering.current = undefined;
+    };
+    const decline = () => {
+      settle();
+      if (current()) show(true);
+    };
+    void threads
+      .offer(
+        {
+          scope,
+          channelId: tab.channelId,
+          messageId: tab.messageId,
+          threadRootId: tab.threadId,
+        },
+        live,
+        AbortSignal.any([request.signal, access.signal, interrupt.signal]),
+        claimed,
+      )
+      .then((taken) => {
+        if (!taken) return decline();
+        settle();
+      }, decline);
+  };
   const [selectedTarget, setSelectedTarget] = useState(
     () => selections.get(session)?.target,
   );
@@ -443,6 +601,10 @@ function InboxList({
     unread: boolean;
     anchor?: HTMLElement;
   }>();
+  /** The menu that is closing, whose action stays while it animates out. */
+  const [closing, setClosing] = useState<typeof menu>();
+  /** The row a context gesture pressed, until Base UI decides to open. */
+  const pressed = useRef<{ id: string; unread: boolean }>(undefined);
   const active = useRef(false);
   const busy = useRef(false);
   const failedMutation = useRef<
@@ -497,10 +659,7 @@ function InboxList({
         matchesActivity(
           item,
           activity,
-          list.channels.some(
-            (channel) =>
-              channel.id === item.channelId && channel.channelType === "dm",
-          ),
+          channelById.get(item.channelId)?.channelType === "dm",
         ),
     )
     .sort((a, b) => b.createdAt - a.createdAt || a.id.localeCompare(b.id));
@@ -521,11 +680,13 @@ function InboxList({
   const selectedId =
     selected?.id ?? (selectedReaction ? selectedTarget?.reaction : undefined);
   // A room reclassified as a Huddle belongs to its Huddle composer, not Inbox.
-  const selectedRetired = list.channels.some(
-    (channel) =>
-      channel.id === selectedTarget?.channelId &&
-      (channel.archived || channel.huddle || channel.metadataPending),
-  );
+  const selectedChannel =
+    selectedTarget && channelById.get(selectedTarget.channelId);
+  const selectedRetired =
+    !!selectedChannel &&
+    (selectedChannel.archived ||
+      selectedChannel.huddle ||
+      selectedChannel.metadataPending);
   useEffect(() => {
     if (
       selectedTarget &&
@@ -577,10 +738,7 @@ function InboxList({
   const activityReactions = reactionFeed.items.filter(
     (item) =>
       !muted.has(item.channelId) ||
-      list.channels.some(
-        (channel) =>
-          channel.id === item.channelId && channel.channelType === "dm",
-      ),
+      channelById.get(item.channelId)?.channelType === "dm",
   );
   const candidateIds = [
     ...activityItems.slice(0, 50).map((item) => item.authorId),
@@ -685,18 +843,14 @@ function InboxList({
   const profileKey = withMentionedIds(
     [
       ...authorIds,
-      ...reactionItems.slice(0, 50).flatMap((item) =>
-        rowProfileIds(
-          {},
-          list.channels.find((entry) => entry.id === item.channelId),
+      ...reactionItems
+        .slice(0, 50)
+        .flatMap((item) => rowProfileIds({}, channelById.get(item.channelId))),
+      ...visible
+        .slice(0, 50)
+        .flatMap((item) =>
+          rowProfileIds(item, channelById.get(item.channelId)),
         ),
-      ),
-      ...visible.slice(0, 50).flatMap((item) =>
-        rowProfileIds(
-          item,
-          list.channels.find((entry) => entry.id === item.channelId),
-        ),
-      ),
     ],
     [
       ...reactionItems.slice(0, 50).map((item) => item.message),
@@ -719,6 +873,37 @@ function InboxList({
     selection.snapshot,
   );
   const name = useIdentityNames(session.names);
+  // Memoized rows skip while their item, names and channel hold.
+  const identityOf = useMemo(() => {
+    const identities = new WeakMap<InboxItem, RowIdentity>();
+    return (item: InboxItem) => {
+      let identity = identities.get(item);
+      if (!identity) {
+        const channel = channelById.get(item.channelId);
+        identity = rowIdentity(item, channel, profiles, name);
+        identities.set(item, identity);
+      }
+      return identity;
+    };
+  }, [channelById, profiles, name]);
+  // Each row keeps one click handler, which runs the latest committed render's.
+  const latestClicks = useRef(new Map<string, () => void>());
+  const rowClicks = useRef(new Map<string, () => void>());
+  const renderedClicks = new Map<string, () => void>();
+  useLayoutEffect(() => {
+    latestClicks.current = renderedClicks;
+    for (const id of rowClicks.current.keys())
+      if (!renderedClicks.has(id)) rowClicks.current.delete(id);
+  });
+  const rowClick = (id: string, run: () => void) => {
+    renderedClicks.set(id, run);
+    let click = rowClicks.current.get(id);
+    if (!click) {
+      click = latestClick(latestClicks, id);
+      rowClicks.current.set(id, click);
+    }
+    return click;
+  };
   const profileGeneration = useProfileGeneration(session.profiles);
   useEffect(() => {
     // A settled discovery revision can retire earlier optional profile reads.
@@ -866,18 +1051,20 @@ function InboxList({
     })();
   }
 
-  /** `threadId` is the thread an opened tab shows, which bounds a DM read. */
+  /** `threadId` is the thread an opened tab shows, which bounds a DM read.
+   * A `detached` read outlives the page, as Undo does: it is for a row whose
+   * thread a page claimed, which replaces Activity while the read saves. */
   function mutate(
     item: InboxItem,
     unread: boolean,
     onSuccess?: () => void,
     onFailure?: () => void,
     threadId?: string,
+    detached = false,
   ) {
     // An open menu is not authority: recheck the current session at action entry.
     if (
-      !active.current ||
-      busy.current ||
+      (!detached && (!active.current || busy.current)) ||
       session.unread.sync().capability !== "frontier-sync"
     )
       return;
@@ -898,7 +1085,7 @@ function InboxList({
         .list()
         .channels.find((entry) => entry.id === item.channelId);
       return (
-        active.current &&
+        (detached || active.current) &&
         intentRevision.current === intent &&
         session.unread.sync().capability === "frontier-sync" &&
         !!channel &&
@@ -952,6 +1139,16 @@ function InboxList({
         }
       }
     };
+    if (detached) {
+      void (async () => {
+        try {
+          if (valid()) await work();
+        } catch {
+          notify("Couldn't mark as read", "error");
+        }
+      })();
+      return;
+    }
     // An interrupted read (Close, Escape, a newer intent) does not continue.
     void run(
       work,
@@ -1061,6 +1258,27 @@ function InboxList({
       />
     </header>
   );
+  // The message row under a press or key, with its read state then.
+  const menuTarget = (element: Element) => {
+    const id = element.closest<HTMLElement>("li[data-inbox-menu]")?.dataset
+      .inboxRow;
+    const item = id ? visible.find((entry) => entry.id === id) : undefined;
+    return item && { id: item.id, unread: hasUnread(item) };
+  };
+  const press = (element: Element) => {
+    pressed.current = menuTarget(element);
+    return pressed.current;
+  };
+  const shown = menu ?? closing;
+  const shownItem = shown && visible.find((item) => item.id === shown.id);
+  const shownIdentity =
+    shownItem &&
+    rowIdentity(
+      shownItem,
+      channelById.get(shownItem.channelId),
+      profiles,
+      name,
+    );
   return (
     <div data-buzz-ui="" className={styles.page}>
       <div ref={workspace} className={styles.workspace}>
@@ -1131,114 +1349,138 @@ function InboxList({
                   />
                 </div>
               )}
-            <ul
-              ref={listRef}
-              className={styles.list}
-              aria-label="Activity"
-              aria-busy={pending}
+            {/* One context menu for the list: a Base UI menu root on every row
+                made each list render measurably slower. A press or key over a
+                message row opens its menu; elsewhere keeps the native menu. */}
+            <ContextMenuRoot
+              // A row that leaves the list closes its menu, as when each row
+              // hosted its own.
+              open={!!menu && !!shownItem}
+              onOpenChange={(open) => {
+                if (open) {
+                  if (pressed.current) setMenu(pressed.current);
+                  return;
+                }
+                setClosing(menu);
+                setMenu(undefined);
+              }}
+              onOpenChangeComplete={(open) => {
+                if (!open) setClosing(undefined);
+              }}
             >
-              {rows.map((row) => {
-                if (row.kind === "reaction") {
+              <ContextMenuTrigger
+                render={
+                  <ul
+                    ref={listRef}
+                    className={styles.list}
+                    aria-label="Activity"
+                    aria-busy={pending}
+                  />
+                }
+                onContextMenu={(event) => {
+                  if (press(event.target as Element)) return;
+                  event.preventBaseUIHandler();
+                  // Base UI's document listener would cancel the native menu.
+                  event.stopPropagation();
+                }}
+                onTouchStart={(event) => {
+                  if (!press(event.target as Element))
+                    event.preventBaseUIHandler();
+                }}
+                onKeyDown={(event) => {
+                  if (
+                    event.key !== "ContextMenu" &&
+                    !(event.shiftKey && event.key === "F10")
+                  )
+                    return;
+                  const target = menuTarget(event.target as Element);
+                  if (!target) return;
+                  event.preventDefault();
+                  setMenu({ ...target, anchor: event.target as HTMLElement });
+                }}
+              >
+                {rows.map((row) => {
+                  if (row.kind === "reaction") {
+                    const item = row.item;
+                    return (
+                      <li
+                        key={item.id}
+                        className={styles.row}
+                        data-inbox-row={item.id}
+                      >
+                        <ReactionRowButton
+                          item={item}
+                          session={session}
+                          profiles={profiles}
+                          name={name}
+                          channel={channelById.get(item.channelId)}
+                          time={relativeTimestamp(item.createdAt)}
+                          selected={selectedId === item.id}
+                          onClick={rowClick(item.id, () => {
+                            const target: PageTabTarget = {
+                              ...tabTarget(
+                                {
+                                  channelId: item.channelId,
+                                  messageId: item.message.id,
+                                  ...(item.message.threadRootId && {
+                                    rootId: item.message.threadRootId,
+                                  }),
+                                  thread: !!item.message.threadRootId,
+                                },
+                                channelById.get(item.channelId),
+                              ),
+                              messageId: item.message.id,
+                            };
+                            offerThread(target, (offered) => {
+                              const shown = openTab(target);
+                              setOpened(shown ? target : undefined);
+                              cancelRetry();
+                              setSelectedTarget({
+                                channelId: item.channelId,
+                                messageId: item.message.id,
+                                reaction: item.id,
+                              });
+                              if (!shown)
+                                void navigator.open({
+                                  version: 1,
+                                  kind: "conversation",
+                                  scope,
+                                  channelId: item.channelId,
+                                  messageId: item.message.id,
+                                  ...(item.message.threadRootId
+                                    ? {
+                                        threadRootId: item.message.threadRootId,
+                                        // Pages already declined it.
+                                        ...(!offered && {
+                                          messageLink: "thread" as const,
+                                        }),
+                                      }
+                                    : {}),
+                                });
+                            });
+                          })}
+                        />
+                      </li>
+                    );
+                  }
                   const item = row.item;
+                  const channel = channelById.get(item.channelId);
+                  const identity = identityOf(item);
+                  const { sender, context } = identity;
+                  const unread = hasUnread(item);
+                  const readable = unread && canRead;
                   return (
                     <li
                       key={item.id}
-                      className={styles.row}
                       data-inbox-row={item.id}
+                      data-inbox-menu=""
+                      className={styles.row}
+                      data-unread={unread || undefined}
+                      data-action={readable || undefined}
+                      data-selected={selectedId === item.id || undefined}
                     >
-                      <ReactionRowButton
-                        item={item}
-                        session={session}
-                        profiles={profiles}
-                        name={name}
-                        channel={list.channels.find(
-                          (channel) => channel.id === item.channelId,
-                        )}
-                        selected={selectedId === item.id}
-                        onClick={() => {
-                          const target: PageTabTarget = {
-                            ...tabTarget(
-                              {
-                                channelId: item.channelId,
-                                messageId: item.message.id,
-                                ...(item.message.threadRootId && {
-                                  rootId: item.message.threadRootId,
-                                }),
-                                thread: !!item.message.threadRootId,
-                              },
-                              list.channels.find(
-                                (channel) => channel.id === item.channelId,
-                              ),
-                            ),
-                            messageId: item.message.id,
-                          };
-                          const shown = openTab(target);
-                          setOpened(shown ? target : undefined);
-                          cancelRetry();
-                          setSelectedTarget({
-                            channelId: item.channelId,
-                            messageId: item.message.id,
-                            reaction: item.id,
-                          });
-                          if (!shown)
-                            void navigator.open({
-                              version: 1,
-                              kind: "conversation",
-                              scope,
-                              channelId: item.channelId,
-                              messageId: item.message.id,
-                              ...(item.message.threadRootId
-                                ? { threadRootId: item.message.threadRootId }
-                                : {}),
-                            });
-                        }}
-                      />
-                    </li>
-                  );
-                }
-                const item = row.item;
-                const channel = list.channels.find(
-                  (candidate) => candidate.id === item.channelId,
-                );
-                const identity = rowIdentity(item, channel, profiles, name);
-                const { sender, context } = identity;
-                const unread = hasUnread(item);
-                const readable = unread && canRead;
-                const menuUnread = menu?.id === item.id ? menu.unread : unread;
-                return (
-                  <li
-                    key={item.id}
-                    data-inbox-row={item.id}
-                    className={styles.row}
-                    data-unread={unread || undefined}
-                    data-action={readable || undefined}
-                    data-selected={selectedId === item.id || undefined}
-                  >
-                    <ContextMenuRoot
-                      open={menu?.id === item.id}
-                      onOpenChange={(open) =>
-                        setMenu(open ? { id: item.id, unread } : undefined)
-                      }
-                    >
-                      <ContextMenuTrigger
-                        render={
-                          <div
-                            className={`${styles.rowSurface} ${listRowStyles.unreadActionHost}`}
-                          />
-                        }
-                        onKeyDown={(event) => {
-                          if (
-                            event.key === "ContextMenu" ||
-                            (event.shiftKey && event.key === "F10")
-                          ) {
-                            event.preventDefault();
-                            setMenu({
-                              id: item.id,
-                              unread,
-                              anchor: event.target as HTMLElement,
-                            });
-                          }
-                        }}
+                      <div
+                        className={`${styles.rowSurface} ${listRowStyles.unreadActionHost}`}
                       >
                         <InboxRowButton
                           item={item}
@@ -1249,57 +1491,79 @@ function InboxList({
                           previewId={`${previewId}-${item.id}`}
                           disabled={pending}
                           selected={selectedId === item.id}
-                          onClick={() => {
+                          onClick={rowClick(item.id, () => {
+                            // A row is inert while its read state changes.
                             if (busy.current) return;
-                            // The selected row reveals its current message in
-                            // its captured tab, even after regrouping or
-                            // reading would open a whole conversation as a
-                            // thread. A captured thread follows the row,
-                            // which may now open whole.
-                            const reselect =
-                              selectedId === item.id &&
-                              opened &&
-                              !opened.threadId &&
-                              tabTarget(item, channel).threadId
-                                ? opened
-                                : undefined;
-                            if (
-                              reselect
-                                ? !openTab(reselect)
-                                : !openRow(
-                                    item,
-                                    channel,
-                                    unread &&
-                                      activity !== "mentions" &&
-                                      (item.target.kind === "channel" ||
-                                        !muted.has(item.channelId)) &&
-                                      selectedId !== item.id,
-                                  )
-                            )
-                              void navigator.open({
-                                version: 1,
-                                kind: "conversation",
-                                scope,
-                                channelId: item.channelId,
-                                messageId: item.messageId,
-                                ...(item.rootId && {
-                                  threadRootId: item.rootId,
-                                }),
-                              });
-                            // The selected row is the same visit, even when its
-                            // current representative changed after reading.
-                            if (selectedId === item.id) return;
-                            cancelRetry();
-                            setSelectedTarget(targetOf(item));
-                            if (unread && canRead)
+                            // Opening an unread row reads it, here or in the
+                            // page that claims its thread.
+                            const read = (detached?: boolean) => {
+                              if (selectedId === item.id || !unread || !canRead)
+                                return;
                               mutate(
                                 item,
                                 false,
                                 undefined,
                                 undefined,
                                 tabTarget(item, channel).threadId,
+                                detached,
                               );
-                          }}
+                            };
+                            offerThread(
+                              tabTarget(item, channel),
+                              (offered) => {
+                                if (busy.current) return;
+                                // The selected row reveals its current message in
+                                // its captured tab, even after regrouping or
+                                // reading would open a whole conversation as a
+                                // thread. A captured thread follows the row,
+                                // which may now open whole.
+                                const reselect =
+                                  selectedId === item.id &&
+                                  opened &&
+                                  !opened.threadId &&
+                                  tabTarget(item, channel).threadId
+                                    ? opened
+                                    : undefined;
+                                if (
+                                  reselect
+                                    ? !openTab(reselect)
+                                    : !openRow(
+                                        item,
+                                        channel,
+                                        unread &&
+                                          activity !== "mentions" &&
+                                          (item.target.kind === "channel" ||
+                                            !muted.has(item.channelId)) &&
+                                          selectedId !== item.id,
+                                      )
+                                )
+                                  void navigator.open({
+                                    version: 1,
+                                    kind: "conversation",
+                                    scope,
+                                    channelId: item.channelId,
+                                    messageId: item.messageId,
+                                    ...(item.rootId && {
+                                      threadRootId: item.rootId,
+                                      // Pages already declined it.
+                                      ...(!offered && {
+                                        messageLink: "thread" as const,
+                                      }),
+                                    }),
+                                  });
+                                // The selected row is the same visit, even when its
+                                // current representative changed after reading.
+                                if (selectedId === item.id) return;
+                                cancelRetry();
+                                setSelectedTarget(targetOf(item));
+                                read();
+                              },
+                              item.rootUnknown,
+                              () => {
+                                if (!busy.current) read(true);
+                              },
+                            );
+                          })}
                         />
                         {readable && (
                           <span className={listRowStyles.unreadAction}>
@@ -1319,40 +1583,49 @@ function InboxList({
                             />
                           </span>
                         )}
-                      </ContextMenuTrigger>
-                      <MenuPopup
-                        size="compact"
-                        aria-label={`Actions for ${sender} in ${context}`}
-                        anchor={menu?.id === item.id ? menu.anchor : undefined}
-                      >
-                        {/* One action, for the row's read state when the menu
-                            opened. It stays, disabled, when it cannot run, so
-                            the menu is never empty. That includes the row's
-                            state changing under the open menu: the item keeps
-                            its label rather than reversing under the pointer. */}
-                        <MenuItem
-                          disabled={
-                            pending || !canRead || menuUnread !== unread
-                          }
-                          onClick={() =>
-                            menuUnread ? markRead(item) : mutate(item, true)
-                          }
-                        >
-                          <MenuIcon>
-                            {menuUnread ? (
-                              <EnvelopeOpenIcon size={14} />
-                            ) : (
-                              <EnvelopeIcon size={14} />
-                            )}
-                          </MenuIcon>
-                          {menuUnread ? "Mark as read" : "Mark as unread"}
-                        </MenuItem>
-                      </MenuPopup>
-                    </ContextMenuRoot>
-                  </li>
-                );
-              })}
-            </ul>
+                      </div>
+                    </li>
+                  );
+                })}
+              </ContextMenuTrigger>
+              <MenuPopup
+                size="compact"
+                aria-label={
+                  shownIdentity &&
+                  `Actions for ${shownIdentity.sender} in ${shownIdentity.context}`
+                }
+                anchor={menu?.anchor}
+              >
+                {/* One action, for the row's read state when the menu
+                    opened. It stays, disabled, when it cannot run, so
+                    the menu is never empty. That includes the row's
+                    state changing under the open menu: the item keeps
+                    its label rather than reversing under the pointer. */}
+                {shown && shownItem && (
+                  <MenuItem
+                    disabled={
+                      pending ||
+                      !canRead ||
+                      shown.unread !== hasUnread(shownItem)
+                    }
+                    onClick={() =>
+                      shown.unread
+                        ? markRead(shownItem)
+                        : mutate(shownItem, true)
+                    }
+                  >
+                    <MenuIcon>
+                      {shown.unread ? (
+                        <EnvelopeOpenIcon size={14} />
+                      ) : (
+                        <EnvelopeIcon size={14} />
+                      )}
+                    </MenuIcon>
+                    {shown.unread ? "Mark as read" : "Mark as unread"}
+                  </MenuItem>
+                )}
+              </MenuPopup>
+            </ContextMenuRoot>
           </div>
         </div>
       </div>

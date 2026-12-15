@@ -68,7 +68,7 @@ export type LocalWork = Readonly<{
   /** The synthetic request text supplied to the harness, without truncation. */
   requestText?: string;
   threadRootId: string;
-  /** The containing thread when a routed task has its own activity root. */
+  /** The containing thread when a routed subthread has its own activity root. */
   physicalThreadRootId?: string;
   /** Canonical evidence source: a thread root, or null for a flat conversation. */
   sourceRootId?: string | null;

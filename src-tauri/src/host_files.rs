@@ -697,7 +697,7 @@ fn release_batch(
                 }
                 hash.update(&buffer[..count]);
             }
-            if size != record.size || format!("{:x}", hash.finalize()) != record.hash {
+            if size != record.size || hex::encode(hash.finalize()) != record.hash {
                 return Err("Managed attachment content changed".into());
             }
             // Keep the descriptor, root and reader exclusion through final identity/unlink.
@@ -874,7 +874,7 @@ fn artifact_expiry(name: &str) -> Option<u64> {
 
 fn managed_owner(id: &str) -> String {
     use sha2::{Digest as _, Sha256};
-    format!("{:x}", Sha256::digest(id.as_bytes()))
+    hex::encode(Sha256::digest(id.as_bytes()))
 }
 
 /// Deletes only host-named files owned by this plugin; legacy unowned files refuse.
@@ -1068,7 +1068,7 @@ fn save_managed_with_io(
         .map_err(|e| e.to_string())?;
     let result = (|| {
         write(&mut file, bytes).map_err(|e| e.to_string())?;
-        if format!("{:x}", Sha256::digest(bytes)) != hash {
+        if hex::encode(Sha256::digest(bytes)) != hash {
             return Err("Managed save SHA256 mismatch".into());
         }
         sync_file(&file).map_err(|e| e.to_string())?;

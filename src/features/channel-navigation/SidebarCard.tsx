@@ -18,6 +18,7 @@ import styles from "../../bundled/channels/Channels.module.css";
 import { SidebarCardFrame } from "../../bundled/channels/SidebarCardFrame";
 import type { Navigation } from "../navigation/controller";
 import { targetKey, type OpenTarget } from "../navigation/targets";
+import { relayPartition } from "../relay/partition";
 import type {
   RegisteredSidebarCard,
   SidebarCardRowProps,
@@ -29,24 +30,20 @@ import {
 } from "./ChannelSidebarDnd";
 import { sidebarTarget } from "./routes";
 
+function isWholeChannelDestination(
+  destination: OpenTarget,
+): destination is Extract<OpenTarget, { kind: "conversation" }> {
+  return (
+    destination.kind === "conversation" &&
+    targetKey(destination) === targetKey(sidebarTarget(destination))
+  );
+}
+
 function isSelectedDestination(destination: OpenTarget, target: OpenTarget) {
   const selectedKey = targetKey(target);
   if (targetKey(destination) === selectedKey) return true;
-  if (
-    destination.kind === "conversation" &&
-    target.kind === "conversation" &&
-    destination.messageId === undefined &&
-    destination.panel === undefined
-  ) {
-    const conversationKey = (conversation: typeof destination) =>
-      targetKey({
-        version: 1,
-        kind: "conversation",
-        scope: conversation.scope,
-        channelId: conversation.channelId,
-      });
-    return conversationKey(destination) === conversationKey(target);
-  }
+  if (isWholeChannelDestination(destination) && target.kind === "conversation")
+    return targetKey(destination) === targetKey(sidebarTarget(target));
   if (
     destination.kind !== "page" ||
     target.kind !== "page" ||
@@ -66,6 +63,7 @@ type Move = { up?: () => void; down?: () => void } | undefined;
 export function SidebarCard({
   entry,
   registry,
+  scope,
   navigator,
   target,
   open,
@@ -77,6 +75,8 @@ export function SidebarCard({
 }: {
   entry: RegisteredSidebarCard;
   registry: Pick<SidebarSections, "snapshot">;
+  /** The sidebar's community and viewer partition, for matching host rows. */
+  scope?: string | undefined;
   navigator: Navigation;
   target: OpenTarget;
   open: boolean;
@@ -137,6 +137,7 @@ export function SidebarCard({
         <CardContents
           entry={card}
           active={active}
+          scope={scope}
           navigator={navigator}
           target={target}
           place={place}
@@ -150,6 +151,7 @@ export function SidebarCard({
 
 type CardState = {
   current: OpenTarget;
+  scope: string | undefined;
   open: (destination: OpenTarget) => void;
   rowCommitted: () => void;
 };
@@ -158,6 +160,7 @@ const Card = createContext<CardState | undefined>(undefined);
 function CardContents({
   entry,
   active,
+  scope,
   navigator,
   target,
   place,
@@ -166,6 +169,7 @@ function CardContents({
 }: {
   entry: RegisteredSidebarCard;
   active: () => boolean;
+  scope: string | undefined;
   navigator: Navigation;
   target: OpenTarget;
   place: CardPlace;
@@ -215,9 +219,19 @@ function CardContents({
       onRowsCommitted();
     });
   }, [onRowsCommitted]);
+  const sidebarScope =
+    scope ??
+    ("scope" in target && target.scope
+      ? relayPartition(target.scope.communityOrigin, target.scope.viewer)
+      : undefined);
   const state = useMemo(
-    () => ({ current, open: openDestination, rowCommitted }),
-    [current, openDestination, rowCommitted],
+    () => ({
+      current,
+      scope: sidebarScope,
+      open: openDestination,
+      rowCommitted,
+    }),
+    [current, sidebarScope, openDestination, rowCommitted],
   );
   const notice = actionError && (
     <p className={styles.contributionFeedback} role="alert">
@@ -243,9 +257,10 @@ function CardContents({
       </div>
     </Card>
   );
+  const unpadded = entry.padding === false;
   if (entry.header === false)
     return (
-      <HeaderlessCard {...place} notice={notice}>
+      <HeaderlessCard {...place} unpadded={unpadded} notice={notice}>
         {body}
       </HeaderlessCard>
     );
@@ -262,6 +277,7 @@ function CardContents({
   return (
     <DroppableSidebarSection
       {...titled}
+      unpadded={unpadded}
       icon={entry.icon}
       headerActions={actions}
       headerNotice={notice}
@@ -287,18 +303,24 @@ function HeaderlessCard({
   title,
   reorderable,
   groupIndex,
+  unpadded = false,
   notice,
   children,
-}: CardPlace & { notice: ReactNode; children: ReactNode }) {
+}: CardPlace & {
+  unpadded?: boolean;
+  notice: ReactNode;
+  children: ReactNode;
+}) {
   const { frame, handle } = useSidebarCardDnd({
     sectionKey,
     reorderable,
     groupIndex,
     accepts: [],
     headerless: true,
+    unpadded,
   });
   return (
-    <SidebarCardFrame {...frame} headerless>
+    <SidebarCardFrame {...frame} headerless unpadded={unpadded}>
       {notice}
       {/* biome-ignore lint/a11y/useSemanticElements: a card body holds any content, not a form's fields. */}
       <div
@@ -324,6 +346,20 @@ function SidebarCardRow({
   const card = useContext(Card);
   if (!card) throw new Error("A sidebar card row renders inside its card");
   const selected = isSelectedDestination(destination, card.current);
+  const conversation = destination.kind === "conversation";
+  const wholeChannel = isWholeChannelDestination(destination);
+  const inSidebarScope =
+    conversation &&
+    card.scope !== undefined &&
+    relayPartition(
+      destination.scope.communityOrigin,
+      destination.scope.viewer,
+    ) === card.scope;
+  const rowId = conversation
+    ? wholeChannel && inSidebarScope
+      ? destination.channelId
+      : targetKey(destination)
+    : undefined;
   // A body's own store updates rerender it, not the sidebar that reveals the
   // open destination: committed rows retry a pending reveal.
   const item = useRef<HTMLDivElement>(null);
@@ -345,6 +381,8 @@ function SidebarCardRow({
   return (
     <div ref={item} className={styles.contributionNavigationItem}>
       <SpringLoadedNavigationItem
+        data-sidebar-row-id={rowId}
+        data-sidebar-channel-id={wholeChannel ? rowId : undefined}
         label={label}
         icon={icon}
         trailing={

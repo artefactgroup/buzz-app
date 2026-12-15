@@ -122,13 +122,15 @@ it("lets a joined Guest read the canvas and reacts to promotion and demotion", a
     expect(
       await screen.findByRole("article", { name: "Saved Canvas" }),
     ).toHaveTextContent("Saved canvas");
-    fireEvent.click(screen.getByRole("tab", { name: "Edit" }));
+    chooseCanvasMode("Editing");
     const editor = await screen.findByRole("textbox", {
       name: "Canvas Markdown",
     });
     await waitFor(() => expect(editor).toHaveValue("Saved canvas"));
     expect(editor).toHaveAttribute("readonly");
-    expect(screen.getByRole("button", { name: "Save Canvas" })).toBeDisabled();
+    expect(
+      screen.queryByRole("button", { name: "Save Canvas" }),
+    ).not.toBeInTheDocument();
     expect(screen.queryByText(/Archived channel/)).not.toBeInTheDocument();
     const update = (next: ChannelSummary) =>
       act(() => {
@@ -137,9 +139,13 @@ it("lets a joined Guest read the canvas and reacts to promotion and demotion", a
         for (const listener of listeners) listener();
       });
     update({ id, name: "Updates", members: [viewer], viewerRole: "member" });
-    expect(editor).not.toHaveAttribute("readonly");
+    expect(
+      screen.getByRole("textbox", { name: "Canvas body" }),
+    ).toHaveAttribute("contenteditable", "true");
     update({ ...channel, readOnly: true, viewerRole: "guest" });
-    expect(editor).toHaveAttribute("readonly");
+    expect(
+      screen.getByRole("textbox", { name: "Canvas Markdown" }),
+    ).toHaveAttribute("readonly");
     expect(canvas.save).not.toHaveBeenCalled();
   } finally {
     cleanup();
@@ -147,3 +153,14 @@ it("lets a joined Guest read the canvas and reacts to promotion and demotion", a
     await root.fiber.dispose();
   }
 });
+
+function chooseCanvasMode(
+  mode: "Viewing" | "Editing",
+  control = screen.getByRole("combobox", { name: "Canvas mode" }),
+) {
+  if (control.textContent === mode) return;
+  fireEvent.keyDown(control, { key: "ArrowDown" });
+  const option = screen.getByRole("option", { name: mode });
+  fireEvent.pointerDown(option, { pointerType: "mouse" });
+  fireEvent.click(option);
+}

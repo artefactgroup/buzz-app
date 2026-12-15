@@ -13,14 +13,20 @@ afterEach(() => {
   vi.restoreAllMocks();
   vi.useRealTimers();
 });
-function setup() {
+function setup(initialPreload: "auto" | "metadata" | "none" = "none") {
   const failed = vi.fn(),
     recovered = vi.fn();
-  function Probe({ source }: { source: string }) {
+  function Probe({
+    source,
+    preload,
+  }: {
+    source: string;
+    preload: "auto" | "metadata" | "none";
+  }) {
     const { recover } = useMediaReadRecovery(source, failed, recovered);
     return (
       <audio
-        preload="none"
+        preload={preload}
         src={source}
         onError={(event) => {
           if (!recover(event.currentTarget)) failed();
@@ -30,7 +36,9 @@ function setup() {
       </audio>
     );
   }
-  const mounted = render(<Probe source="/first.mp3" />);
+  const mounted = render(
+    <Probe source="/first.mp3" preload={initialPreload} />,
+  );
   const element = mounted.container.querySelector("audio");
   if (!element) throw new Error("Audio fixture missing");
   const error = (code = 2) => {
@@ -46,7 +54,10 @@ function setup() {
     error,
     failed,
     recovered,
-    change: () => mounted.rerender(<Probe source="/second.mp3" />),
+    change: (preload = initialPreload) =>
+      mounted.rerender(<Probe source="/second.mp3" preload={preload} />),
+    setPreload: (preload: "auto" | "metadata" | "none") =>
+      mounted.rerender(<Probe source="/first.mp3" preload={preload} />),
   };
 }
 async function advance(ms: number) {
@@ -116,3 +127,23 @@ it.each([1, 3, 4])("leaves media error %s explicit", async (code) => {
   expect(h.failed).toHaveBeenCalledOnce();
   expect(h.element.load).not.toHaveBeenCalled();
 });
+
+it.each(["recover", "abort"] as const)(
+  "preserves a preload downgrade applied while recovery is in flight (%s)",
+  async (outcome) => {
+    const h = setup("auto");
+    h.error();
+    h.setPreload("metadata");
+    expect(h.element.preload).toBe("metadata");
+    if (outcome === "recover") {
+      await advance(750);
+      fireEvent.loadedMetadata(h.element);
+      await advance(0);
+      expect(h.recovered).toHaveBeenCalledOnce();
+    } else {
+      h.change("metadata");
+      await advance(0);
+    }
+    expect(h.element.preload).toBe("metadata");
+  },
+);

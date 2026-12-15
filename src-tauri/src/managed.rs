@@ -4,6 +4,7 @@
 //! version to run.
 
 use std::collections::HashMap;
+use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -233,8 +234,14 @@ fn valid_checksum(sha256: &str) -> bool {
 fn sha256_of(path: &Path) -> Option<String> {
     let mut file = std::fs::File::open(path).ok()?;
     let mut hash = Sha256::new();
-    std::io::copy(&mut file, &mut hash).ok()?;
-    Some(format!("{:x}", hash.finalize()))
+    let mut chunk = [0; 8192];
+    loop {
+        match file.read(&mut chunk).ok()? {
+            0 => break,
+            read => hash.update(&chunk[..read]),
+        }
+    }
+    Some(hex::encode(hash.finalize()))
 }
 
 #[cfg(unix)]
@@ -560,7 +567,7 @@ async fn download(
     file.sync_all()
         .await
         .map_err(|_| "Could not save the download")?;
-    Ok(format!("{:x}", hash.finalize()))
+    Ok(hex::encode(hash.finalize()))
 }
 
 /// The version `current` names, if it names a valid one.
@@ -945,7 +952,7 @@ mod tests {
         } else {
             b"#!/bin/sh\nexit 0\n".to_vec()
         };
-        let sha256 = format!("{:x}", Sha256::digest(&bytes));
+        let sha256 = hex::encode(Sha256::digest(&bytes));
         let url = serve(bytes);
         let root = tempfile::tempdir().unwrap();
         let client = reqwest::Client::new();

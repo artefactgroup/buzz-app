@@ -1,14 +1,17 @@
-import { useSyncExternalStore } from "react";
+import { useRef, useSyncExternalStore } from "react";
 import type { RelaySession } from "../relay/session";
 import type { ChannelMessage } from "../relay/contracts";
+import type { TypingEntry } from "../relay/typing";
+import {
+  channelTyping,
+  useChannelTypingSubscription,
+} from "../relay/use-channel-typing";
 import { useChannelActivitySnapshot } from "../agents/use-channel-agent-activity";
 import { currentActivity, workingRequests } from "../agents/current-activity";
 import { localWorkMatchesThread } from "../agents/local-activity";
 import { useActivityTypingReplacement } from "../conversation/typing-presentation";
-const noSubscribe = () => () => {};
 
-const empty: ReturnType<RelaySession["typing"]["snapshot"]> = [];
-const noTyping = () => empty;
+const empty: readonly TypingEntry[] = [];
 
 /** A current, rendered activity row owns the live signal for its exact scope. */
 export function useActivityIndicator(
@@ -19,10 +22,27 @@ export function useActivityIndicator(
   requestId?: string,
 ) {
   // Only the row that owns the live signal reads it; other rows must not
-  // re-render on every typing pulse or activity step.
+  // re-render on every typing pulse or activity step. Typing elsewhere, or in
+  // another thread of a thread row's conversation, keeps the same snapshot.
+  const source = eligible ? session?.typing : undefined;
+  const scoped = useRef(empty);
+  const readTyping = () => {
+    const entries = channelTyping(source, row.channelId);
+    if (!row.threadRootId) return entries;
+    const next = entries.filter(
+      (entry) => entry.threadRootId === row.threadRootId,
+    );
+    const last = scoped.current;
+    if (
+      next.length !== last.length ||
+      next.some((entry, i) => entry !== last[i])
+    )
+      scoped.current = next;
+    return scoped.current;
+  };
   const typing = useSyncExternalStore(
-    (eligible && session?.typing?.subscribe) || noSubscribe,
-    (eligible && session?.typing?.snapshot) || noTyping,
+    useChannelTypingSubscription(source, row.channelId),
+    readTyping,
   );
   const activity = useChannelActivitySnapshot(
     eligible ? session?.agentActivity : undefined,

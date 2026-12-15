@@ -1,0 +1,110 @@
+/* The shared card owns surface, edge, hover and focus; this lays out its
+ * content: an optional 40px tile, then the title and caption lines, centred
+ * so a card with only a title still sits balanced. Card padding and edge bring it to
+ * the rail's small slot, and its width is the slot's, so a card drawn
+ * where no slot holds it keeps the same size. */
+.frame {
+  position: relative;
+  container: small-card / inline-size;
+  display: block;
+  width: 24rem;
+  max-width: 100%;
+  height: 100%;
+}
+.layout {
+  display: flex;
+  align-items: stretch;
+  gap: var(--space-2);
+  height: 2.5rem;
+  overflow: hidden;
+}
+.layout[data-action] {
+  padding-inline-end: var(--small-card-action);
+}
+.tile {
+  flex-shrink: 0;
+  overflow: hidden;
+  width: 2.5rem;
+  height: 2.5rem;
+  display: grid;
+  place-items: center;
+  /* Concentric with the card: its corner less the padding between them. */
+  border-radius: var(--content-card-inner-radius);
+  background: var(--affordance-subtle);
+  color: var(--text-subtle);
+}
+.tile img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+/* On a very tight card the tile would crowd out the text, so the text keeps
+ * the room. The card's height doesn't change. */
+@container small-card (max-width: 16rem) {
+  .tile {
+    display: none;
+  }
+}
+.body {
+  display: grid;
+  align-content: center;
+  gap: var(--space-half);
+  min-width: 0;
+  flex: 1;
+}
+.heading {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-width: 0;
+}
+.title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-link);
+  font-size: var(--text-body-sm);
+  font-weight: var(--type-weight-medium);
+  line-height: var(--text-body-sm--line-height);
+  letter-spacing: var(--text-body-sm--letter-spacing);
+}
+.caption {
+  display: block;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-subtle);
+  font-size: var(--text-caption);
+  line-height: var(--text-caption--line-height);
+  letter-spacing: var(--text-caption--letter-spacing);
+}
+.action {
+  position: absolute;
+  top: 50%;
+  right: calc(var(--space-2) + 1px);
+  transform: translateY(-50%);
+}
+/* Clear of the remove control's corner. */
+.frame[data-dismissible] .action {
+  right: calc(var(--space-2) + var(--space-6));
+}
+.dismiss {
+  position: absolute;
+  top: var(--space-1);
+  right: var(--space-1);
+}
+/* Keyboard focus shows it too, but not focus a click or an opening popover
+ * placed there, or a pointer would see two at once. */
+@media (hover: hover) and (pointer: fine) {
+  .frame:not(:hover, :has(:focus-visible)) .dismiss {
+    opacity: 0;
+  }
+}
+/* The remove control sits over the title line, so the title stops short of
+ * it and the caption keeps its full width. */
+.frame[data-dismissible] .heading {
+  padding-right: var(--space-4);
+}

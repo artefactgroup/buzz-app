@@ -48,7 +48,7 @@ export function setUnreadFirstPreference(enabled: boolean): void {
 }
 
 /** Leading an empty search with unread conversations as a device setting. */
-export const unreadFirstSetting: DeviceSetting = {
+export const unreadFirstSetting = {
   key: "search.unread_first",
   description:
     "With nothing typed, search leads with unread channels and DMs and selects the newest.",
@@ -62,4 +62,4 @@ export const unreadFirstSetting: DeviceSetting = {
   }),
   write: (value) => setUnreadFirstPreference(value as boolean),
   subscribe,
-};
+} as const satisfies DeviceSetting;

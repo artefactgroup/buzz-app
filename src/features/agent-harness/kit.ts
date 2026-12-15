@@ -454,6 +454,7 @@ export function harnessKit(sources: Sources): HarnessKit {
         context: unseen,
         total: earlier.length + 1,
         names,
+        owner: agent.owner,
         ...(signingAuthority ? { signingAuthority } : {}),
         ...(project ? { project } : {}),
         ...(wake ? { wake: { ...wake, text: wakeBody } } : {}),

@@ -3,6 +3,16 @@
   min-width: 0;
   flex-shrink: 0;
 }
+/* Work under its agent's own message is that message's next row, so the
+   row's own stacked spacing is the whole gap. */
+.joined {
+  margin-block-start: 0;
+}
+/* Work that moved under its agent's message was already showing: no arrival. */
+.moved,
+.moved > * {
+  animation: none;
+}
 .previews {
   display: flex;
   flex-direction: column;
@@ -83,36 +93,64 @@
   padding: var(--space-1);
 }
 
-/* Dots alone are narrower than Stop: keep room for the inset, the dots and the
-   Stop slot, so the dots stay visible and open Activity beside Stop. */
+/* Dots alone are narrower than Stop: showing Stop grows the bubble to the
+   right to fit the inset, the dots and the Stop slot, so the dots stay visible
+   and open Activity beside Stop. A wider bubble keeps its size, and its text
+   fades under Stop. */
 .overlayControls:has(> .inlineStop) {
+  position: relative;
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  min-width: calc(
+  --inline-stop-room: calc(
     var(--space-4) +
     var(--space-5) +
     var(--space-2) +
     var(--space-16) +
     var(--space-8)
   );
+  min-width: var(--inline-stop-room);
 }
 .overlayControls > * {
   grid-area: 1 / 1;
 }
+/* The fade never reaches the dots, even while the bubble grows. */
 .overlayContent {
   display: flex;
   min-width: 0;
   width: 100%;
   mask-image: linear-gradient(
     to right,
-    currentColor calc(100% - var(--space-16) - var(--space-4)),
-    transparent calc(100% - var(--space-16))
+    currentColor
+      max(
+        100% -
+        var(--space-16) -
+        var(--space-4),
+        var(--space-5) +
+        var(--space-2)
+      ),
+    transparent
+      max(
+        100% -
+        var(--space-16),
+        var(--space-5) +
+        var(--space-2) +
+        var(--space-4)
+      )
   );
 }
+/* Out of flow, so a hidden Stop takes no room from a bubble that hugs its
+   content. It sits where the grown bubble ends from the start, so it never
+   covers the dots while the bubble grows under it. */
 .inlineStop {
+  position: absolute;
+  inset-block: 0;
+  inset-inline-start: calc(
+    max(100%, var(--inline-stop-room)) -
+    var(--space-16) -
+    var(--space-8)
+  );
   z-index: 1;
   pointer-events: none;
-  justify-self: end;
   display: flex;
   justify-content: end;
   align-items: center;
@@ -123,6 +161,17 @@
   pointer-events: auto;
 }
 @media (hover: hover) and (pointer: fine) {
+  /* At rest the bubble hugs its content. */
+  .overlayControls:has(> .inlineStop) {
+    min-width: 0;
+  }
+  .overlayControls:hover:has(> .inlineStop),
+  .overlayControls:has(> .inlineStop[data-stopping]),
+  .overlayControls:has(> .inlineStop :focus),
+  html[data-keyboard-navigation]
+    .overlayControls:has(> .inlineStop):has(:focus-visible) {
+    min-width: var(--inline-stop-room);
+  }
   .inlineStop > button {
     pointer-events: none;
   }
@@ -163,5 +212,13 @@
     > .inlineStop
     > button {
     pointer-events: auto;
+  }
+}
+/* The bubble's left edge stays put while it grows to fit Stop. */
+@media (hover: hover) and (pointer: fine) and (
+    prefers-reduced-motion: no-preference
+  ) {
+  .overlayControls:has(> .inlineStop) {
+    transition: min-width var(--duration-fast) var(--ease-state);
   }
 }

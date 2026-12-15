@@ -1,4 +1,4 @@
-import { useId, useState } from "react";
+import { memo, useId, useState } from "react";
 import type { InboxReaction } from "../../features/relay/inbox-reactions";
 import { groupReactions } from "../../features/relay/fold";
 import { useReactionEmoji } from "../../features/messages/reaction-emoji";
@@ -42,10 +42,14 @@ type ResolveName = (
  * rows again, remounting rows a filter hid. The budget counts the source
  * text, which is the key. */
 const previews = new ByteLru<string>(500, 1024 * 1024);
+// Keep enough of the flattened preview for whole HTTPS `/open/message` thread
+// links (~225-260 chars in UUID channels) to reach `PreviewText` intact so they
+// resolve to channel chips instead of raw truncated URLs.
+const ROW_PREVIEW_LIMIT = 512;
 const rowPreview = (content: string) => {
   let text = previews.get(content);
   if (text === undefined) {
-    text = messagePreview(content);
+    text = messagePreview(content, { limit: ROW_PREVIEW_LIMIT });
     previews.set(content, text, content.length);
   }
   return text;
@@ -209,7 +213,7 @@ export const rowProfileIds = (
 ];
 
 /** One Inbox conversation row's button: avatar, sender, source, time, preview and unread mark. */
-export function InboxRowButton({
+export const InboxRowButton = memo(function InboxRowButton({
   item,
   identity: { sender, context, profile, more },
   session,
@@ -310,10 +314,10 @@ export function InboxRowButton({
       }
     />
   );
-}
+});
 
 /** Reaction activity is context, never an unread conversation or a read action. */
-export function ReactionRowButton({
+function ReactionRow({
   item,
   session,
   profiles,
@@ -444,6 +448,28 @@ export function ReactionRowButton({
     />
   );
 }
+// The list rebuilds reaction rows on every render: the same message and
+// events are the same row.
+function sameReactionRow(
+  previous: ComponentProps<typeof ReactionRow>,
+  next: ComponentProps<typeof ReactionRow>,
+) {
+  const { item: a, ...rest } = previous;
+  const { item: b, ...nextRest } = next;
+  return (
+    a.id === b.id &&
+    a.channelId === b.channelId &&
+    a.message === b.message &&
+    a.createdAt === b.createdAt &&
+    a.events.length === b.events.length &&
+    a.events.every((event, index) => event === b.events[index]) &&
+    Object.keys(rest).length === Object.keys(nextRest).length &&
+    Object.entries(nextRest).every(([key, value]) =>
+      Object.is(value, rest[key as keyof typeof rest]),
+    )
+  );
+}
+export const ReactionRowButton = memo(ReactionRow, sameReactionRow);
 function ActivityReactionGlyph({
   reaction,
   session,
@@ -452,7 +478,7 @@ function ActivityReactionGlyph({
   session: RelaySession;
 }) {
   const emoji = useReactionEmoji(reaction, session);
-  const source = emoji ? session.media(emoji.url) : undefined;
+  const source = emoji ? session.media(emoji.url, "emoji") : undefined;
   const [failed, setFailed] = useState<string>();
   if (source && source !== failed)
     return (

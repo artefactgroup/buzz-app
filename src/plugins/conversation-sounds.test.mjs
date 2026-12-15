@@ -281,6 +281,14 @@ it("matches a choice saved in real session details to a real incoming channel no
       memberships: [{ id: selected, name: "Example" }],
     }),
     subscribe: () => () => {},
+    held: () => [selected],
+    subscribeHeld: (listener) => relay.subscribe(listener),
+    retained: ({ viewer: heldViewer, communityOrigin }) => {
+      const state = relay.snapshot();
+      return state.viewer === heldViewer && state.origin === communityOrigin
+        ? state
+        : undefined;
+    },
   };
   const plays = [];
   const show = vi.fn(async () => {});

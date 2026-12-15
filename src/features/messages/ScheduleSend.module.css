@@ -1,60 +1,19 @@
-.form {
+/* The send-time picker beside the button that opened it. */
+.picker {
   display: flex;
   flex-direction: column;
   gap: var(--space-3);
+  width: min(20rem, calc(100vw - var(--space-8)));
 }
 
-.custom {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: var(--space-3);
-}
-
-.groups {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-5);
-}
-
-.list {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-3);
+.summary {
   margin: 0;
-  padding: 0;
-  list-style: none;
 }
 
-.list > * + * {
-  padding-block-start: var(--space-3);
-  border-block-start: 1px solid var(--border-standard);
-}
-
-/* Message and time, with its actions menu at the trailing edge. */
-.row {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  column-gap: var(--space-3);
-  row-gap: var(--space-1);
-  align-items: start;
-}
-
-.row > :not(.more) {
-  grid-column: 1;
-}
-
-/* Show full message keeps its own width. */
-.row > button {
-  justify-self: start;
-}
-
-.more {
-  grid-column: 2;
-  grid-row: 1 / span 2;
-}
-
-.status {
-  margin: 0;
+.pickerActions {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--space-2);
 }
 
 /* Separates passive draft tools from the schedule-send action. */
@@ -67,18 +26,18 @@
   opacity: 0.6;
 }
 
-/* One compact line above the composer when scheduled messages wait here. */
+/* One quiet line above the composer while messages wait here. */
 .bar {
-  margin: 0 0 var(--space-1);
-  padding-inline: var(--space-3);
   display: flex;
-  align-items: center;
-  gap: var(--space-1);
+  min-width: 0;
+  margin: 0 0 var(--space-1);
+  padding-inline: var(--space-1);
   color: var(--text-secondary);
 }
 
-.bar > svg {
-  flex: none;
+.bar > button {
+  min-width: 0;
+  max-width: 100%;
 }
 
 .barText {
@@ -88,34 +47,64 @@
   text-overflow: ellipsis;
 }
 
-.preview {
+/* The conversation's list inside its composer sheet. */
+.sheet {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.groups {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-5);
+}
+
+/* Drafts & sent's day headings: aligned with the rows' leading slot. */
+.day {
   margin: 0;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
+  padding: var(--space-1) var(--space-control-inset) var(--space-2);
+}
+
+.list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.row {
+  min-width: 0;
 }
 
 .actions {
   display: flex;
-  flex-wrap: wrap;
-  gap: var(--space-2);
-}
-
-/* Where a message goes: the channel's icon and name, opened like a sidebar row. */
-.place {
-  display: inline-flex;
+  flex: none;
   align-items: center;
-  gap: var(--space-1);
+  align-self: center;
+  gap: var(--space-half);
+  margin-inline-end: var(--space-control-inset);
 }
 
-.place a {
-  color: inherit;
-  text-decoration: none;
-  padding: var(--space-half);
-  margin-inline: calc(-1 * var(--space-half));
-  border-radius: var(--radius-chip);
+/* Why it didn't send, under the preview. */
+.problem {
+  margin: 0;
+  padding-inline-start: calc(
+    var(--space-control-inset) +
+    var(--space-8) +
+    var(--space-row-gap) -
+    var(--space-2)
+  );
 }
 
-.place a:hover {
-  color: var(--text-standard);
-  background: var(--affordance-link-hover);
+/* Quick actions appear with the pointer; touch and keyboard always reach
+ * them. */
+@media (hover: hover) and (pointer: fine) {
+  .row .actions {
+    opacity: 0;
+  }
+  .row:hover .actions,
+  .row:focus-within .actions,
+  .row[data-active] .actions {
+    opacity: 1;
+  }
 }

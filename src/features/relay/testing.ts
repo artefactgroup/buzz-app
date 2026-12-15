@@ -3,7 +3,9 @@ import { bytesToHex, hexToBytes } from "nostr-tools/utils";
 import {
   finalizeEvent,
   generateSecretKey,
+  getEventHash,
   getPublicKey,
+  verifiedSymbol,
   type EventTemplate,
 } from "nostr-tools";
 import {
@@ -45,6 +47,21 @@ export function signed(
   template: Omit<EventTemplate, "created_at"> & { created_at?: number },
 ): RelayEvent {
   return finalizeEvent({ created_at: 1_700_000_000, ...template }, key.secret);
+}
+/** An event as live callbacks receive it, after the transport checked its
+ * signature: a real id but no signature. For tests that hand many events
+ * straight to a store, where signing each one would take most of the time. */
+export function unsigned(
+  key: Key,
+  template: Omit<EventTemplate, "created_at"> & { created_at?: number },
+): RelayEvent {
+  const event = { created_at: 1_700_000_000, ...template, pubkey: key.pubkey };
+  return {
+    ...event,
+    id: getEventHash(event),
+    sig: "0".repeat(128),
+    [verifiedSymbol]: true,
+  };
 }
 /** A real NIP-OA delegation on an agent's signed profile. */
 export async function ownedProfile(

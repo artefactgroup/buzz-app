@@ -18,6 +18,8 @@ export const apply: PluginModule["apply"] = (ctx) => {
     order: 100,
     // Lets the author remove a card from the composer before sending.
     drafts: true,
+    // Fits the rail's small slot.
+    rail: true,
     component: (props) => <LinkPreview {...props} loader={loader} />,
   });
 };

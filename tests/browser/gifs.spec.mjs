@@ -292,7 +292,16 @@ test("relay-backed GIF tab searches KLIPY and inserts URL-only media", async ({
   await expect(searchFrame).toHaveCSS("outline-style", "none");
   await expect(searchFrame).toHaveClass(/search-field/);
   await expect(searchFrame).toHaveCSS("background-color", "rgb(255, 255, 255)");
-  await expect(searchFrame).toHaveCSS("border-top-color", "rgb(128, 128, 128)");
+  // After a key press, the focused field shows keyboard focus as its border.
+  const focusBorder = await searchFrame.evaluate((element) => {
+    const probe = document.createElement("div");
+    probe.style.borderColor = "var(--border-focus)";
+    element.append(probe);
+    const color = getComputedStyle(probe).borderColor;
+    probe.remove();
+    return color;
+  });
+  await expect(searchFrame).toHaveCSS("border-top-color", focusBorder);
   await expect(search).toHaveCSS("color", "rgb(15, 15, 15)");
   await expect(search).toHaveCSS("font-family", /Inter Variable/);
   const gifSearchPosition = await searchFrame.boundingBox();

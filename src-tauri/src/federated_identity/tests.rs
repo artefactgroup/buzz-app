@@ -21,6 +21,8 @@ pub(super) struct Memory {
     /// `SecureStore` reports `storage-busy` once it has marked the refusal.
     pub(super) contended: AtomicBool,
     reads: AtomicUsize,
+    /// `Store::release_holds`, for every revision.
+    borrowed: AtomicBool,
 }
 impl Store for Memory {
     fn read(&self) -> Result<Option<Zeroizing<Vec<u8>>>, &'static str> {
@@ -86,6 +88,9 @@ impl Store for Memory {
         *raw = None;
         *self.refusal.lock().unwrap() = None;
         Ok(())
+    }
+    fn release_holds(&self, _: &str) -> bool {
+        self.borrowed.load(Ordering::SeqCst)
     }
 }
 pub(super) fn host(store: Arc<Memory>) -> FederatedIdentity {
@@ -495,11 +500,139 @@ fn the_login_start_asks_only_for_the_sign_up_screen_and_forced_login_it_was_give
         let asked = LoginStart {
             signup,
             force_login,
+            ..LoginStart::default()
         };
         assert_eq!(
-            login_start(&config, "challenge", asked).as_str(),
+            login_start(&config, "challenge", &asked).as_str(),
             format!("{start}{hints}")
         );
+    }
+}
+
+#[tokio::test]
+async fn identity_action_login_refuses_dpop_malformed_and_inflight_attempts_before_opening_a_browser(
+) {
+    let app = tauri::test::mock_builder()
+        .build(crate::app_context())
+        .unwrap();
+    for (mode, expected) in [
+        ("dpop", "identity-action-unavailable"),
+        ("malformed", "identity-action-unavailable"),
+        ("signing-in", "sign-in-in-progress"),
+        ("renewing", "sign-in-in-progress"),
+    ] {
+        let mut owner = host(Arc::new(Memory::default()));
+        if mode == "dpop" {
+            Arc::get_mut(&mut owner.0)
+                .unwrap()
+                .config
+                .as_mut()
+                .unwrap()
+                .dpop = Some(config::DpopMode::Software);
+        }
+        if mode == "signing-in" {
+            owner.state().snapshot.status = Status::SigningIn;
+        }
+        if mode == "renewing" {
+            owner.state().snapshot.renewing = true;
+        }
+        let start = LoginStart {
+            identity_action: Some(
+                if mode == "malformed" {
+                    "not-an-action"
+                } else {
+                    "00000000-0000-4000-8000-000000000001"
+                }
+                .into(),
+            ),
+            ..LoginStart::default()
+        };
+        assert_eq!(
+            owner.sign_in(app.handle(), start).await.err(),
+            Some(expected)
+        );
+    }
+}
+
+#[test]
+fn identity_action_login_uses_the_account_cli_pkce_endpoint_not_the_adapter() {
+    let mut config = host(Arc::new(Memory::default())).0.config.clone().unwrap();
+    config.identity_origin = "https://account.example".into();
+    config.api_base_path = "/mount/".into();
+    let action = "00000000-0000-4000-8000-000000000001";
+    let login = login_start(
+        &config,
+        "challenge",
+        &LoginStart {
+            identity_action: Some(action.into()),
+            force_login: true,
+            ..LoginStart::default()
+        },
+    );
+    assert_eq!(
+        login.origin().ascii_serialization(),
+        "https://account.example"
+    );
+    assert_eq!(login.path(), "/mount/v1/auth/login");
+    let query: std::collections::HashMap<_, _> = login.query_pairs().collect();
+    assert_eq!(
+        query.get("nostr_identity_action_id").map(|v| v.as_ref()),
+        Some(action)
+    );
+    assert_eq!(query.get("type").map(|v| v.as_ref()), Some("cli"));
+    assert_eq!(
+        query.get("code_challenge").map(|v| v.as_ref()),
+        Some("challenge")
+    );
+    assert_eq!(
+        query.get("code_challenge_method").map(|v| v.as_ref()),
+        Some("S256")
+    );
+    assert!(!query.contains_key("handoff_challenge"));
+}
+
+#[tokio::test]
+async fn identity_action_exchange_uses_pkce_and_adopts_a_verified_cli_session() {
+    for expiry in ["2099-01-01T00:00:00Z", "2099-01-01T00:00:00.123456Z"] {
+        let (base, wire) = adapter(vec![
+            serde_json::json!({"session_credential":"purpose-token","expires_at":expiry}),
+            serde_json::json!({"expires_at":"2099-01-01T00:00:00Z","email":"a@example.com"}),
+        ])
+        .await;
+        let store = Arc::new(Memory::default());
+        let mut owner = at_adapter(store.clone(), base.clone());
+        let config = Arc::get_mut(&mut owner.0).unwrap().config.as_mut().unwrap();
+        config.identity_origin = url::Url::parse(&base)
+            .unwrap()
+            .origin()
+            .ascii_serialization();
+        config.api_base_path = "/mount/".into();
+        let revision = owner.snapshot().revision;
+        owner
+            .finish_login_flow(
+                "code",
+                "secret",
+                &revision,
+                &CancellationToken::new(),
+                None,
+                true,
+            )
+            .await
+            .unwrap();
+        let seen = wire.await.unwrap();
+        assert_eq!(
+            seen[0].target,
+            "POST /mount/v1/auth/login/exchange HTTP/1.1"
+        );
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&seen[0].body).unwrap(),
+            serde_json::json!({"code":"code","code_verifier":"secret"})
+        );
+        assert!(owner.snapshot().status == Status::SignedIn);
+        assert_ne!(owner.snapshot().revision, revision);
+        let saved = store.raw.lock().unwrap();
+        let record: Record = serde_json::from_slice(saved.as_ref().unwrap()).unwrap();
+        assert_eq!(record.expires_at, "2099-01-01T00:00:00Z");
     }
 }
 
@@ -553,6 +686,7 @@ async fn an_explicit_sign_out_asks_for_credentials_until_a_sign_in_completes_eve
     let asked = owner.state().asking(LoginStart {
         signup: true,
         force_login: false,
+        ..LoginStart::default()
     });
     assert!(asked.signup && asked.force_login);
 
@@ -946,6 +1080,16 @@ async fn sign_out_of_buzz_revokes_nothing() {
     // Sign out of Buzz closes every server and removes their records itself.
     host.close();
     assert!(host.snapshot().status == Status::SignedOut);
+    assert_eq!(revoked(&host).await, 0);
+}
+
+#[tokio::test]
+async fn signing_out_of_a_session_borrowed_from_buzz_app_leaves_it_signed_in_there() {
+    let store = Arc::new(Memory::default());
+    store.borrowed.store(true, Ordering::SeqCst);
+    let (host, _) = signed_in_at(store.clone(), UNREACHABLE.into(), "a@example.com");
+    assert!(host.sign_out(None).await.status == Status::SignedOut);
+    assert!(store.raw.lock().unwrap().is_none());
     assert_eq!(revoked(&host).await, 0);
 }
 
@@ -1856,6 +2000,51 @@ async fn a_canceled_or_failed_renewal_leaves_the_session_intact() {
 }
 
 #[tokio::test]
+async fn a_wrong_account_purpose_login_keeps_the_session_and_agent_grants() {
+    use super::agent::grant::{tests::MemoryGrants, Grant, GrantStore};
+    let (base, server) = adapter(vec![
+        serde_json::json!({"session_credential":"other-session-token","expires_at":"2099-02-01T00:00:00Z"}),
+        serde_json::json!({"expires_at":"2099-02-01T00:00:00Z","email":"b@example.com"}),
+    ]).await;
+    let store = Arc::new(Memory::default());
+    let (host, old) = signed_in_at(store.clone(), base, "a@example.com");
+    let grants = Arc::new(MemoryGrants::default());
+    let tokens = super::agent::tests::requiring(host.clone(), grants.clone());
+    let (owner, agent) = ("b".repeat(64), "c".repeat(64));
+    let listed = (owner.clone(), agent.clone());
+    tokens.watch(move || Ok(vec![listed.clone()]));
+    grants
+        .write(
+            &host.agent_grant_key(&owner, &agent),
+            &Grant::new(
+                owner,
+                agent,
+                "a@example.com".into(),
+                "issuer".into(),
+                "working-grant".into(),
+            ),
+        )
+        .unwrap();
+    let before = grants.0.lock().unwrap().clone();
+    let revision = host.snapshot().revision;
+    let retirements = host.retirements();
+    let cancel = host.state().cancellation.child_token();
+    let result = host
+        .finish_login_flow("code", "secret", &revision, &cancel, None, true)
+        .await;
+    assert_eq!(
+        result.err().map(|failure| failure.code),
+        Some("login-refused")
+    );
+    assert_eq!(host.snapshot().revision, revision);
+    assert_eq!(host.snapshot().email.as_deref(), Some("a@example.com"));
+    assert_eq!(host.retirements(), retirements);
+    assert_eq!(store.raw.lock().unwrap().as_deref(), Some(&*old.raw));
+    assert_eq!(*grants.0.lock().unwrap(), before);
+    server.await.unwrap();
+}
+
+#[tokio::test]
 async fn a_renewal_into_another_account_retires_derived_state() {
     let (base, server) = adapter(vec![
         serde_json::json!({"session_token":"other-session-token","expires_at":"2099-02-01T00:00:00Z"}),
@@ -2181,8 +2370,83 @@ fn shown_reasons(copy: &FederatedIdentity) -> Vec<endings::Reason> {
         .map(|ending| ending.reason)
         .collect()
 }
+/// A restore found the saved sign-in unusable for `failure`: it asks for a
+/// new sign-in, and lists why as the one recent sign-in event.
+#[track_caller]
+fn assert_unusable(snapshot: &Snapshot, failure: &'static str) {
+    assert!(matches!(snapshot.status, Status::ReauthenticationRequired));
+    assert_eq!(snapshot.failure, Some(failure));
+    let listed: Vec<_> = snapshot
+        .endings
+        .iter()
+        .map(|ending| (ending.reason, ending.failure.as_deref()))
+        .collect();
+    assert_eq!(listed, [(endings::Reason::Unusable, Some(failure))]);
+}
 fn denied() -> (u16, serde_json::Value) {
     (401, serde_json::json!({"error": "session_expired"}))
+}
+
+/// A saved sign-in that can't be used here stays saved for the next sign-in
+/// to replace, so every copy and every launch finds it
+/// again. It is listed once.
+#[tokio::test]
+async fn a_saved_sign_in_that_cannot_be_used_is_listed_once() {
+    let root = tempfile::tempdir().unwrap();
+    let marker = root.path().join("account.signed-out");
+    let store = Arc::new(Memory::default());
+    // Saved bound to a device key; this build signs in without one.
+    let mut bound: Record = serde_json::from_slice(&record().raw).unwrap();
+    bound.version = 2;
+    bound.dpop_mode = Some(config::DpopMode::Software);
+    bound.device_key = Some(format!("xyz.buzz.native-dpop.{}", uuid::Uuid::new_v4()));
+    *store.raw.lock().unwrap() = Some(Zeroizing::new(serde_json::to_vec(&bound).unwrap()));
+    let open = || marked(store.clone(), UNREACHABLE.into(), &marker);
+    let lists_it_once = |copy: FederatedIdentity| async move {
+        assert_unusable(&copy.restore().await, "credential-mode-changed");
+    };
+    // Two running copies, then a restart.
+    let [first, second] = [(); 2].map(|()| open());
+    lists_it_once(first).await;
+    lists_it_once(second).await;
+    lists_it_once(open()).await;
+    assert_eq!(saved_reasons(&marker), [endings::Reason::Unusable]);
+}
+
+/// A saved sign-in whose sign-out couldn't remove it (it keeps its
+/// refusal mark) has already ended: a launch that can't use it (another
+/// sign-in mode, or its key missing) doesn't list it as unusable, and the
+/// launch that removes it lists it once, as already ended.
+#[tokio::test]
+async fn an_ended_sign_in_that_cannot_be_used_is_not_listed_as_unusable() {
+    let root = tempfile::tempdir().unwrap();
+    let marker = root.path().join("account.signed-out");
+    let store = Arc::new(Memory::default());
+    let ended = record();
+    let mut bound: Record = serde_json::from_slice(&ended.raw).unwrap();
+    bound.version = 2;
+    bound.dpop_mode = Some(config::DpopMode::Software);
+    bound.device_key = Some(format!("xyz.buzz.native-dpop.{}", uuid::Uuid::new_v4()));
+    *store.raw.lock().unwrap() = Some(Zeroizing::new(serde_json::to_vec(&bound).unwrap()));
+    *store.refusal.lock().unwrap() = Some(ended.record.revision.clone());
+    let open = || marked(store.clone(), UNREACHABLE.into(), &marker);
+    let snapshot = open().restore().await;
+    assert!(matches!(snapshot.status, Status::ReauthenticationRequired));
+    assert_eq!(snapshot.failure, Some("credential-mode-changed"));
+    assert!(snapshot.endings.is_empty());
+    // Saved for this sign-in mode, but its device key is missing.
+    #[cfg(target_os = "macos")]
+    {
+        let snapshot = bound_host(store.clone(), "https://identity.example".into())
+            .restore()
+            .await;
+        assert_eq!(snapshot.failure, Some("device-key-unavailable"));
+        assert!(snapshot.endings.is_empty());
+    }
+    // The same sign-in, read by a build it was saved for.
+    *store.raw.lock().unwrap() = Some(ended.raw.clone());
+    assert!(open().restore().await.status == Status::SignedOut);
+    assert_eq!(saved_reasons(&marker), [endings::Reason::AlreadyEnded]);
 }
 
 /// Each copy holding a session sees its lifetime end, from its own
@@ -2294,6 +2558,7 @@ async fn settings_shows_the_ending_a_copy_saves_after_the_other_read_the_list() 
         at: "2099-01-01T00:00:00Z".into(),
         reason: endings::Reason::Expired,
         failure: None,
+        record: None,
     };
     loser.state().snapshot.endings.push(unsaved);
     loser.for_settings().await;
@@ -2665,9 +2930,7 @@ async fn credential_mode_change_and_missing_device_key_require_fresh_login_witho
                 .unwrap()
                 .dpop = Some(config::DpopMode::Software);
         }
-        let result = owner.restore().await;
-        assert!(matches!(result.status, Status::ReauthenticationRequired));
-        assert_eq!(result.failure, Some("credential-mode-changed"));
+        assert_unusable(&owner.restore().await, "credential-mode-changed");
         assert!(owner.state().restored);
         assert!(owner.authorization().is_none());
         assert!(memory.raw.lock().unwrap().is_some());
@@ -2679,9 +2942,7 @@ async fn credential_mode_change_and_missing_device_key_require_fresh_login_witho
     record.device_key = Some(format!("xyz.buzz.native-dpop.{}", uuid::Uuid::new_v4()));
     *memory.raw.lock().unwrap() = Some(Zeroizing::new(serde_json::to_vec(&record).unwrap()));
     let owner = bound_host(memory, "https://identity.example".into());
-    let result = owner.restore().await;
-    assert_eq!(result.failure, Some("device-key-unavailable"));
-    assert!(matches!(result.status, Status::ReauthenticationRequired));
+    assert_unusable(&owner.restore().await, "device-key-unavailable");
     assert!(owner.state().restored);
 }
 
@@ -2974,9 +3235,9 @@ async fn restore_asks_for_sign_in_when_the_issuer_keeps_refusing_the_bound_proof
         assert_eq!(seen.await.unwrap().len(), 2);
         if signed_in {
             assert!(matches!(snapshot.status, Status::SignedIn));
+            assert!(snapshot.endings.is_empty());
         } else {
-            assert!(matches!(snapshot.status, Status::ReauthenticationRequired));
-            assert_eq!(snapshot.failure, Some("dpop-refused"));
+            assert_unusable(&snapshot, "dpop-refused");
             assert!(owner.state().restored);
             assert!(owner.authorization().is_none());
             // As for a missing key, the new sign-in replaces and retires the record.

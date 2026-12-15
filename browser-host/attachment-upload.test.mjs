@@ -95,6 +95,9 @@ test("binary upload signs exact bytes for the captured community; existing proxy
       expect(auth.kind).toBe(24242);
       expect(auth.tags).toContainEqual(["t", "upload"]);
       expect(auth.tags).toContainEqual(["x", descriptor(bytes).sha256]);
+      expect(auth.tags.filter(([name]) => name === "usage")).toEqual([
+        ["usage", "attachment"],
+      ]);
       expect(init.headers["X-SHA-256"]).toBe(descriptor(bytes).sha256);
       expect(auth.tags).toContainEqual([
         "expiration",
@@ -118,7 +121,11 @@ test("binary upload signs exact bytes for the captured community; existing proxy
     const uploaded = await fetch(`${endpoint}/upload`, {
       method: "POST",
       body: bytes,
-      headers: { Origin: h.base, "Content-Type": "application/octet-stream" },
+      headers: {
+        Origin: h.base,
+        "Content-Type": "application/octet-stream",
+        "X-Buzz-Upload-Usage": "attachment",
+      },
     });
     expect(uploaded.status).toBe(200);
     const result = await uploaded.json();
@@ -131,6 +138,33 @@ test("binary upload signs exact bytes for the captured community; existing proxy
     expect(downloaded.headers.get("x-content-type-options")).toBe("nosniff");
     expect(Buffer.from(await downloaded.arrayBuffer())).toEqual(bytes);
     expect(h.calls.map((c) => c.url)).toEqual([`${other}/upload`, result.url]);
+  } finally {
+    await h.close();
+  }
+});
+
+test.each([
+  ["no usage header", {}],
+  ["an unknown usage", { "X-Buzz-Upload-Usage": "Attachment" }],
+])("signs no usage tag for %s", async (_case, usage) => {
+  const h = await harness((_url, init) => Response.json(descriptor(init.body)));
+  try {
+    const response = await h.post("notes", {
+      headers: {
+        Origin: h.base,
+        "Content-Type": "application/octet-stream",
+        ...usage,
+      },
+    });
+    expect(response.status).toBe(200);
+    const { headers } = h.calls[0].init;
+    const auth = JSON.parse(
+      Buffer.from(headers.Authorization.slice(6), "base64url"),
+    );
+    expect(auth.tags.filter(([name]) => name === "usage")).toEqual([]);
+    expect(
+      Object.keys(headers).map((name) => name.toLowerCase()),
+    ).not.toContain("x-buzz-upload-usage");
   } finally {
     await h.close();
   }

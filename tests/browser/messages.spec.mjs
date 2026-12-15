@@ -1114,14 +1114,11 @@ for (const privateSource of [false, true]) {
         const descBox = await description.boundingBox();
         const toBox = await to.boundingBox();
         expect(toBox.y - descBox.y - descBox.height).toBeLessThan(40);
-        await expect(
-          dialog.getByRole("textbox", { name: "Note (optional)" }),
-        ).toHaveAttribute("rows", "2");
         const preview = dialog.getByRole("group", {
           name: /Forwarded message from/,
         });
         const noteBox = await dialog
-          .getByRole("textbox", { name: "Note (optional)" })
+          .locator("[data-composer-dock]")
           .boundingBox();
         const previewBox = await preview.boundingBox();
         expect(Math.abs(previewBox.width - noteBox.width)).toBeLessThan(1);

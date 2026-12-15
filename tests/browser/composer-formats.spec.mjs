@@ -68,6 +68,18 @@ test("list toolbar, native item splitting and indentation survive reload and sen
   await expect(input.locator("ul ul > li")).toHaveText("three");
   await page.getByRole("button", { name: "Ordered list", exact: true }).click();
   await expect(input.locator("ul ol > li")).toHaveText("three");
+  await page.keyboard.press("Enter");
+  await page.keyboard.press("Enter");
+  await page.keyboard.press("Enter");
+  const paragraphAfterList = input.locator(":scope > p");
+  await expect(paragraphAfterList).toHaveText("");
+  await page.keyboard.press("Backspace");
+  await expect(paragraphAfterList).toHaveCount(0);
+  await expect(input.getByRole("listitem")).toHaveCount(3);
+  await page.keyboard.press("ControlOrMeta+z");
+  await expect(paragraphAfterList).toHaveText("");
+  await page.keyboard.press("ControlOrMeta+Shift+z");
+  await expect(paragraphAfterList).toHaveCount(0);
   await page.keyboard.press("Shift+Tab");
   await page.keyboard.press("Shift+Enter");
   await page.keyboard.press("Shift+Enter");

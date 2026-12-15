@@ -2,21 +2,23 @@ import { describe, expect, it, vi } from "vitest";
 import type { Reminder } from "../../features/relay/reminders";
 import {
   MAX_DELAY_MS,
+  closedForMessage,
+  completedItems,
   TIME_PRESETS,
   countDue,
-  customDefaultDate,
   dueDateLabel,
   dueLabel,
   dueSince,
-  groupReminders,
   isDue,
   navigableTarget,
   nextDelay,
   nowSeconds,
-  parseCustomDateTime,
-  pendingMessageIds,
+  savedForMessages,
   presetHint,
+  savedCounts,
+  savedGroups,
   shiftedFrom,
+  shortNote,
   todayDateString,
 } from "./model";
 
@@ -25,13 +27,16 @@ const reminder = ({
   notBefore,
   status = "pending",
   target,
+  label,
+  createdAt = 0,
 }: Partial<Reminder>): Reminder => ({
   id,
   eventId: `${id}-evt`,
-  createdAt: 0,
+  createdAt,
   status,
   ...(notBefore !== undefined ? { notBefore } : {}),
   ...(target ? { target } : {}),
+  ...(label ? { label } : {}),
 });
 const NOW = 1000;
 const target = (eventId = "e", channelId = "c") => ({
@@ -96,33 +101,87 @@ describe("due reminders", () => {
   });
 });
 
-describe("reminder grouping", () => {
-  it("buckets pending reminders, lists done newest first and hides cancelled", () => {
-    const groups = groupReminders(
-      [
-        reminder({ id: "later", notBefore: 3000 }),
-        reminder({ id: "zero", notBefore: 0 }),
-        reminder({ id: "overdue", notBefore: 500 }),
-        reminder({ id: "today", notBefore: 1500 }),
-        { ...reminder({ id: "done", status: "done" }), createdAt: 1 },
-        { ...reminder({ id: "done-later", status: "done" }), createdAt: 2 },
-        reminder({ id: "cancelled", notBefore: 1500, status: "cancelled" }),
-      ],
-      NOW,
-      2000,
-    );
-    expect(groups.map((g) => [g.label, g.reminders.map((r) => r.id)])).toEqual([
-      ["Overdue", ["zero", "overdue"]],
-      ["Today", ["today"]],
-      ["Upcoming", ["later"]],
-      ["Done", ["done-later", "done"]],
+describe("saved groups", () => {
+  const items = [
+    reminder({ id: "later", notBefore: 3000, label: "to-do" }),
+    reminder({ id: "zero", notBefore: 0, label: "keep" }),
+    reminder({ id: "overdue", notBefore: 500, label: "to-do" }),
+    reminder({ id: "undated-old", createdAt: 1, label: "keep" }),
+    reminder({ id: "undated-new", createdAt: 2 }),
+    reminder({ id: "custom", createdAt: 3, label: "travel" }),
+    reminder({ id: "done", status: "done", createdAt: 1, label: "to-do" }),
+    reminder({ id: "dismissed", status: "cancelled", createdAt: 2 }),
+  ];
+  const ids = (filter: string) =>
+    savedGroups(items, NOW, filter).map((g) => [
+      g.label,
+      g.reminders.map((r) => r.id),
     ]);
-    expect(
-      groupReminders([reminder({ notBefore: 3000 })], NOW, 2000).map(
-        (g) => g.label,
-      ),
-    ).toEqual(["Upcoming"]);
-    expect(groupReminders([], NOW, 2000)).toEqual([]);
+
+  it("puts due items first, then scheduled, then undated newest first", () => {
+    expect(ids("all")).toEqual([
+      ["Due now", ["zero", "overdue"]],
+      ["Later", ["later", "custom", "undated-new", "undated-old"]],
+    ]);
+  });
+
+  it("filters by label, leaving unlabeled and unknown labels under All only", () => {
+    expect(ids("to-do")).toEqual([
+      ["Due now", ["overdue"]],
+      ["Later", ["later"]],
+    ]);
+    expect(ids("keep")).toEqual([
+      ["Due now", ["zero"]],
+      ["Later", ["undated-old"]],
+    ]);
+    expect(savedCounts(items)).toEqual({
+      all: 6,
+      "to-do": 2,
+      "follow-up": 0,
+      keep: 2,
+      completed: 2,
+    });
+  });
+
+  it("lists done and dismissed items under Completed, newest first", () => {
+    expect(ids("completed")).toEqual([["Completed", ["dismissed", "done"]]]);
+    expect(savedGroups([], NOW, "all")).toEqual([]);
+  });
+
+  it("keeps one Completed entry per message, and none once it is saved again", () => {
+    const closes = [
+      reminder({
+        id: "old",
+        status: "done",
+        createdAt: 1,
+        target: target("m"),
+      }),
+      reminder({
+        id: "new",
+        status: "cancelled",
+        createdAt: 2,
+        target: target("m"),
+      }),
+      reminder({
+        id: "other",
+        status: "done",
+        createdAt: 3,
+        target: target("n"),
+      }),
+    ];
+    const state = {
+      status: "ready",
+      hydrated: true,
+      reminders: closes,
+    } as const;
+    expect(completedItems(closes).map((r) => r.id)).toEqual(["other", "new"]);
+    expect(closedForMessage(state, "m")?.id).toBe("new");
+    const reopened = [
+      ...closes,
+      reminder({ id: "again", createdAt: 4, target: target("n") }),
+    ];
+    expect(completedItems(reopened).map((r) => r.id)).toEqual(["new"]);
+    expect(savedCounts(reopened).completed).toBe(1);
   });
 });
 
@@ -138,7 +197,7 @@ describe("reminder targets", () => {
     ).toBeUndefined();
   });
 
-  it("marks a message only while its reminder is pending, once per snapshot", () => {
+  it("marks a message only while it is saved and pending, once per snapshot", () => {
     const state = {
       status: "ready" as const,
       hydrated: true,
@@ -148,8 +207,8 @@ describe("reminder targets", () => {
         reminder({ id: "c" }),
       ],
     };
-    expect([...pendingMessageIds(state)]).toEqual(["m"]);
-    expect(pendingMessageIds(state)).toBe(pendingMessageIds(state));
+    expect([...savedForMessages(state).keys()]).toEqual(["m"]);
+    expect(savedForMessages(state)).toBe(savedForMessages(state));
   });
 });
 
@@ -175,28 +234,10 @@ describe("time presets", () => {
     expect(new Date((at["Next Monday at 9am"] ?? 0) * 1000).getDay()).toBe(1);
   });
 
-  it("accepts only well-formed future custom times", () => {
-    const day = (offset: number) => {
-      const d = new Date(Date.now() + offset);
-      return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
-    };
-    expect(parseCustomDateTime(day(86_400_000), "14:30")).toBeGreaterThan(
-      nowSeconds(),
-    );
-    expect(parseCustomDateTime(day(-365 * 86_400_000), "09:00")).toBeNull();
-    expect(parseCustomDateTime("", "09:00")).toBeNull();
-    expect(parseCustomDateTime("2099-01-01", "")).toBeNull();
-    expect(parseCustomDateTime("not-a-date", "09:00")).toBeNull();
-    expect(parseCustomDateTime("2099-01-01", "99:99")).toBeNull();
-    expect(todayDateString()).toBe(day(0));
-  });
-
-  it("starts custom times at the next 9am", () => {
+  it("names today as a zero-padded local date", () => {
     try {
-      vi.useFakeTimers({ toFake: ["Date"], now: new Date("2030-06-20T08:59") });
-      expect(customDefaultDate()).toBe("2030-06-20");
-      vi.setSystemTime(new Date("2030-06-20T09:00"));
-      expect(customDefaultDate()).toBe("2030-06-21");
+      vi.useFakeTimers({ toFake: ["Date"], now: new Date(2030, 0, 5, 23, 30) });
+      expect(todayDateString()).toBe("2030-01-05");
     } finally {
       vi.useRealTimers();
     }
@@ -206,11 +247,10 @@ describe("time presets", () => {
     const zone = process.env.TZ;
     process.env.TZ = "America/Los_Angeles";
     try {
-      const skipped = parseCustomDateTime("2099-03-08", "02:30");
-      expect(skipped).not.toBeNull();
-      expect(shiftedFrom("02:30", skipped ?? 0)).toBe(true);
-      const ordinary = parseCustomDateTime("2099-03-08", "04:30");
-      expect(shiftedFrom("04:30", ordinary ?? 0)).toBe(false);
+      const local = (time: string) =>
+        Math.floor(new Date(`2099-03-08T${time}`).getTime() / 1000);
+      expect(shiftedFrom("02:30", local("02:30"))).toBe(true);
+      expect(shiftedFrom("04:30", local("04:30"))).toBe(false);
     } finally {
       if (zone === undefined) delete process.env.TZ;
       else process.env.TZ = zone;
@@ -284,5 +324,16 @@ describe("dueLabel", () => {
     expect(presetHint(at(afterMidnight), at(late))).toBe(
       `${afterMidnight.toLocaleDateString([], { weekday: "short" })} ${time(afterMidnight)}`,
     );
+  });
+});
+
+describe("shortNote", () => {
+  it("keeps a note of up to 200 characters", () => {
+    expect(shortNote("x".repeat(200))).toBe("x".repeat(200));
+  });
+
+  it("cuts a longer note at 200 code points and adds an ellipsis", () => {
+    expect(shortNote(`${"x".repeat(199)} tail`)).toBe(`${"x".repeat(199)}…`);
+    expect(shortNote("👍".repeat(201))).toBe(`${"👍".repeat(200)}…`);
   });
 });

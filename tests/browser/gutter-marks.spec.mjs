@@ -1,6 +1,6 @@
 import { test, expect } from "./playwright-test.mjs";
 import { createServer } from "./vite-server.mjs";
-import { clickRow, hoverRow, virtuaIdle } from "./timeline.mjs";
+import { clickRow, hoverRow, virtuaIdle, wheel } from "./timeline.mjs";
 
 test.use({ video: "on" });
 
@@ -258,6 +258,170 @@ test("a toolbar clears the nearest mark when a day divider splits title runs", a
   }
 });
 
+for (const density of ["default", "compact"]) {
+  for (const [divider, label] of [
+    ["day", "a day divider"],
+    ["unread", "the New messages divider"],
+  ]) {
+    test(`an upper gutter mark above ${label} responds across its center and badge in ${density} density`, async ({
+      page,
+    }, testInfo) => {
+      const server = await createServer({
+        configFile: false,
+        envFile: false,
+        logLevel: "error",
+        server: { host: "127.0.0.1", port: 0, strictPort: false },
+      });
+      await server.listen();
+      try {
+        await page.setViewportSize({ width: 860, height: 700 });
+        await page.goto(
+          `http://127.0.0.1:${server.httpServer.address().port}/tests/fixtures/activity-groups.html?thread-title&gutter&divider-marks=${divider}`,
+        );
+        await page
+          .getByRole("button", {
+            name: density === "compact" ? "Compact" : "Bubbles",
+            exact: true,
+          })
+          .click();
+        await page.getByRole("button", { name: "Channel actions" }).click();
+        await page.getByRole("menuitemradio", { name: "Gutter marks" }).click();
+        await page.keyboard.press("Escape");
+        const history = page.getByRole("region", {
+          name: "Channel message history",
+        });
+        const marks = history.locator("[data-gutter-side]");
+        await expect(marks).toHaveCount(2);
+        await virtuaIdle(page, history);
+
+        const upper = marks.first();
+        const lower = marks.last();
+        const preview = page.getByRole("button", {
+          name: /^Open thread: Upper left-side title above divider/,
+        });
+        const upperRow = history.getByRole("button", {
+          name: /^Thread by .*: Upper left-side title above divider/,
+        });
+        const lowerRow = history.getByRole("button", {
+          name: /^Thread by .*: Lower left-side title below divider/,
+        });
+
+        const markBox = await upper.boundingBox();
+        const badgeBox = await upper.locator("svg").boundingBox();
+        expect(markBox).not.toBeNull();
+        expect(badgeBox).not.toBeNull();
+
+        const targets = [
+          {
+            name: "center",
+            x: markBox.x + markBox.width / 2,
+            y: markBox.y + markBox.height / 2,
+          },
+          {
+            name: "badge",
+            x: badgeBox.x + badgeBox.width / 2,
+            y: badgeBox.y + badgeBox.height / 2,
+          },
+        ];
+
+        for (const target of targets) {
+          await page.mouse.move(0, 0);
+          await expect(preview).toHaveCount(0);
+          await page.mouse.move(target.x, target.y);
+          await expect(preview).toBeVisible();
+          if (target.name === "badge") {
+            await page.screenshot({
+              path: testInfo.outputPath(
+                `divider-${divider}-${density}-badge-hover.png`,
+              ),
+            });
+          }
+          await page.mouse.click(target.x, target.y);
+          await expect(upper).toHaveAttribute("aria-expanded", "true");
+          await expect(upperRow).toBeVisible();
+          await page.mouse.click(target.x, target.y);
+          await expect(upper).toHaveAttribute("aria-expanded", "false");
+          await expect(upperRow).toHaveCount(0);
+        }
+
+        // Expanding the divider-led lower mark must not cover the upper mark.
+        await lower.click();
+        await expect(lowerRow).toBeVisible();
+        await virtuaIdle(page, history);
+        const badgeAfterLowerExpand = await upper.locator("svg").boundingBox();
+        expect(badgeAfterLowerExpand).not.toBeNull();
+        await page.mouse.click(
+          badgeAfterLowerExpand.x + badgeAfterLowerExpand.width / 2,
+          badgeAfterLowerExpand.y + badgeAfterLowerExpand.height / 2,
+        );
+        await expect(upper).toHaveAttribute("aria-expanded", "true");
+        await expect(upperRow).toBeVisible();
+
+        // Adjacent reply summary above the upper mark remains clickable.
+        await history
+          .getByRole("button", { name: /^View thread: 42 replies/ })
+          .click();
+        await expect(page.locator("output")).toHaveText(
+          `Opened thread ${"5".repeat(64)}`,
+        );
+      } finally {
+        await server.close();
+      }
+    });
+  }
+}
+
+test("a single mark whose plugin mark has a destination expands on click and Enter", async ({
+  page,
+}) => {
+  const server = await createServer({
+    configFile: false,
+    envFile: false,
+    logLevel: "error",
+    server: { host: "127.0.0.1", port: 0, strictPort: false },
+  });
+  await server.listen();
+  try {
+    await page.setViewportSize({ width: 860, height: 700 });
+    await page.goto(
+      `http://127.0.0.1:${server.httpServer.address().port}/tests/fixtures/activity-groups.html?thread-title&gutter&review-mark`,
+    );
+    await page.getByRole("button", { name: "Bubbles", exact: true }).click();
+    await page.getByRole("button", { name: "Channel actions" }).click();
+    await page.getByRole("menuitemradio", { name: "Gutter marks" }).click();
+    await page.keyboard.press("Escape");
+    const history = page.getByRole("region", {
+      name: "Channel message history",
+    });
+    const mark = history.getByRole("button", { name: /Review: Third title$/ });
+    // The title line is named for its mark's kind.
+    const titleRow = history.getByRole("button", {
+      name: /^Review by .*: Third title/,
+    });
+    await virtuaIdle(page, history);
+    await expect(mark).toHaveAttribute("aria-expanded", "false");
+    await mark.click();
+    await expect(mark).toHaveAttribute("aria-expanded", "true");
+    await expect(titleRow).toBeVisible();
+    await mark.click();
+    await expect(mark).toHaveAttribute("aria-expanded", "false");
+    await mark.press("Enter");
+    await expect(mark).toHaveAttribute("aria-expanded", "true");
+    await expect(page.locator("output")).toHaveCount(0);
+    // A hover row still opens the destination.
+    await mark.press("Escape");
+    await expect(mark).toHaveAttribute("aria-expanded", "false");
+    await page.mouse.move(0, 0);
+    await hoverRow(page, mark, history);
+    await page
+      .getByRole("button", { name: /^Review: Third title by / })
+      .click();
+    await expect(page.locator("output")).toHaveText(/^Opened thread review /);
+  } finally {
+    await server.close();
+  }
+});
+
 test("closing the tray with Escape leaves incoming messages free to follow the bottom", async ({
   page,
 }) => {
@@ -302,3 +466,231 @@ test("closing the tray with Escape leaves incoming messages free to follow the b
     await server.close();
   }
 });
+
+// The line splits the titles in two runs: one ends at it, one starts below.
+// The relayed line's pill sits right below a run, under a thread summary.
+const neighbors = [
+  {
+    name: "the New messages line",
+    query: "new-messages=activity-3",
+    obstacle: "[data-new-messages-boundary]",
+    marks: 2,
+  },
+  {
+    name: "a relayed line below",
+    query: "relayed-neighbor",
+    obstacle: `[data-message-id="${"4".repeat(64)}"]`,
+    marks: 1,
+  },
+];
+for (const density of ["default", "compact"]) {
+  for (const { name, query, obstacle, marks } of neighbors) {
+    test(`gutter marks stay clear of ${name} in ${density} density`, async ({
+      page,
+    }) => {
+      const server = await createServer({
+        configFile: false,
+        envFile: false,
+        logLevel: "error",
+        server: { host: "127.0.0.1", port: 0, strictPort: false },
+      });
+      await server.listen();
+      try {
+        await page.setViewportSize({ width: 860, height: 700 });
+        await page.goto(
+          `http://127.0.0.1:${server.httpServer.address().port}/tests/fixtures/activity-groups.html?thread-title&gutter&${query}`,
+        );
+        await page
+          .getByRole("button", {
+            name: density === "compact" ? "Compact" : "Bubbles",
+            exact: true,
+          })
+          .click();
+        await page.getByRole("button", { name: "Channel actions" }).click();
+        await page.getByRole("menuitemradio", { name: "Gutter marks" }).click();
+        await page.keyboard.press("Escape");
+        const history = page.getByRole("region", {
+          name: "Channel message history",
+        });
+        await expect(history.locator(obstacle)).toBeVisible();
+        await expect(history.locator("[data-gutter-side]")).toHaveCount(marks);
+        for (const width of [860, 420]) {
+          await page.setViewportSize({ width, height: 700 });
+          await virtuaIdle(page, history);
+          // A mark's box includes the count chip and badge past its pill.
+          await expect
+            .poll(() =>
+              history.evaluate((element, selector) => {
+                const content = element
+                  .querySelector(selector)
+                  .getBoundingClientRect();
+                return [
+                  ...element.querySelectorAll("[data-gutter-side]"),
+                ].filter((mark) => {
+                  const boxes = [mark, ...mark.querySelectorAll("*")].map(
+                    (part) => part.getBoundingClientRect(),
+                  );
+                  return (
+                    Math.min(...boxes.map((box) => box.top)) < content.bottom &&
+                    Math.max(...boxes.map((box) => box.bottom)) > content.top
+                  );
+                }).length;
+              }, obstacle),
+            )
+            .toBe(0);
+        }
+      } finally {
+        await server.close();
+      }
+    });
+  }
+}
+
+for (const density of ["default", "compact"]) {
+  test(`a tray opened at the end of the chat stays in view only when the reader followed the end, in ${density} density`, async ({
+    page,
+  }) => {
+    const server = await createServer({
+      configFile: false,
+      envFile: false,
+      logLevel: "error",
+      server: { host: "127.0.0.1", port: 0, strictPort: false },
+    });
+    await server.listen();
+    try {
+      await page.setViewportSize({ width: 860, height: 700 });
+      await page.goto(
+        `http://127.0.0.1:${server.httpServer.address().port}/tests/fixtures/activity-groups.html?thread-title&gutter&end-mark`,
+      );
+      await page
+        .getByRole("button", {
+          name: density === "compact" ? "Compact" : "Bubbles",
+          exact: true,
+        })
+        .click();
+      await page.getByRole("button", { name: "Channel actions" }).click();
+      await page.getByRole("menuitemradio", { name: "Gutter marks" }).click();
+      await page.keyboard.press("Escape");
+      const history = page.getByRole("region", {
+        name: "Channel message history",
+      });
+      const mark = history.locator("[data-gutter-side]").last();
+      const tray = history.getByRole("region", { name: /updates?$/ });
+      // Following the end: the tray opens fully in view, and closing it
+      // leaves the reader at the end with the mark in view.
+      await clickRow(page, mark, history);
+      await expect(mark).toHaveAttribute("aria-expanded", "true");
+      await virtuaIdle(page, history);
+      await expect(tray).toBeInViewport({ ratio: 1 });
+      await expect(
+        history.getByRole("button", { name: /^Thread by .*: Third title/ }),
+      ).toBeInViewport({ ratio: 1 });
+      await mark.click();
+      await expect(tray).toHaveCount(0);
+      await virtuaIdle(page, history);
+      await expect(mark).toBeInViewport({ ratio: 1 });
+      // Scrolled up: opening the tray leaves the reading position alone.
+      // The mark is then below the fold, so press it without scrolling.
+      await page.mouse.move(400, 300);
+      await wheel(page, -300, history);
+      await virtuaIdle(page, history);
+      await expect(mark).not.toBeInViewport();
+      const top = () => history.evaluate((element) => element.scrollTop);
+      const before = await top();
+      await mark.evaluate((button) => button.click());
+      await expect(tray).toHaveCount(1);
+      await virtuaIdle(page, history);
+      expect(await top()).toBe(before);
+      await expect(tray).not.toBeInViewport();
+    } finally {
+      await server.close();
+    }
+  });
+}
+
+// Without a sheet, the tray overflows the view by less than the near-bottom
+// reach. With a Show more sheet's extra room, the timeline's own placement
+// lands in that room.
+for (const { height, room, close } of [
+  { height: 300, room: 0, close: false },
+  { height: 300, room: 0, close: true },
+  { height: 520, room: 200, close: false },
+]) {
+  test(`a tray taller than the view opens at the end of the chat with its marks in view, with ${room}px of sheet room${close ? ", until Escape closes it" : ""}`, async ({
+    page,
+  }) => {
+    const server = await createServer({
+      configFile: false,
+      envFile: false,
+      logLevel: "error",
+      server: { host: "127.0.0.1", port: 0, strictPort: false },
+    });
+    await server.listen();
+    try {
+      await page.setViewportSize({ width: 860, height });
+      await page.goto(
+        `http://127.0.0.1:${server.httpServer.address().port}/tests/fixtures/activity-groups.html?thread-title&gutter&end-mark`,
+      );
+      await page.getByRole("button", { name: "Bubbles", exact: true }).click();
+      await page.getByRole("button", { name: "Channel actions" }).click();
+      await page.getByRole("menuitemradio", { name: "Gutter marks" }).click();
+      await page.keyboard.press("Escape");
+      const history = page.getByRole("region", {
+        name: "Channel message history",
+      });
+      const mark = history.locator("[data-gutter-side]").last();
+      if (room) {
+        // The room a Show more sheet adds below the history; a reader at the
+        // physical end follows the latest messages above it.
+        await virtuaIdle(page, history);
+        await history.evaluate(
+          (element, room) =>
+            element.style.setProperty("--details-sheet-overlap", `${room}px`),
+          room,
+        );
+        await page.mouse.move(400, 200);
+        await wheel(page, 2000, history);
+        await virtuaIdle(page, history);
+      }
+      await clickRow(page, mark, history);
+      await expect(mark).toHaveAttribute("aria-expanded", "true");
+      await virtuaIdle(page, history);
+      await expect(mark).toBeInViewport({ ratio: 1 });
+      await expect(
+        history.getByRole("button", {
+          name: /^Thread by .*: Thread title fixture/,
+        }),
+      ).toBeInViewport();
+      const append = page.getByRole("button", { name: "Append update" });
+      if (close) {
+        // Closing it from the keyboard, back at the end, follows again.
+        await mark.evaluate((element) =>
+          element.focus({ preventScroll: true }),
+        );
+        await page.keyboard.press("Escape");
+        await expect(mark).toHaveAttribute("aria-expanded", "false");
+      } else {
+        // A message arriving before any reader input leaves the start in view.
+        await append.evaluate((button) => button.click());
+        await virtuaIdle(page, history);
+        await expect(mark).toBeInViewport({ ratio: 1 });
+        // Scrolling down to the end follows the latest message again.
+        await page.mouse.move(400, 200);
+        await wheel(page, 2000, history);
+      }
+      await virtuaIdle(page, history);
+      await append.evaluate((button) => button.click());
+      await virtuaIdle(page, history);
+      await expect
+        .poll(() =>
+          history.evaluate(
+            (element) =>
+              element.scrollHeight - element.clientHeight - element.scrollTop,
+          ),
+        )
+        .toBeLessThanOrEqual(1);
+    } finally {
+      await server.close();
+    }
+  });
+}

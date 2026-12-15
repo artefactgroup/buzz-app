@@ -215,7 +215,7 @@ fn acquire(root: &Path, service: &str, account: &str) -> Result<Lock> {
     hash.update(service.as_bytes());
     hash.update([0]);
     hash.update(account.as_bytes());
-    let path = root.join(format!("{:x}.lock", hash.finalize()));
+    let path = root.join(format!("{}.lock", hex::encode(hash.finalize())));
     // The file is never read, written, truncated or removed; it contains no
     // secrets. These advisory locks coordinate this app, not hostile OS peers.
     let file = OpenOptions::new()

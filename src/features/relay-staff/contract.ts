@@ -168,6 +168,84 @@ export type DirectActionDto =
   | { state: "succeeded"; actionId: string; replayed: boolean }
   | { state: "pending"; actionId: string; replayed: boolean };
 
+export type BackfillState =
+  | "pending"
+  | "running"
+  | "paused"
+  | "blocked"
+  | "failed"
+  | "validating"
+  | "completed";
+
+export type BackfillAction =
+  | "start"
+  | "pause"
+  | "resume"
+  | "retry"
+  | "validate";
+
+/** One backfill as the relay reads it from PostgreSQL on every request. */
+export type BackfillDto = {
+  id: string;
+  description: string;
+  state: BackfillState;
+  /** Opaque source position captured by `start`; null before it. */
+  upperBound: unknown;
+  /** Opaque greatest committed source position; null before the first. */
+  checkpoint: unknown;
+  generation: number;
+  claim: { owner: string; until: string | null } | null;
+  attempts: number;
+  retryAt: string | null;
+  retryEligible: boolean;
+  batches: number;
+  items: number;
+  lastError: string | null;
+  /** The worker's completing validation. */
+  validation: {
+    outcome: "success" | "failure";
+    detail: string | null;
+    at: string | null;
+  } | null;
+  /** The latest operator-requested validation. */
+  diagnosticValidation: {
+    outcome: "success" | "failure" | "current_state";
+    detail: string | null;
+    at: string;
+    requestId: string;
+  } | null;
+  registeredAt: string;
+  startedAt: string | null;
+  completedAt: string | null;
+  updatedAt: string;
+  /** The answering relay's build has this definition. Pods may disagree. */
+  inBuild: boolean;
+  /** This backfill gates the answering relay's readiness. */
+  gatesReadiness: boolean;
+};
+
+/**
+ * A settled control. Refusals (`conflict`, `missing`, `reused`) arrive as a
+ * `rejected` failure with codes `backfill_conflict`, `backfill_not_found` and
+ * `request_id_reused`, whose message names the row's state at the refusal.
+ * A `validate` answered `current_state` is not settled; see `unresolved`.
+ */
+export type BackfillControlDto = {
+  id: string;
+  action: BackfillAction;
+  requestId: string;
+  outcome:
+    | "applied"
+    | "unchanged"
+    | "failed"
+    | "success"
+    | "failure"
+    | "current_state";
+  replayed: boolean;
+  detail: string | null;
+  backfill: BackfillDto | null;
+};
+
 /**
  * What a request is bound to. Native code refuses to send (`notSent`) unless
  * the signed-in identity is `signer` and a fresh discovery on `relay` still
@@ -251,7 +329,14 @@ export type StaffRequest =
       limit?: number;
     }
   | { route: "getMember"; communityHost: string; pubkey: string }
-  | { route: "getEvent"; communityHost: string; id: string };
+  | { route: "getEvent"; communityHost: string; id: string }
+  | { route: "listBackfills" }
+  | {
+      route: "controlBackfill";
+      id: string;
+      action: BackfillAction;
+      requestId: string;
+    };
 
 export type StaffResults = {
   probe: ProbeDto;
@@ -273,6 +358,8 @@ export type StaffResults = {
   searchMembers: { items: MemberSearchDto[] };
   getMember: MemberDetailDto;
   getEvent: EventPreviewDto;
+  listBackfills: { backfills: BackfillDto[] };
+  controlBackfill: BackfillControlDto;
 };
 
 /**
@@ -343,11 +430,34 @@ export function ambiguous(failure: StaffFailure) {
   return failure.category === "ambiguous";
 }
 
-/** A `pending` direct action is also unresolved: retry with the same request. */
+/**
+ * The `current_state` detail for a backfill validation that may still be
+ * running (relay `buzz-db` `store/backfill/operator.rs` `VALIDATION_BUSY`).
+ * A resend of a running validation gets this answer. Any other detail (never
+ * started, not in the build, a step error, the time bound) repeats on every
+ * resend, so it settles the request.
+ */
+const VALIDATION_RUNNING = "another validation of this backfill is running";
+
+/**
+ * Also unresolved, so retried with the same request: a `pending` direct
+ * action, and a backfill validation answered `current_state` while it may
+ * still be running, which the relay does not settle.
+ */
 export function unresolved(outcome: StaffOutcome<unknown>) {
   if (!outcome.ok) return ambiguous(outcome.failure);
-  const value = outcome.value as { state?: unknown } | null;
-  return value?.state === "pending";
+  const value = outcome.value as {
+    state?: unknown;
+    action?: unknown;
+    outcome?: unknown;
+    detail?: unknown;
+  } | null;
+  return (
+    value?.state === "pending" ||
+    (value?.action === "validate" &&
+      value.outcome === "current_state" &&
+      value.detail === VALIDATION_RUNNING)
+  );
 }
 
 /** The feedback attachment named by an `imeta` tag. */

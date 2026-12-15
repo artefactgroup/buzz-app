@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useSyncExternalStore } from "react";
-import { buzzLinkTarget } from "../../features/navigation/buzz-links";
 import {
   bySendTime,
   needsAttention,
+  notSent,
   requestScheduledEdit,
 } from "../../features/messages/ScheduleSend";
 import { ScheduledMessages } from "../../features/messages/ScheduledMessages";
@@ -15,6 +15,7 @@ import type {
 } from "../../features/relay/scheduled-sends";
 import type { RelayData } from "../../features/relay/service";
 import { ClockIcon } from "../../shared/design-system/icons";
+import { EmptyState } from "../../shared/design-system/ui/EmptyState";
 import { CountBadge } from "../../shared/design-system/ui/CountBadge";
 import { FullPageSurface } from "../../shared/design-system/ui/FullPageSurface";
 import {
@@ -47,13 +48,14 @@ function useAllScheduled(relay: RelayData) {
   return { connection, scheduled, state };
 }
 
-/** Sidebar count of scheduled messages still to send or to recover. */
+/** Sidebar count of scheduled messages that didn't send: waiting ones need
+ * nothing from you, so they don't count. */
 export function ScheduledBadge({ relay }: { relay: RelayData }) {
   const { state } = useAllScheduled(relay);
-  const count = state.schedules.filter(needsAttention).length;
+  const count = state.schedules.filter(notSent).length;
   return count ? (
     <span className={styles.badge}>
-      <CountBadge count={count} label={`${count} scheduled`} />
+      <CountBadge count={count} label={`${count} not sent`} />
     </span>
   ) : null;
 }
@@ -76,12 +78,6 @@ export function ScheduledPage({
     () => state.schedules.filter(needsAttention).sort(bySendTime),
     [state.schedules],
   );
-  const openLink = (url: string) => {
-    const target = scope && buzzLinkTarget(url, scope);
-    if (!target) return false;
-    void navigator.open(target);
-    return true;
-  };
   const open = (item: ScheduledSend) => {
     if (!scope || !item.channelId) return;
     void navigator.open({
@@ -89,7 +85,10 @@ export function ScheduledPage({
       kind: "conversation",
       scope,
       channelId: item.channelId,
-      ...(item.rootId ? { threadRootId: item.rootId } : {}),
+      // A thread opens beside its root, as Activity opens one.
+      ...(item.rootId
+        ? { messageId: item.rootId, threadRootId: item.rootId }
+        : {}),
     });
   };
   return (
@@ -106,21 +105,23 @@ export function ScheduledPage({
           />
           <div className={styles.list}>
             {state.error && (
-              <p role="alert" className="text-body-sm text-subtle">
+              <p
+                role="alert"
+                className={`text-body-sm text-danger ${styles.notice}`}
+              >
                 {state.error}
               </p>
             )}
             {scheduled ? (
               <ScheduledMessages
                 session={session}
-                scope={connection.scope}
-                onOpenLink={openLink}
+                showPlace
                 items={items}
                 scheduled={scheduled}
                 unavailable={state.unavailable === true}
                 loading={state.status === "loading"}
-                empty="No scheduled messages. Use the clock in any composer to schedule one."
-                notify={(title) => notify(title, "success")}
+                empty="Use the clock beside Send in any conversation to send a message later."
+                notify={notify}
                 {...(scope ? { open } : {})}
                 edit={(item) => {
                   requestScheduledEdit(item);
@@ -128,9 +129,11 @@ export function ScheduledPage({
                 }}
               />
             ) : (
-              <p role="status" className="text-body text-subtle">
-                Connect to a community to see your scheduled messages.
-              </p>
+              <EmptyState
+                icon={<ClockIcon size={24} />}
+                title="Choose a community"
+                description="Your scheduled messages appear once a community is connected."
+              />
             )}
           </div>
         </div>

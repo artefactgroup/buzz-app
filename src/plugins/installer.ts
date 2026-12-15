@@ -9,6 +9,12 @@ import {
 } from "./updates";
 import { samePluginRelease } from "./same-release";
 import type { PluginInfo } from "./types";
+import {
+  createUrlUpdateBatchRequests,
+  MAX_URL_UPDATES,
+  type PluginUpdateBatchOutcome,
+  type UrlPluginUpdateOffer,
+} from "./url-update-batch";
 
 export type GitPluginInstallSource = Readonly<{
   repository: string;
@@ -61,6 +67,12 @@ export type PluginInstaller = Readonly<{
   sources?: readonly ("git" | "url")[];
   /** Opens Settings → Plugins for the user to review; it never installs silently. */
   requestInstall(source: PluginInstallSource): Promise<PluginInstallOutcome>;
+  /** Optional desktop capability. Buzz reviews and applies only what the person selects. */
+  requestUpdateBatch?:
+    | ((
+        offers: readonly UrlPluginUpdateOffer[],
+      ) => Promise<PluginUpdateBatchOutcome>)
+    | undefined;
   /**
    * Checks stable manifest-ID membership in the ready catalog, regardless of
    * enabled state or install source. Returns unavailable until the catalog is ready.
@@ -316,7 +328,13 @@ export function createPluginInstallRequests({
   };
   const emitReview = () => {
     reviewRevision++;
-    for (const listener of reviewListeners) listener();
+    for (const listener of reviewListeners) {
+      try {
+        listener();
+      } catch (error) {
+        console.error("Plugin review subscriber failed", error);
+      }
+    }
   };
   const holdReview = () => {
     reviews++;
@@ -338,7 +356,13 @@ export function createPluginInstallRequests({
     emit();
     emitReview();
   };
+  const tryHoldReview = () =>
+    current !== undefined || reviews > 0 ? undefined : holdReview();
   return {
+    urlUpdates: createUrlUpdateBatchRequests(
+      tryHoldReview,
+      () => reviewRevision,
+    ),
     updates: updateBridge.capability,
     updatesFor: updateBridge.forCaller,
     registerUpdates: updateBridge.register,
@@ -349,9 +373,7 @@ export function createPluginInstallRequests({
       return () => reviewListeners.delete(listener);
     },
     /** Acquires the shared review slot only when no request or review is active. */
-    tryHoldReview() {
-      return current !== undefined || reviews > 0 ? undefined : holdReview();
-    },
+    tryHoldReview,
     subscribe(listener: () => void) {
       listeners.add(listener);
       return () => {
@@ -426,8 +448,21 @@ function displayName(name: string, fallback: string) {
   return name.replace(/\s+/g, " ").trim().slice(0, 80) || fallback;
 }
 
+type InstallCaller = Readonly<{
+  id: string;
+  /** Runs `end` when the caller goes away; throws if already gone. */
+  lifetime(end: () => void): () => void;
+}>;
+
 type InstallHost = Readonly<{
-  plugins: Pick<PluginManager, "snapshot" | "subscribe" | "imports">;
+  plugins: Pick<
+    PluginManager,
+    | "snapshot"
+    | "subscribe"
+    | "imports"
+    | "installImport"
+    | "readCurrentConfiguration"
+  >;
   requests: PluginInstallRequests;
   /** `leave` returns from the Settings visit this opened, if still shown. */
   openPlugins(): Promise<{ status: string; leave?: () => void }>;
@@ -679,6 +714,39 @@ export function createPluginInstallCore({
   };
 
   return {
+    supportsUpdateBatch: !!plugins.imports,
+    async submitUpdateBatch(
+      input: readonly UrlPluginUpdateOffer[],
+      caller: InstallCaller,
+    ): Promise<PluginUpdateBatchOutcome> {
+      if (
+        !Array.isArray(input) ||
+        !input.length ||
+        input.length > MAX_URL_UPDATES
+      )
+        return "unavailable";
+      const offers: UrlPluginUpdateOffer[] = [];
+      const seen = new Set<string>();
+      for (const offer of input) {
+        if (!offer || typeof offer !== "object") return "unavailable";
+        const { installedSha256: digest, ...source } = offer;
+        const installedSha256 =
+          typeof digest === "string" ? digest.toLowerCase() : "";
+        const pinned = urlInstallSource(source);
+        if (!pinned || seen.has(pinned.id) || !sha256.test(installedSha256))
+          return "unavailable";
+        seen.add(pinned.id);
+        offers.push({ ...pinned, installedSha256 });
+      }
+      const owner = resolveOwner(plugins.snapshot(), caller.id);
+      if (!owner) return "unavailable";
+      return requests.urlUpdates.request(
+        plugins,
+        offers,
+        { id: caller.id, name: displayName(owner.manifest.name, caller.id) },
+        caller.lifetime,
+      );
+    },
     holdReview: requests.holdReview,
     updates: requests.updates,
     updatesFor: requests.updatesFor,
@@ -707,12 +775,7 @@ export function createPluginInstallCore({
     },
     async submit(
       source: PluginInstallSource,
-      caller: Readonly<{
-        id: string;
-        /** Runs `end` when the caller goes away and returns a function that stops
-         * watching; throws when the caller is already gone. */
-        lifetime(end: () => void): () => void;
-      }>,
+      caller: InstallCaller,
     ): Promise<PluginInstallOutcome> {
       const checked = parsePluginInstallSource(source);
       if (!checked) throw new Error(invalidSource);
@@ -830,6 +893,21 @@ export function createPluginInstallerService(
           return () => void stop();
         },
       });
+    }
+
+    get requestUpdateBatch(): PluginInstaller["requestUpdateBatch"] {
+      const caller = this.ctx;
+      const owner = caller.pluginOwner;
+      if (!host.core.supportsUpdateBatch || !owner || !isIssuedOwner(owner))
+        return undefined;
+      return (offers) =>
+        host.core.submitUpdateBatch(offers, {
+          id: owner.id,
+          lifetime(end) {
+            const stop = caller.effect(() => end);
+            return () => void stop();
+          },
+        });
     }
 
     getInstallationStatus(id: string): PluginInstallationStatus {

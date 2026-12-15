@@ -1,8 +1,8 @@
 import { expect, it } from "vitest";
 import {
-  audioDemuxer,
+  audioUploadDemuxer,
   isHeic,
-  isVoiceNote,
+  preparedAudioName,
   videoDemuxer,
 } from "./video-preparation";
 const bytes = (text: string) =>
@@ -43,13 +43,34 @@ it.each([
 ])("selects a fixed demuxer for %s", (input, expected) =>
   expect(videoDemuxer(bytes(input))).toBe(expected),
 );
-it("keeps HEIC and the named voice-note exception separate from ordinary audio", () => {
+it("keeps HEIC separate from audio", () => {
   expect(isHeic(bmff("heic"))).toBe(true);
   expect(isHeic(bmff("zzzz"), "PHOTO.HEIF")).toBe(true);
   expect(isHeic(bmff("isom"))).toBe(false);
-  expect(isVoiceNote("Voice-Note-123.WAV")).toBe(true);
-  expect(isVoiceNote("music.wav")).toBe(false);
-  expect(audioDemuxer(bytes("RIFF\0\0\0\0WAVE"))).toBe("wav");
-  expect(audioDemuxer(bmff("M4A "))).toBe("mov");
-  expect(audioDemuxer(bmff("isom"))).toBeUndefined();
+});
+
+it("converts audio files only when their name and bytes agree", () => {
+  const wav = bytes("RIFF\0\0\0\0WAVE");
+  expect(audioUploadDemuxer("Voice-Note-123.WAV", wav)).toBe("wav");
+  expect(audioUploadDemuxer("Take 3.wav", wav)).toBe("wav");
+  expect(audioUploadDemuxer("Long take.wav", bytes("RF64\0\0\0\0WAVE"))).toBe(
+    "wav",
+  );
+  expect(audioUploadDemuxer("Song.M4A", bmff("M4A "))).toBe("mov");
+  // FFmpeg's .m4a exports: a generic major brand, M4A among compatible brands.
+  expect(
+    audioUploadDemuxer(
+      "Export.m4a",
+      bytes("\0\0\0\x1cftypisom\0\0\x02\0isomiso2M4A "),
+    ),
+  ).toBe("mov");
+  // Generic brands, as on a Buzz-converted .m4a that is attached again.
+  expect(audioUploadDemuxer("Song.m4a", bmff("isom"))).toBe("mov");
+  expect(audioUploadDemuxer("Song.m4a", bytes("ID3"))).toBe("mp3");
+  expect(audioUploadDemuxer("report.bin", wav)).toBeUndefined();
+});
+
+it("names converted audio so receivers can tell it from video", () => {
+  expect(preparedAudioName("Take 3.final.wav")).toBe("Take 3.final.m4a");
+  expect(preparedAudioName("voice-note-1.wav")).toBe("voice-note-1.mp4");
 });

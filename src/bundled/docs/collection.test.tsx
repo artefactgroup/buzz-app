@@ -105,6 +105,11 @@ it("reconciles multiple changed catalogue heads in a single background read", as
       expect.objectContaining({ markdown: "Updated" }),
     ]),
   );
+  // Each head in turn moves to the front, so the batch's last one leads.
+  expect(view.result.current.collection.docs.map((doc) => doc.id)).toEqual([
+    second.id,
+    first.id,
+  ]);
   expect(reads).toHaveBeenCalledExactlyOnceWith(
     [
       expect.objectContaining({

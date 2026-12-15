@@ -59,6 +59,7 @@ import { IconButton } from "../shared/design-system/ui/IconButton";
 import styles from "./PluginUpdates.module.css";
 import { RecommendationCount } from "./RecommendationCount";
 import { PluginImport } from "./PluginImport";
+import { PluginUpdateBatchReview } from "./PluginUpdateBatchReview";
 import { pluginAccessIncreases } from "./PluginAccessReview";
 import { PluginMenu } from "./PluginMenu";
 
@@ -648,6 +649,15 @@ export function PluginUpdates({
                 section: "plugins",
               }),
           }}
+        />
+      )}
+      {plugins.imports && (
+        <PluginUpdateBatchReview
+          batch={installRequests.urlUpdates}
+          state={state}
+          onUpdated={(updated) =>
+            setRecovering((ids) => [...new Set([...ids, ...updated])])
+          }
         />
       )}
       {validAction && catalog && (

@@ -129,3 +129,12 @@ it("preserves normal nesting for edited failure messages and messages with attac
   const tree = replyTree([request, edited, attachment], "root");
   expect(tree.children.get(request.id)).toEqual([edited, attachment]);
 });
+
+it("lifts deep linear reply chains to the top-level branch in one pass", () => {
+  const rows: ChannelMessage[] = [row("r0", "root")];
+  for (let i = 1; i < 5000; i++) rows.push(row(`r${i}`, `r${i - 1}`));
+  const tree = replyTree(rows, "root");
+  expect(tree.children.get(undefined)?.map(({ id }) => id)).toEqual(["r0"]);
+  expect(tree.children.get("r0")).toHaveLength(4999);
+  expect(tree.ancestors("r4999")).toEqual(["r0"]);
+});

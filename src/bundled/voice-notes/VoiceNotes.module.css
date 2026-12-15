@@ -71,6 +71,11 @@
     background-color 150ms var(--easing-state),
     border-color 150ms var(--easing-state);
 }
+.card[data-size="small"] {
+  width: 100%;
+  height: 100%;
+  margin: 0;
+}
 .download {
   display: inline-flex;
   align-items: center;

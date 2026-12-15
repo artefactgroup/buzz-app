@@ -193,7 +193,7 @@ it("re-renders on every name change once it resolves too many labels to watch", 
   names.dispose();
 });
 
-it("re-renders once and starts over when a label's candidate list changes", () => {
+it("watches each candidate list a label was resolved in", () => {
   const { names, publish } = fixture();
   let renders = 0;
   function Author({ members }: { members: readonly string[] }) {
@@ -205,9 +205,9 @@ it("re-renders once and starts over when a label's candidate list changes", () =
   view.rerender(<Author members={[a, c]} />);
   const settled = renders;
   publish(c, "Casey");
-  expect(renders).toBe(settled + 1);
+  expect(renders).toBe(settled);
   publish(b, "Blair");
-  expect(renders).toBe(settled + 1);
+  expect(renders).toBe(settled);
   publish(c, "Alex");
   expect(screen.getByText(`Alex · ${suffix(a)}`)).toBeInTheDocument();
   names.dispose();

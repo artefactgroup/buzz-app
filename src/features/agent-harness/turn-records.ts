@@ -3,6 +3,7 @@
 // each message to check, and remember, on its own.
 import { CONTEXT_TAG } from "../relay/context-size";
 import type { EventData } from "../relay/events";
+import { relayedFromClaim } from "../relay/relayed-from";
 
 /** JSON with `<` and `>` escaped, so no text in it opens or closes a section. */
 export const quoted = (value: unknown) =>
@@ -17,6 +18,40 @@ export type AuthorNames = Readonly<{
   /** The author's display name, for addressing them in prose. */
   display_name?: string;
 }>;
+
+type Revision = Readonly<{
+  pubkey: string;
+  tags: readonly (readonly string[])[];
+}>;
+
+/** The agent whose text the owner's account posted, by a `relayed-from` claim
+ * on the revision shown: a winning edit's claim, else the original's. Only
+ * the owner's own claim counts, and it names the text's author without
+ * checking that the owner owns that agent, because it only takes the owner's
+ * authority away from the text. */
+export function relayedSource(
+  owner: string | undefined,
+  ...revisions: readonly (Revision | undefined)[]
+) {
+  if (!owner) return undefined;
+  for (const revision of revisions) {
+    if (revision?.pubkey !== owner) continue;
+    // An edit's claim reads as its message's would.
+    const agent: string | undefined = relayedFromClaim({
+      kind: 9,
+      tags: revision.tags,
+    })?.agent;
+    if (agent && agent !== owner) return agent;
+  }
+  return undefined;
+}
+
+/** A record's `relayed_from` field for `relayedSource`'s agent, with the
+ * agent's names when known. */
+export const relayedField = (
+  agent: string | undefined,
+  names?: (pubkey: string) => AuthorNames | undefined,
+) => (agent ? { relayed_from: { pubkey: agent, ...names?.(agent) } } : {});
 
 /** A message with its author's names beside its pubkey. A protection plugin
  * checks them with the rest of the text; they are not part of the signed
@@ -114,6 +149,11 @@ export const contentFields = (
 export const eventBody = (
   event: EventData & { sig?: string },
   names?: AuthorNames,
+  /** The agent's owner and names, to show who wrote text the owner relayed. */
+  relay?: Readonly<{
+    owner?: string | undefined;
+    names?: ((pubkey: string) => AuthorNames | undefined) | undefined;
+  }>,
 ) => {
   const shown = Object.fromEntries(
     Object.entries(event)
@@ -127,7 +167,10 @@ export const eventBody = (
           : value,
       ]),
   ) as EventData;
-  return quoted(withNames(shown, names));
+  return quoted({
+    ...withNames(shown, names),
+    ...relayedField(relayedSource(relay?.owner, event), relay?.names),
+  });
 };
 
 /** Who sent the event in an `eventBody`, and its request; undefined for any

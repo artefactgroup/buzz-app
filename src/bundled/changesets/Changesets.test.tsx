@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import "@testing-library/jest-dom/vitest";
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -273,4 +274,39 @@ it("says so for a changeset another Buzz recorded", () => {
   expect(screen.getByRole("alert")).toHaveTextContent(
     "recorded in another Buzz",
   );
+});
+
+it("loads the changeset once turns bind after the panel mounts", async () => {
+  const t = turn();
+  let bound = false;
+  let version = 0;
+  const listeners = new Set<() => void>();
+  const turns = fakeTurns({
+    subscribe: (listener: () => void) => {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    version: () => version,
+    find: () =>
+      bound
+        ? { turn: t, checkout: t.checkouts[0], after: "b".repeat(40) }
+        : undefined,
+    summary: vi.fn(async () => {
+      if (!bound)
+        throw new Unreadable("This changeset was recorded in another Buzz.");
+      return [file("a.txt")];
+    }),
+  });
+  render(<ChangesetPanel target={targetFor("t1", 0, "a.txt")} turns={turns} />);
+  expect(screen.getByRole("alert")).toHaveTextContent(
+    "recorded in another Buzz",
+  );
+  expect(turns.summary).not.toHaveBeenCalled();
+  act(() => {
+    bound = true;
+    version += 1;
+    for (const listener of listeners) listener();
+  });
+  await expectRenderedPatch();
+  expect(turns.summary).toHaveBeenCalledTimes(1);
 });

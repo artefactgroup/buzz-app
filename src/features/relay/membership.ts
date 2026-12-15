@@ -8,8 +8,8 @@ import { objectBody } from "./body.ts";
 
 /** Content rows retained by channel history/live windows, not the unread kind set. */
 export const CHANNEL_ROW_KINDS = [9, 40002, 40008, 40099, 48100, 48103];
-export const channelRowKind = (kind: number) =>
-  CHANNEL_ROW_KINDS.includes(kind);
+const CHANNEL_ROW_KIND_SET: ReadonlySet<number> = new Set(CHANNEL_ROW_KINDS);
+export const channelRowKind = (kind: number) => CHANNEL_ROW_KIND_SET.has(kind);
 const rowHomes = new WeakMap<EventData, string>();
 
 /** A content row has one channel home; ambiguous tags are not membership evidence.

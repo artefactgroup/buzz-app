@@ -1,5 +1,6 @@
 import type { ChannelMessage } from "../relay/contracts";
 import { scanMarkdown, MAX_MARKDOWN_LENGTH } from "../relay/message-content";
+import { buzzOpenUrl } from "../navigation/buzz-links";
 import { parseOpenTarget } from "../navigation/targets";
 import { splitPartition } from "../relay/partition";
 import { bindsProfileMentions, profileMentionParts } from "./profile-mentions";
@@ -51,10 +52,7 @@ export function messageCopyText(
     .join("\n\n");
 }
 
-export function messageCopyLink(
-  row: ChannelMessage,
-  scope: string | undefined,
-): string | undefined {
+function messageTarget(row: ChannelMessage, scope: string | undefined) {
   if (!scope || (row.delivery && !["accepted", "seen"].includes(row.delivery)))
     return undefined;
   try {
@@ -66,16 +64,41 @@ export function messageCopyLink(
       messageId: row.id,
       ...(row.threadRootId ? { threadRootId: row.threadRootId } : {}),
     });
-    if (target.kind !== "conversation" || !target.messageId) return undefined;
-    // Buzz links carry no community or identity: they bind to the recipient's
-    // selected community, so the sender's scope is deliberately left out.
-    const params = new URLSearchParams({
-      channel: target.channelId,
-      id: target.messageId,
-      ...(target.threadRootId ? { thread: target.threadRootId } : {}),
-    });
-    return `buzz://message?${params}`;
+    return target.kind === "conversation" && target.messageId
+      ? target
+      : undefined;
   } catch {
     return undefined;
   }
+}
+
+/** Canonical `buzz://message` link for internal draft and quote references. */
+export function messageBuzzLink(
+  row: ChannelMessage,
+  scope: string | undefined,
+): string | undefined {
+  const target = messageTarget(row, scope);
+  if (!target?.messageId) return undefined;
+  const params = new URLSearchParams({
+    channel: target.channelId,
+    id: target.messageId,
+    ...(target.threadRootId ? { thread: target.threadRootId } : {}),
+  });
+  return `buzz://message?${params}`;
+}
+
+/** Shareable HTTPS `/open/message` link for the community, for Copy link actions. */
+export function messageCopyLink(
+  row: ChannelMessage,
+  scope: string | undefined,
+): string | undefined {
+  const target = messageTarget(row, scope);
+  if (!target?.messageId) return undefined;
+  const params = new URLSearchParams({
+    channel: target.channelId,
+    id: target.messageId,
+    ...(target.threadRootId ? { thread: target.threadRootId } : {}),
+  });
+  const buzz = `buzz://message?${params}`;
+  return buzzOpenUrl(buzz, target.scope.communityOrigin) ?? buzz;
 }

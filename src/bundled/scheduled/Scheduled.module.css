@@ -6,14 +6,21 @@
   overflow: hidden;
 }
 
+/* Drafts & sent's list geometry: full width, rows own their inset. */
 .list {
+  display: flex;
   flex: 1;
+  flex-direction: column;
+  gap: var(--space-2);
+  min-width: 0;
   min-height: 0;
   overflow-y: auto;
-  width: 100%;
-  max-width: 45rem;
-  margin-inline: auto;
-  padding: var(--space-6) var(--space-panel-inset);
+  padding: var(--space-3) var(--space-row-gap) var(--space-panel-inset);
+}
+
+.notice {
+  margin: 0;
+  padding-inline: var(--space-control-inset);
 }
 
 .badge {

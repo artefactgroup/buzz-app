@@ -59,7 +59,10 @@ pub(crate) enum SocketEvent {
 #[serde(rename_all = "kebab-case")]
 pub(crate) enum SocketMode {
     Public,
+    /// Native, but admitted without a federated assertion: the relay decides.
     Native,
+    /// Native and admitted by this community's own federated authorization.
+    Federated,
 }
 
 #[tauri::command]
@@ -114,6 +117,7 @@ pub(crate) async fn relay_socket_connect(
             return result.map(|_| SocketMode::Public);
         }
     };
+    let federated = assertion.is_some();
     let host = fi.inner().clone();
     let identity = identity.inner().clone();
     let registry = sockets.0.clone();
@@ -203,7 +207,11 @@ pub(crate) async fn relay_socket_connect(
             None => SocketEvent::Closed { code, reason },
         });
     });
-    Ok(SocketMode::Native)
+    Ok(if federated {
+        SocketMode::Federated
+    } else {
+        SocketMode::Native
+    })
 }
 #[tauri::command]
 pub(crate) fn relay_socket_start(

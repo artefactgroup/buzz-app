@@ -90,7 +90,7 @@ export const plugin = pluginProps<IconButtonProps>()({
   title: str,
   onClick: fn,
   variant: oneOf("ghost", "subtle", "prominent", "destructive").or("ghost"),
-  size: oneOf("sm", "md").or("sm"),
+  size: oneOf("xs", "sm", "md").or("sm"),
   loading: bool.or(false),
   disabled: bool.or(false),
   "aria-pressed": bool,

@@ -43,6 +43,7 @@ import {
 } from "./presentation";
 import { problem, useAction } from "./actions";
 import { createAttentionActivity } from "./Activity";
+import { StaticStatus } from "./AttentionStatus";
 export function createWatchComponents({
   agents,
   navigation,
@@ -59,6 +60,7 @@ export function createWatchComponents({
     scope,
     session,
     returnFocus,
+    readOnly = false,
   }: {
     agent: Agent;
     slug: string;
@@ -68,6 +70,8 @@ export function createWatchComponents({
     scope?: string | undefined;
     session?: RelaySession | undefined;
     returnFocus: React.RefObject<HTMLElement | null>;
+    /** Shows its status without controls, as for a hosted agent's. */
+    readOnly?: boolean;
   }) {
     const row = React.useRef<HTMLLIElement>(null);
     const popup = React.useRef<HTMLDivElement>(null);
@@ -343,99 +347,106 @@ export function createWatchComponents({
             )}
           </div>
           <div className="attention-status">
-            <MenuRoot>
-              <MenuTrigger
-                render={
-                  <Button
-                    ref={trigger}
-                    variant="subtle"
-                    size="xs"
-                    style={{ paddingInlineStart: "var(--space-2)" }}
-                    aria-label={`Watch status for ${rowName}`}
-                  >
-                    <span className="attention-pill-icon">
-                      <CircleIcon
-                        data-accent={state === "Active" ? "citrus" : undefined}
-                        data-color-mode={
-                          state === "Active" ? "light" : undefined
-                        }
-                        size={12}
-                        aria-hidden={true}
-                        fill="currentColor"
-                        strokeWidth={0}
-                        style={
-                          state === "Active"
-                            ? { color: "var(--affordance-accent-prominent)" }
-                            : undefined
-                        }
-                        className={
-                          state === "Active" ? undefined : "text-subtle"
-                        }
-                      />
-                    </span>
-                    <span>{state}</span>
-                  </Button>
-                }
-              />
-              <MenuPopup
-                size="compact"
-                align="end"
-                ref={popup}
-                aria-label={`Watch status for ${rowName}`}
-                finalFocus={() =>
-                  row.current?.isConnected
-                    ? true
-                    : (returnFocus.current ?? false)
-                }
-              >
-                <MenuGroup>
-                  <MenuGroupLabel>Trigger</MenuGroupLabel>
-                  <MenuItem
-                    disabled={
-                      action.pending ||
-                      (watch.type === "timer" && !watch.enabled)
-                    }
-                    closeOnClick={false}
-                    onClick={() =>
-                      void action.run(async () => {
-                        const expected = agent.attention[slug];
-                        if (!expected)
-                          throw new Error("This watch no longer exists.");
-                        return agents.save(agent.key, {
-                          watchEnabled: {
-                            [slug]: { enabled: !watch.enabled, expected },
-                          },
-                        });
-                      })
-                    }
-                  >
-                    {watch.enabled ? "Pause" : "Resume"}
-                  </MenuItem>
-                  <MenuSeparator />
-                  <MenuItem
-                    tone="danger"
-                    disabled={action.pending}
-                    aria-label={`Delete ${rowName}`}
-                    onClick={() => {
-                      // Pause/Resume share this action; a refused Pause's
-                      // error must not open inside the dialog.
-                      action.reset();
-                      setConfirming(agent.attention[slug]);
-                    }}
-                  >
-                    {"Delete"}
-                  </MenuItem>
-                  {interestPaused(agent.attention, watch.interest_id) && (
-                    <MenuNote>
-                      This interest is paused. Resume it to run enabled watches.
-                    </MenuNote>
-                  )}
-                  {watch.type === "timer" && !watch.enabled && (
-                    <MenuNote>{`Ask ${agent.name} to set this timer’s next run.`}</MenuNote>
-                  )}
-                </MenuGroup>
-              </MenuPopup>
-            </MenuRoot>
+            {readOnly ? (
+              <StaticStatus active={state === "Active"} />
+            ) : (
+              <MenuRoot>
+                <MenuTrigger
+                  render={
+                    <Button
+                      ref={trigger}
+                      variant="subtle"
+                      size="xs"
+                      style={{ paddingInlineStart: "var(--space-2)" }}
+                      aria-label={`Watch status for ${rowName}`}
+                    >
+                      <span className="attention-pill-icon">
+                        <CircleIcon
+                          data-accent={
+                            state === "Active" ? "citrus" : undefined
+                          }
+                          data-color-mode={
+                            state === "Active" ? "light" : undefined
+                          }
+                          size={12}
+                          aria-hidden={true}
+                          fill="currentColor"
+                          strokeWidth={0}
+                          style={
+                            state === "Active"
+                              ? { color: "var(--affordance-accent-prominent)" }
+                              : undefined
+                          }
+                          className={
+                            state === "Active" ? undefined : "text-subtle"
+                          }
+                        />
+                      </span>
+                      <span>{state}</span>
+                    </Button>
+                  }
+                />
+                <MenuPopup
+                  size="compact"
+                  align="end"
+                  ref={popup}
+                  aria-label={`Watch status for ${rowName}`}
+                  finalFocus={() =>
+                    row.current?.isConnected
+                      ? true
+                      : (returnFocus.current ?? false)
+                  }
+                >
+                  <MenuGroup>
+                    <MenuGroupLabel>Trigger</MenuGroupLabel>
+                    <MenuItem
+                      disabled={
+                        action.pending ||
+                        (watch.type === "timer" && !watch.enabled)
+                      }
+                      closeOnClick={false}
+                      onClick={() =>
+                        void action.run(async () => {
+                          const expected = agent.attention[slug];
+                          if (!expected)
+                            throw new Error("This watch no longer exists.");
+                          return agents.save(agent.key, {
+                            watchEnabled: {
+                              [slug]: { enabled: !watch.enabled, expected },
+                            },
+                          });
+                        })
+                      }
+                    >
+                      {watch.enabled ? "Pause" : "Resume"}
+                    </MenuItem>
+                    <MenuSeparator />
+                    <MenuItem
+                      tone="danger"
+                      disabled={action.pending}
+                      aria-label={`Delete ${rowName}`}
+                      onClick={() => {
+                        // Pause/Resume share this action; a refused Pause's
+                        // error must not open inside the dialog.
+                        action.reset();
+                        setConfirming(agent.attention[slug]);
+                      }}
+                    >
+                      {"Delete"}
+                    </MenuItem>
+                    {interestPaused(agent.attention, watch.interest_id) && (
+                      <MenuNote>
+                        This interest is paused. Resume it to run enabled
+                        watches.
+                      </MenuNote>
+                    )}
+                    {watch.type === "timer" && !watch.enabled && (
+                      <MenuNote>{`Ask ${agent.name} to set this timer’s next run.`}</MenuNote>
+                    )}
+                  </MenuGroup>
+                </MenuPopup>
+              </MenuRoot>
+            )}
           </div>
         </div>
         {confirming && (
@@ -602,14 +613,17 @@ export function createWatchComponents({
                   )}
               </div>
             </details>
-            <WatchActivity
-              history={history}
-              label={rowName}
-              session={session}
-              scope={scope}
-              command={command}
-              messages={watch.type === "event"}
-            />
+            {/* A hosted agent's provider keeps no activity history to show. */}
+            {!readOnly && (
+              <WatchActivity
+                history={history}
+                label={rowName}
+                session={session}
+                scope={scope}
+                command={command}
+                messages={watch.type === "event"}
+              />
+            )}
           </div>
         </ActivityExpansion>
       </li>

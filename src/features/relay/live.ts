@@ -240,6 +240,9 @@ export type LiveSnapshot = Readonly<{
   status: "unavailable" | "connecting" | "connected" | "retrying" | "error";
   routes: readonly LiveRoute[];
   error?: string;
+  /** This community admitted the socket through its own federated (NIP-FI)
+   * authorization, not merely a relay that let it in. */
+  federated?: true;
 }>;
 /** Transport provenance, not a history-completeness claim or permission to alert. */
 export type LiveProvenance = Readonly<{
@@ -297,6 +300,20 @@ export function liveGlobal(value: unknown): LiveGlobal | undefined {
     return undefined;
   return Object.freeze({ route, continuous });
 }
+const LIST_SET_MIN = 16;
+const listSets = new WeakMap<readonly string[], ReadonlySet<string>>();
+/** `list.includes(id)` for a channel list that is never mutated once built
+ * (route scopes, replay subsets). A long list answers from a Set cached for
+ * that array, so a burst of events over a 2048-channel batch is not quadratic. */
+function listHas(list: readonly string[], id: string) {
+  if (list.length < LIST_SET_MIN) return list.includes(id);
+  let set = listSets.get(list);
+  if (!set) {
+    set = new Set(list);
+    listSets.set(list, set);
+  }
+  return set.has(id);
+}
 /** Host-relayed continuous channels: only well-formed IDs of the channels
  * established with them. Anything else reports none, so each channel catches
  * up as if its replay was cut. */
@@ -304,11 +321,14 @@ export function liveContinuous(
   value: unknown,
   channels: readonly string[],
 ): string[] {
-  return Array.isArray(value)
-    ? [...new Set(value)].filter(
-        (id): id is string => typeof id === "string" && channels.includes(id),
-      )
-    : [];
+  if (!Array.isArray(value)) return [];
+  const allowed =
+    channels.length < LIST_SET_MIN ? undefined : new Set(channels);
+  return [...new Set(value)].filter(
+    (id): id is string =>
+      typeof id === "string" &&
+      (allowed ? allowed.has(id) : channels.includes(id)),
+  );
 }
 export type LiveCallbacks = {
   /** Legacy/missing provenance reconciles quietly; it is never implicitly fresh. */
@@ -507,6 +527,8 @@ export { CHANNEL_KINDS } from "./channel-kinds.ts";
 export interface LiveSocket {
   readonly readyState: number;
   readonly connectionTimeoutMs?: number;
+  /** Admitted by the community's federated authorization (NIP-FI). */
+  readonly federated?: boolean;
   onopen: ((event: Event) => unknown) | null;
   onmessage: ((event: MessageEvent) => unknown) | null;
   onerror: ((event: Event) => unknown) | null;
@@ -566,6 +588,7 @@ export function subscribeRelayTraffic(
   let generation = 0,
     serial = 0;
   let authenticated = false;
+  let federated = false;
   let pendingSince: number | undefined;
   let clearIncoming = () => {};
   // Whether the relay sent anything since the last recovery tick, the probe
@@ -802,6 +825,7 @@ export function subscribeRelayTraffic(
           renewing && connection === "connecting" ? "connected" : connection,
         routes: freezeArray([...next.values()]),
         ...(connectionError ? { error: connectionError } : {}),
+        ...(federated ? { federated: true as const } : {}),
       }),
     );
     // A history replay that ended without its EOSE (it failed, stopped or no
@@ -848,11 +872,11 @@ export function subscribeRelayTraffic(
       ? (previous === route
           ? scope(route)
           : (route.previousChannels ?? scope(previous))
-        ).filter((id) => ids.includes(id))
+        ).filter((id) => listHas(ids, id))
       : [];
     const replayChannels =
       route.status !== "live"
-        ? route.replayChannels?.filter((id) => ids.includes(id))
+        ? route.replayChannels?.filter((id) => listHas(ids, id))
         : undefined;
     delete route.previous;
     if (previous !== route) closeWire(route); // Never retain a third wire.
@@ -896,7 +920,7 @@ export function subscribeRelayTraffic(
       if (other.history && other.resumedChannels)
         other.resumedChannels = new Set(
           [...other.resumedChannels].filter(
-            (channel) => !channels.includes(channel),
+            (channel) => !listHas(channels, channel),
           ),
         );
     replace(route);
@@ -906,7 +930,7 @@ export function subscribeRelayTraffic(
     grantsOwed.add(id);
     let sent = false;
     for (const route of [...routes.values()]) {
-      if (!route.channelIds?.includes(id)) continue;
+      if (!route.channelIds || !listHas(route.channelIds, id)) continue;
       if (route.status === "live" && !route.previous) {
         regrant(route);
         sent = true;
@@ -1157,7 +1181,8 @@ export function subscribeRelayTraffic(
         (id) =>
           !(
             next.previous?.status === "live" &&
-            next.previousChannels?.includes(id)
+            next.previousChannels &&
+            listHas(next.previousChannels, id)
           ),
       );
       next.liveOnly = !next.replayChannels.length;
@@ -1297,7 +1322,7 @@ export function subscribeRelayTraffic(
         : scope(route).filter(
             (id) =>
               route.resumedChannels?.has(id) &&
-              (!route.replayChannels || route.replayChannels.includes(id)) &&
+              (!route.replayChannels || listHas(route.replayChannels, id)) &&
               (route.counts?.get(id) ?? 0) < LIVE_REPLAY_LIMIT &&
               !route.repairs?.has(id),
           );
@@ -1530,8 +1555,10 @@ export function subscribeRelayTraffic(
                   route.liveOnly ||
                   (route.replayChannels &&
                     "#h" in filter &&
-                    !filter["#h"].some((id) =>
-                      route.replayChannels?.includes(id),
+                    !filter["#h"].some(
+                      (id) =>
+                        route.replayChannels &&
+                        listHas(route.replayChannels, id),
                     ))
                     ? 0
                     : LIVE_REPLAY_LIMIT,
@@ -1644,6 +1671,7 @@ export function subscribeRelayTraffic(
     generation++;
     clearIncoming();
     authenticated = false;
+    federated = false;
     presenceReceipt?.finish(false);
     admission.setup(routes, false);
     clearTimeout(dispatchTimer);
@@ -1788,11 +1816,17 @@ export function subscribeRelayTraffic(
       receivedAt: number;
       done: () => void;
     }[] = [];
+    // Frames before `head` are delivered; the queue is `incoming.slice(head)`.
+    // A head index keeps a frame's removal O(1) on a queue that can hold
+    // `VERIFY_QUEUE_FRAMES`, where `shift()` is linear.
+    let head = 0;
+    const spent = { data: [], bytes: 0, receivedAt: 0, done: () => {} };
     let incomingBytes = 0;
     let draining = false;
     clearIncoming = () => {
-      for (const frame of incoming) frame.done();
+      for (let i = head; i < incoming.length; i++) incoming[i]?.done();
       incoming.length = 0;
+      head = 0;
       incomingBytes = 0;
       pendingSince = undefined;
     };
@@ -1805,11 +1839,11 @@ export function subscribeRelayTraffic(
     const drain = async () => {
       draining = true;
       try {
-        while (valid() && incoming.length) {
+        while (valid() && incoming.length > head) {
           // Coalesce a burst and let rendering/input run between hash batches.
           await yieldToHost();
           if (!valid()) return;
-          const batch = incoming.slice(0, VERIFY_BATCH_SIZE);
+          const batch = incoming.slice(head, head + VERIFY_BATCH_SIZE);
           const prepared = new Map<unknown[], PreparedEvent>();
           for (const { data } of batch) {
             if (data[0] !== "EVENT" || !active(data)) continue;
@@ -1873,10 +1907,15 @@ export function subscribeRelayTraffic(
           flush();
           if (!valid()) return;
           for (const frame of batch) {
-            incoming.shift();
+            // A callback may have cleared the queue; there is then nothing to drop.
+            if (head < incoming.length) incoming[head++] = spent;
             incomingBytes -= frame.bytes;
-            pendingSince = incoming[0]?.receivedAt;
+            pendingSince = incoming[head]?.receivedAt;
             frame.done();
+          }
+          if (head > 1024 && head * 2 > incoming.length) {
+            incoming.splice(0, head);
+            head = 0;
           }
         }
       } catch {
@@ -1961,6 +2000,7 @@ export function subscribeRelayTraffic(
         }
         clearTimeout(deadline);
         authenticated = true;
+        federated = ws.federated === true;
         heardAt = provenAt = tickedAt = Date.now();
         authFailures = 0;
         policyRecovery = true;
@@ -2008,7 +2048,7 @@ export function subscribeRelayTraffic(
         return;
       const bytes = event.data.length * 2;
       if (
-        incoming.length >= VERIFY_QUEUE_FRAMES ||
+        incoming.length - head >= VERIFY_QUEUE_FRAMES ||
         incomingBytes + bytes > VERIFY_QUEUE_BYTES
       ) {
         reconnect("Live event verification backlog exceeded");
@@ -2090,7 +2130,7 @@ export function subscribeRelayTraffic(
               ? incoming.tags.find(([name]) => name === "d")?.[1]
               : undefined;
         const channelId =
-          destination && ids.includes(destination)
+          destination && listHas(ids, destination)
             ? destination
             : !tags.length && route.channelId
               ? route.channelId
@@ -2098,7 +2138,7 @@ export function subscribeRelayTraffic(
         if (
           ids.length &&
           tags.length &&
-          !tags.some(([, id]) => id && ids.includes(id))
+          !tags.some(([, id]) => id && listHas(ids, id))
         ) {
           // The relay stored it in one of these channels and spent that
           // channel's replay slot on it.
@@ -2111,8 +2151,8 @@ export function subscribeRelayTraffic(
           // the original source fence; the replacement can deliver fresh copies.
           if (
             channelId
-              ? !retained.includes(channelId)
-              : ids.some((id) => !retained.includes(id))
+              ? !listHas(retained, channelId)
+              : ids.some((id) => !listHas(retained, id))
           )
             return;
         }
@@ -2123,7 +2163,7 @@ export function subscribeRelayTraffic(
           !route.liveOnly &&
           (!route.replayChannels ||
             !channelId ||
-            route.replayChannels.includes(channelId));
+            listHas(route.replayChannels, channelId));
         if (replaying) {
           route.count++;
           // An event that names no single channel of the scope counts against
@@ -2640,7 +2680,9 @@ export function subscribeRelayTraffic(
     },
     prioritize(input) {
       liveChannels(input); // Same bounded ID validation, but preserve demand order.
-      priority = [...new Set(input)].slice(0, 64);
+      const next = [...new Set(input)].slice(0, 64);
+      if (sameStrings(next, priority)) return;
+      priority = next;
       priorityRanks = new WeakMap();
       if (!closed) syncInterests();
     },

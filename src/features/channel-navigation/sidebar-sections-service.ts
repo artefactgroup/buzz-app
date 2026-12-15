@@ -85,6 +85,11 @@ export type SidebarCardBodyProps = Readonly<{
  * to collapse it with and no header actions. The title still names the card
  * to assistive technology and wherever the host lists it, and the card is
  * dragged by its body.
+ *
+ * With `padding: false` the body sits flush against the card's rounded edges
+ * instead of inside the host's default padding. On a headerless card all four
+ * sides bleed to the edge; on a titled card the host's header keeps its
+ * standard padding and the body bleeds to the left, right and bottom edges.
  */
 export type SidebarCardContribution =
   | Readonly<{
@@ -95,6 +100,8 @@ export type SidebarCardContribution =
       actions?: readonly SidebarSectionAction[];
       /** False draws no title row. Absent on older hosts, which draw one. */
       header?: false;
+      /** False removes host frame padding so the body sits flush against the card's rounded edges. Absent on older hosts, which draw default padding. */
+      padding?: false;
       component: ComponentType<SidebarCardBodyProps>;
       soloRegion?: never;
     }>
@@ -107,6 +114,7 @@ export type SidebarCardContribution =
       soloRegion: SoloRegionHandle;
       actions?: never;
       header?: never;
+      padding?: never;
       component?: never;
     }>;
 
@@ -244,10 +252,11 @@ export class SidebarSectionsService extends Service implements SidebarSections {
       if (
         card.component !== undefined ||
         card.actions !== undefined ||
-        card.header !== undefined
+        card.header !== undefined ||
+        card.padding !== undefined
       )
         throw new Error(
-          "A Solo region sidebar card cannot also set component, actions or header",
+          "A Solo region sidebar card cannot also set component, actions, header or padding",
         );
       const token = soloRegionHandleToken(card.soloRegion);
       if (!token)
@@ -286,6 +295,8 @@ export class SidebarSectionsService extends Service implements SidebarSections {
       throw new Error("A sidebar card needs an id, title and component");
     if (card.header !== undefined && card.header !== false)
       throw new Error("A sidebar card's header must be false or left out");
+    if (card.padding !== undefined && card.padding !== false)
+      throw new Error("A sidebar card's padding must be false or left out");
     if (card.header === false && card.actions?.length)
       throw new Error("A sidebar card without a header has no header actions");
     this.cards.register(this.ctx, card);

@@ -286,6 +286,25 @@
 .tileBadge [data-tile-unread-dot] {
   box-shadow: 0 0 0 1px var(--surface-panel);
 }
+/* A Team tile whose plugin group needs the viewer: a dot on the rim at the
+   bottom-right, where presence sits on a person's tile, clear of the count. */
+.tileAttention {
+  --tile-dot-offset: calc(
+    var(--space-1) +
+    (100% - 2 * var(--space-1)) *
+    0.146 -
+    0.25rem
+  );
+  position: absolute;
+  inset-block-end: var(--tile-dot-offset);
+  inset-inline-end: var(--tile-dot-offset);
+  inline-size: 0.5rem;
+  block-size: 0.5rem;
+  border-radius: 50%;
+  background: var(--surface-status-danger);
+  box-shadow: 0 0 0 2px var(--surface-panel);
+  pointer-events: none;
+}
 
 /* The selected row's panel buttons follow its name, after any Team-row
    controls. The name's space and the buttons share this geometry, so the name

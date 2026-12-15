@@ -42,8 +42,15 @@ html[data-keyboard-navigation] .input:focus-visible:not([aria-disabled]) {
   color: var(--text-on-selection);
 }
 .input[data-selection-inside] .token[data-editor-selected] * {
-  background-color: transparent;
   color: inherit;
+}
+/* A chip's remove X keeps its own hover and pressed fill when selected. It
+   carries the design system's unhashed class, so match it by attribute, which
+   CSS Modules leaves alone. */
+.input[data-selection-inside]
+  .token[data-editor-selected]
+  *:not([class~="inline-chip-remove"]) {
+  background-color: transparent;
 }
 /* A token paints its own selected state above. Its native selection colour is
    transparent because WebKit fills a line's selection gap with the colour of the

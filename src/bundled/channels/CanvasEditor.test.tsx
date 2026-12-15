@@ -28,8 +28,15 @@ import {
 
 // Canvas opens on View; these tests exercise Edit and History.
 function openEdit() {
-  for (const tab of screen.queryAllByRole("tab", { name: "Edit" }))
-    if (tab.getAttribute("aria-selected") !== "true") fireEvent.click(tab);
+  for (const control of screen.queryAllByRole("combobox", {
+    name: "Canvas mode",
+  }))
+    if (control.textContent !== "Editing") chooseCanvasMode("Editing", control);
+  for (const source of screen.queryAllByRole("button", {
+    name: "Markdown source",
+    pressed: false,
+  }))
+    if (!source.hasAttribute("disabled")) fireEvent.click(source);
 }
 function render(ui: ReactNode, options?: Parameters<typeof renderView>[1]) {
   const result = renderView(ui, options);
@@ -140,7 +147,9 @@ it("keeps a restored conflict draft until explicit confirmed reload", async () =
   expect(await screen.findByRole("alert")).toHaveTextContent("Canvas changed");
   const text = screen.getByRole("textbox", { name: "Canvas Markdown" });
   expect(text).toHaveValue("My unsaved work");
-  expect(screen.getByRole("button", { name: "Save Canvas" })).toBeDisabled();
+  expect(
+    screen.queryByRole("button", { name: "Save Canvas" }),
+  ).not.toBeInTheDocument();
   const reload = screen.getByRole("button", { name: "Reload saved Canvas" });
   for (const dismissal of ["backdrop", "escape", "close", "cancel"]) {
     await user.click(reload);
@@ -388,7 +397,9 @@ it("stores no draft for an unedited view, so a later revision reopens without a 
   await waitFor(() => expect(reopened).toBeEnabled());
   expect(reopened).toHaveValue("Remote edit");
   expect(screen.queryByRole("alert")).toBeNull();
-  expect(screen.getByRole("button", { name: "Save Canvas" })).toBeEnabled();
+  expect(
+    screen.queryByRole("button", { name: "Save Canvas" }),
+  ).not.toBeInTheDocument();
   expect(viewRevision(scope, `canvas-draft-v1:${channelId}`)).toBeNull();
 });
 
@@ -499,7 +510,9 @@ it.each([head, edited])(
       ).toHaveValue(current.content),
     );
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Save Canvas" })).toBeEnabled();
+    expect(
+      screen.queryByRole("button", { name: "Save Canvas" }),
+    ).not.toBeInTheDocument();
     expect(viewRevision(scope, `canvas-draft-v1:${channelId}`)).toBeNull();
     expect(canvas.read).toHaveBeenCalledTimes(2);
   },
@@ -653,8 +666,8 @@ it("keeps another editor's typed text through a reopen and blocks its Save after
     "Canvas changed since this draft began",
   );
   expect(
-    within(region).getByRole("button", { name: "Save Canvas" }),
-  ).toBeDisabled();
+    within(region).queryByRole("button", { name: "Save Canvas" }),
+  ).not.toBeInTheDocument();
   cleanup();
   fixture((canvas) => canvas.read.mockResolvedValue(saved));
   const reopened = screen.getByRole("textbox", { name: "Canvas Markdown" });
@@ -663,7 +676,9 @@ it("keeps another editor's typed text through a reopen and blocks its Save after
   expect(screen.getByRole("alert")).toHaveTextContent(
     "Canvas changed since this draft began",
   );
-  expect(screen.getByRole("button", { name: "Save Canvas" })).toBeDisabled();
+  expect(
+    screen.queryByRole("button", { name: "Save Canvas" }),
+  ).not.toBeInTheDocument();
 });
 
 it("reloads a busy clean editor after a save even when another editor stores its text again meanwhile", async () => {
@@ -697,8 +712,8 @@ it("reloads a busy clean editor after a save even when another editor stores its
   expect(third.read).toHaveBeenCalledTimes(2);
   expect(within(region).queryByRole("alert")).toBeNull();
   expect(
-    within(region).getByRole("button", { name: "Save Canvas" }),
-  ).toBeEnabled();
+    within(region).queryByRole("button", { name: "Save Canvas" }),
+  ).not.toBeInTheDocument();
   // The reload left the stored draft alone, so its editor did not reread.
   expect(second.read).toHaveBeenCalledTimes(2);
   expect(other).toHaveValue("Mine");
@@ -745,7 +760,9 @@ it("retires the saved draft when the editor closes before its save lands", async
   const text = screen.getByRole("textbox", { name: "Canvas Markdown" });
   await waitFor(() => expect(text).toHaveValue("Edited"));
   expect(screen.queryByRole("alert")).toBeNull();
-  expect(screen.getByRole("button", { name: "Save Canvas" })).toBeEnabled();
+  expect(
+    screen.queryByRole("button", { name: "Save Canvas" }),
+  ).not.toBeInTheDocument();
 });
 
 it.each(["edited", "unchanged", "loading"])(
@@ -818,7 +835,7 @@ it.each(["tab", "moved", "elsewhere"])(
     const composer = screen.getByRole("button", { name: "Message composer" });
     const tab = screen.getByRole("button", { name: "Canvas tab" });
     (start === "elsewhere" ? composer : tab).focus();
-    render(
+    renderView(
       <CanvasEditor
         canvas={canvas}
         profiles={profiles}
@@ -832,9 +849,8 @@ it.each(["tab", "moved", "elsewhere"])(
       finish(head);
       await reading;
     });
-    const text = screen.getByRole("textbox", { name: "Canvas Markdown" });
-    await waitFor(() => expect(text).toBeEnabled());
-    expect(start === "tab" ? text : composer).toHaveFocus();
+    const saved = await screen.findByRole("article", { name: "Saved Canvas" });
+    expect(start === "tab" ? saved : composer).toHaveFocus();
   },
 );
 
@@ -862,7 +878,7 @@ async function openHistory(user: ReturnType<typeof userEvent.setup>) {
       screen.getByRole("textbox", { name: "Canvas Markdown" }),
     ).toBeEnabled(),
   );
-  await user.click(screen.getByRole("tab", { name: "History" }));
+  await openHistoryMenu(user);
   await screen.findByRole("radio", { name: /Current/ });
   await user.click(screen.getAllByRole("radio").at(-1) as HTMLElement);
 }
@@ -898,12 +914,14 @@ it.each([false, true])(
     if (hasDraft)
       expect(
         screen.getByText(
-          "Showing your unsaved local draft. Open History to view saved versions.",
+          "Showing your unsaved local draft. Use the version menu to view saved versions.",
         ),
       ).toBeVisible();
     await user.type(text, "cannot change");
     expect(text).toHaveValue(content);
-    expect(screen.getByRole("button", { name: "Save Canvas" })).toBeDisabled();
+    expect(
+      screen.queryByRole("button", { name: "Save Canvas" }),
+    ).not.toBeInTheDocument();
     await openHistory(user);
     expect(await fullRevision(user)).toHaveValue(old.content);
     expect(
@@ -911,7 +929,7 @@ it.each([false, true])(
     ).toBeDisabled();
     expect(screen.getByText("Canvas is read-only.")).toBeVisible();
     expect(canvas.save).not.toHaveBeenCalled();
-    await user.click(screen.getByRole("tab", { name: "Edit" }));
+    await openCanvasSource(user.click);
     expect(text).toHaveValue(content);
     expect(readView(scope, `canvas-draft-v1:${channelId}`, null)).toEqual(
       hasDraft ? { content, base: head.id } : null,
@@ -920,7 +938,7 @@ it.each([false, true])(
 );
 
 it.each(["closed", "reopened", "edited"])(
-  "reconciles a clean restore after a prior save with the editor %s",
+  "reconciles restoring a version after a prior save with the editor %s",
   async (state) => {
     const user = userEvent.setup();
     const { canvas } = historyFixture();
@@ -930,7 +948,7 @@ it.each(["closed", "reopened", "edited"])(
     canvas.save.mockResolvedValueOnce(saved);
     fireEvent.change(text, { target: { value: saved.content } });
     await user.click(screen.getByRole("button", { name: "Save Canvas" }));
-    await waitFor(() => expect(text).toBeEnabled());
+    await waitFor(() => expect(text).toHaveFocus());
     expect(readView(scope, `canvas-draft-v1:${channelId}`, null)).toBeNull();
     canvas.history.mockResolvedValue({
       revisions: [saved, old],
@@ -941,8 +959,16 @@ it.each(["closed", "reopened", "edited"])(
     await user.click(
       screen.getByRole("button", { name: "Restore this version" }),
     );
-    await user.click(screen.getByRole("button", { name: "Restore version" }));
+    await user.click(screen.getByRole("button", { name: /^Restore$/ }));
     await waitFor(() => expect(canvas.save).toHaveBeenCalledTimes(2));
+    const confirm = screen.getByRole("dialog", {
+      name: "Restore this version?",
+    });
+    expect(
+      within(confirm).getByRole("button", { name: "Cancel" }),
+    ).toBeDisabled();
+    await user.keyboard("{Escape}");
+    expect(confirm).toBeVisible();
     cleanup();
     const reopened =
       state !== "closed"
@@ -994,7 +1020,7 @@ it("loads history only on demand and preserves draft/base through preview and ca
     });
     await waitFor(() =>
       expect(
-        within(confirm).getByRole("button", { name: "Restore version" }),
+        within(confirm).getByRole("button", { name: "Cancel" }),
       ).toHaveFocus(),
     );
     if (dismissal === "cancel")
@@ -1008,48 +1034,52 @@ it("loads history only on demand and preserves draft/base through preview and ca
       );
     await waitFor(() => expect(confirm).not.toBeInTheDocument());
   }
-  await user.click(screen.getByRole("tab", { name: "Edit" }));
+  await openCanvasSource(user.click);
   expect(screen.getByRole("textbox", { name: "Canvas Markdown" })).toBe(editor);
   expect(editor).toHaveValue("Local edits");
   expect(readView(scope, `canvas-draft-v1:${channelId}`, null)).toEqual(before);
   expect(canvas.save).not.toHaveBeenCalled();
 });
 it.each([false, true])(
-  "restores as a new revision and preserves dirty drafts (dirty=%s)",
-  async (dirty) => {
+  "refreshes after Restore fails and keeps an existing draft: %s",
+  async (hasDraft) => {
     const user = userEvent.setup();
     const { canvas } = historyFixture();
     const editor = screen.getByRole("textbox", { name: "Canvas Markdown" });
     await waitFor(() => expect(editor).toHaveValue(head.content));
-    if (dirty) fireEvent.change(editor, { target: { value: "Local edits" } });
+    if (hasDraft)
+      fireEvent.change(editor, { target: { value: "Local edits" } });
+    const remote = { ...head, id: "e".repeat(64), content: "Remote edit" };
+    canvas.save.mockRejectedValueOnce(new Error("Restore unavailable"));
     await openHistory(user);
     await user.click(
       screen.getByRole("button", { name: "Restore this version" }),
     );
-    await user.click(screen.getByRole("button", { name: "Restore version" }));
-    await waitFor(() =>
-      expect(
-        screen.queryByRole("dialog", { name: "Restore this version?" }),
-      ).not.toBeInTheDocument(),
+    const confirm = screen.getByRole("dialog", {
+      name: "Restore this version?",
+    });
+    const restore = within(confirm).getByRole("button", { name: /^Restore$/ });
+    canvas.read.mockResolvedValue(remote);
+    await user.click(restore);
+    expect(await within(confirm).findByRole("alert")).toHaveTextContent(
+      "Restore unavailable",
     );
-    expect(canvas.save).toHaveBeenCalledWith(channelId, old.content, head.id);
-    await user.click(screen.getByRole("tab", { name: "Edit" }));
-    expect(editor).toHaveValue(dirty ? "Local edits" : old.content);
     expect(readView(scope, `canvas-draft-v1:${channelId}`, null)).toEqual(
-      dirty ? { content: "Local edits", base: head.id } : null,
+      hasDraft ? { content: "Local edits", base: head.id } : null,
     );
-    if (dirty) {
-      expect(
-        screen.getByRole("button", { name: "Save Canvas" }),
-      ).toBeDisabled();
-      expect(screen.getByRole("alert")).toHaveTextContent(
-        "unsaved draft is kept",
-      );
-    } else
-      expect(screen.getByRole("button", { name: "Save Canvas" })).toBeEnabled();
+    expect(editor).toHaveValue(hasDraft ? "Local edits" : remote.content);
+    expect(!!within(confirm).queryByText(/discards your unsaved draft/)).toBe(
+      hasDraft,
+    );
+    await user.click(restore);
+    await waitFor(() => expect(confirm).not.toBeInTheDocument());
+    expect(
+      screen.getByRole("article", { name: "Saved Canvas" }),
+    ).toHaveTextContent(old.content);
+    expect(viewRevision(scope, `canvas-draft-v1:${channelId}`)).toBeNull();
   },
 );
-it("stores no draft after restoring over a revision Refresh history found", async () => {
+it("saves a chosen version against the head from Refresh history", async () => {
   const user = userEvent.setup();
   const remote = { ...head, content: "Remote edit", id: "b".repeat(64) };
   const { canvas } = historyFixture();
@@ -1072,13 +1102,15 @@ it("stores no draft after restoring over a revision Refresh history found", asyn
   await user.click(
     screen.getByRole("button", { name: "Restore this version" }),
   );
-  await user.click(screen.getByRole("button", { name: "Restore version" }));
+  await user.click(screen.getByRole("button", { name: /^Restore$/ }));
   await waitFor(() =>
     expect(
       screen.queryByRole("dialog", { name: "Restore this version?" }),
     ).not.toBeInTheDocument(),
   );
-  expect(canvas.save).toHaveBeenCalledWith(channelId, old.content, remote.id);
+  expect(canvas.save).toHaveBeenCalledWith(channelId, old.content, remote.id, {
+    restoredFrom: old,
+  });
   expect(viewRevision(scope, `canvas-draft-v1:${channelId}`)).toBeNull();
   cleanup();
   fixture((canvas) => canvas.read.mockResolvedValue(restored));
@@ -1086,93 +1118,32 @@ it("stores no draft after restoring over a revision Refresh history found", asyn
   await waitFor(() => expect(text).toBeEnabled());
   expect(text).toHaveValue(restored.content);
   expect(screen.queryByRole("alert")).toBeNull();
-  expect(screen.getByRole("button", { name: "Save Canvas" })).toBeEnabled();
+  expect(
+    screen.queryByRole("button", { name: "Save Canvas" }),
+  ).not.toBeInTheDocument();
 });
-it.each(["save", "restore"])(
-  "keeps typed text stored when a %s fails after typing could not store it",
-  async (action) => {
-    const user = userEvent.setup();
-    const { canvas } = historyFixture();
-    const text = screen.getByRole("textbox", { name: "Canvas Markdown" });
-    await waitFor(() => expect(text).toBeEnabled());
-    vi.spyOn(Storage.prototype, "setItem").mockImplementationOnce(() => {
-      throw new DOMException("Storage is full", "QuotaExceededError");
-    });
-    fireEvent.change(text, { target: { value: "Mine" } });
-    // No draft is stored, so the write stores a snapshot of the typed text.
-    expect(viewRevision(scope, `canvas-draft-v1:${channelId}`)).toBeNull();
-    canvas.save.mockRejectedValueOnce(new Error("Offline: draft kept"));
-    if (action === "save")
-      await user.click(screen.getByRole("button", { name: "Save Canvas" }));
-    else {
-      await openHistory(user);
-      await user.click(
-        screen.getByRole("button", { name: "Restore this version" }),
-      );
-      await user.click(screen.getByRole("button", { name: "Restore version" }));
-    }
-    expect(await screen.findByRole("alert")).toHaveTextContent(
-      "Offline: draft kept",
-    );
-    expect(readView(scope, `canvas-draft-v1:${channelId}`, null)).toEqual({
-      content: "Mine",
-      base: head.id,
-    });
-  },
-);
-it("keeps a stale recovered draft even when its text matches the loaded head", async () => {
-  const user = userEvent.setup();
-  writeView(scope, `canvas-draft-v1:${channelId}`, {
-    content: head.content,
-    base: "e".repeat(64),
-  });
-  historyFixture();
-  await openHistory(user);
-  await user.click(
-    screen.getByRole("button", { name: "Restore this version" }),
-  );
-  await user.click(screen.getByRole("button", { name: "Restore version" }));
-  await waitFor(() =>
-    expect(
-      screen.queryByRole("dialog", { name: "Restore this version?" }),
-    ).not.toBeInTheDocument(),
-  );
-  expect(readView(scope, `canvas-draft-v1:${channelId}`, null)).toEqual({
-    content: head.content,
-    base: "e".repeat(64),
-  });
-});
-it.each([
-  "Canvas changed",
-  "Save is awaiting exact relay confirmation",
-  "A different Canvas is selected",
-])("retains drafts and displays restore outcome: %s", async (message) => {
+it("keeps typed text stored when Save fails after typing could not store it", async () => {
   const user = userEvent.setup();
   const { canvas } = historyFixture();
-  await openHistory(user);
-  canvas.save.mockRejectedValueOnce(new Error(message));
-  canvas.read.mockResolvedValueOnce({
-    ...head,
-    id: "e".repeat(64),
-    content: "Another editor",
+  const text = screen.getByRole("textbox", { name: "Canvas Markdown" });
+  await waitFor(() => expect(text).toBeEnabled());
+  vi.spyOn(Storage.prototype, "setItem").mockImplementationOnce(() => {
+    throw new DOMException("Storage is full", "QuotaExceededError");
   });
-  await user.click(
-    screen.getByRole("button", { name: "Restore this version" }),
-  );
-  await user.click(screen.getByRole("button", { name: "Restore version" }));
-  await waitFor(() =>
-    expect(screen.getByRole("alert")).toHaveTextContent(message),
-  );
-  await user.click(screen.getByRole("tab", { name: "Edit" }));
-  expect(screen.getByRole("textbox", { name: "Canvas Markdown" })).toHaveValue(
-    head.content,
-  );
-  expect(screen.getByRole("button", { name: "Save Canvas" })).toBeDisabled();
-  expect(canvas.save).toHaveBeenCalledOnce();
-  // The pending write's clean snapshot is not left behind as a draft.
+  fireEvent.change(text, { target: { value: "Mine" } });
+  // No draft is stored, so the write stores a snapshot of the typed text.
   expect(viewRevision(scope, `canvas-draft-v1:${channelId}`)).toBeNull();
+  canvas.save.mockRejectedValueOnce(new Error("Offline: draft kept"));
+  await user.click(screen.getByRole("button", { name: "Save Canvas" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent(
+    "Offline: draft kept",
+  );
+  expect(readView(scope, `canvas-draft-v1:${channelId}`, null)).toEqual({
+    content: "Mine",
+    base: head.id,
+  });
 });
-it("restores empty revisions but refuses current and oversized revisions", async () => {
+it("loads empty revisions but refuses current and oversized revisions", async () => {
   const user = userEvent.setup();
   const { canvas } = fixture((canvas) => {
     canvas.history.mockResolvedValue({
@@ -1193,7 +1164,7 @@ it("restores empty revisions but refuses current and oversized revisions", async
       screen.getByRole("textbox", { name: "Canvas Markdown" }),
     ).toBeEnabled(),
   );
-  await user.click(screen.getByRole("tab", { name: "History" }));
+  await openHistoryMenu(user);
   await screen.findByRole("radio", { name: /Current/ });
   expect(
     screen.getByRole("button", { name: "Restore this version" }),
@@ -1211,13 +1182,13 @@ it("restores empty revisions but refuses current and oversized revisions", async
   await user.click(
     screen.getByRole("button", { name: "Restore this version" }),
   );
-  await user.click(screen.getByRole("button", { name: "Restore version" }));
-  await waitFor(() =>
-    expect(canvas.save).toHaveBeenCalledWith(channelId, "", head.id),
-  );
+  await user.click(screen.getByRole("button", { name: /^Restore$/ }));
+  expect(canvas.save).toHaveBeenCalledWith(channelId, "", head.id, {
+    restoredFrom: { ...old, content: "" },
+  });
 });
 
-it("retries history failures, pages without losing selection and reconciles selection after restore", async () => {
+it("retries history failures, pages without losing selection", async () => {
   const user = userEvent.setup();
   const { canvas } = fixture((canvas) => {
     canvas.history.mockRejectedValueOnce(new Error("History offline"));
@@ -1227,7 +1198,7 @@ it("retries history failures, pages without losing selection and reconciles sele
       screen.getByRole("textbox", { name: "Canvas Markdown" }),
     ).toBeEnabled(),
   );
-  await user.click(screen.getByRole("tab", { name: "History" }));
+  await openHistoryMenu(user);
   expect(await screen.findByRole("alert")).toHaveTextContent("History offline");
   const cursor = { until: head.created_at, before_id: head.id };
   canvas.history.mockResolvedValueOnce({ revisions: [head], next: cursor });
@@ -1243,82 +1214,15 @@ it("retries history failures, pages without losing selection and reconciles sele
     screen.getByRole("region", { name: "Changes from current version" });
   expect(changes()).toHaveTextContent("Removed: Saved");
   expect(changes()).toHaveTextContent("Added: Earlier");
-  canvas.save.mockResolvedValueOnce(restored);
-  canvas.history.mockResolvedValueOnce({
-    revisions: [restored, head],
-    next: cursor,
-  });
-  await user.click(
-    screen.getByRole("button", { name: "Restore this version" }),
-  );
-  await user.click(screen.getByRole("button", { name: "Restore version" }));
-  await waitFor(() =>
-    expect(screen.getByRole("radio", { name: /Current/ })).toBeChecked(),
-  );
-  expect(screen.getByText("Same as current version.")).toBeVisible();
-  // The diff follows the new head.
-  await user.click(screen.getAllByRole("radio")[1] as HTMLElement);
-  expect(changes()).toHaveTextContent("Removed: Earlier");
-  expect(changes()).toHaveTextContent("Added: Saved");
-  await user.click(screen.getAllByRole("radio")[0] as HTMLElement);
-  expect(await fullRevision(user)).toHaveValue(restored.content);
-  expect(
-    screen.getByRole("button", { name: "Restore this version" }),
-  ).toBeDisabled();
 });
-it("keeps the real same-second refusal on Edit without telling an unchanged draft to reload", async () => {
+it("ignores a history response from an unmounted panel", async () => {
   const user = userEvent.setup();
   const { canvas } = historyFixture();
-  await openHistory(user);
-  canvas.save.mockRejectedValueOnce(
-    new Error("Please wait a second before saving Canvas again"),
-  );
-  await user.click(
-    screen.getByRole("button", { name: "Restore this version" }),
-  );
-  await user.click(screen.getByRole("button", { name: "Restore version" }));
-  await waitFor(() =>
-    expect(screen.getByRole("alert")).toHaveTextContent("Please wait a second"),
-  );
-  await user.click(screen.getByRole("tab", { name: "Edit" }));
-  expect(screen.getByRole("alert")).toHaveTextContent("Please wait a second");
-  expect(screen.getByRole("alert")).not.toHaveTextContent(
-    "Reload the saved Canvas before editing",
-  );
-  expect(screen.getByRole("button", { name: "Save Canvas" })).toBeEnabled();
-});
-it("prevents all dismissal during restore and ignores a history response from an unmounted panel", async () => {
-  const user = userEvent.setup();
-  const { canvas } = historyFixture();
-  await openHistory(user);
-  let release!: (event: typeof head) => void;
-  const pending = new Promise<typeof head>((resolve) => {
-    release = resolve;
-  });
-  canvas.save.mockReturnValueOnce(pending);
-  try {
-    await user.click(
-      screen.getByRole("button", { name: "Restore this version" }),
-    );
-    await user.click(screen.getByRole("button", { name: "Restore version" }));
-    await waitFor(() => expect(canvas.save).toHaveBeenCalledOnce());
-    await user.keyboard("{Escape}");
-    expect(
-      screen.getByRole("dialog", { name: "Restore this version?" }),
-    ).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Cancel" })).toBeDisabled();
-  } finally {
-    await act(async () => {
-      release(restored);
-      await pending;
-    });
-  }
   await waitFor(() =>
     expect(
-      screen.queryByRole("dialog", { name: "Restore this version?" }),
-    ).not.toBeInTheDocument(),
+      screen.getByRole("textbox", { name: "Canvas Markdown" }),
+    ).toBeEnabled(),
   );
-  await user.click(screen.getByRole("tab", { name: "Edit" }));
   let finish!: (page: { revisions: (typeof head)[]; next: undefined }) => void;
   const stale = new Promise<{ revisions: (typeof head)[]; next: undefined }>(
     (resolve) => {
@@ -1326,23 +1230,23 @@ it("prevents all dismissal during restore and ignores a history response from an
     },
   );
   canvas.history.mockReturnValueOnce(stale);
-  await user.click(screen.getByRole("tab", { name: "History" }));
+  await openHistoryMenu(user);
   await waitFor(() =>
     expect(screen.getByRole("status")).toHaveTextContent("Loading history"),
   );
-  await user.click(screen.getByRole("tab", { name: "Edit" }));
+  await openCanvasSource(user.click);
   canvas.history.mockResolvedValueOnce({
-    revisions: [restored],
+    revisions: [head],
     next: undefined,
   });
-  await user.click(screen.getByRole("tab", { name: "History" }));
+  await openHistoryMenu(user);
   await screen.findByRole("radio", { name: /Current/ });
   await act(async () => {
     finish({ revisions: [old], next: undefined });
     await stale;
   });
   expect(screen.getByRole("radio", { name: /Current/ })).toBeChecked();
-  expect(await fullRevision(user)).toHaveValue(restored.content);
+  expect(await fullRevision(user)).toHaveValue(head.content);
 });
 
 it.each(["diff", "absent", "moved"] as const)(
@@ -1358,7 +1262,7 @@ it.each(["diff", "absent", "moved"] as const)(
       });
     });
     expect(await screen.findByRole("alert")).toHaveTextContent("Offline");
-    await user.click(screen.getByRole("tab", { name: "History" }));
+    await openHistoryMenu(user);
     await user.click(
       (await screen.findAllByRole("radio")).at(-1) as HTMLElement,
     );
@@ -1445,6 +1349,35 @@ it("stops comparing with a loaded head whose refresh fails, keeping the draft", 
   expect(
     await screen.findByText("Same as current version."),
   ).toBeInTheDocument();
-  await user.click(screen.getByRole("tab", { name: "Edit" }));
+  await openCanvasSource(user.click);
   expect(editor).toHaveValue("Local edits");
 });
+
+async function openCanvasSource(click: (target: HTMLElement) => unknown) {
+  chooseCanvasMode("Editing");
+  const source = screen.queryByRole("button", {
+    name: "Markdown source",
+    pressed: false,
+  });
+  if (source && !source.hasAttribute("disabled")) await click(source);
+}
+
+function chooseCanvasMode(
+  mode: "Viewing" | "Editing",
+  control = screen.getByRole("combobox", { name: "Canvas mode" }),
+) {
+  if (control.textContent === mode) return;
+  fireEvent.keyDown(control, { key: "ArrowDown" });
+  const option = screen.getByRole("option", { name: mode });
+  fireEvent.pointerDown(option, { pointerType: "mouse" });
+  fireEvent.click(option);
+}
+
+async function openHistoryMenu(user: ReturnType<typeof userEvent.setup>) {
+  const trigger = screen.getByRole("button", { name: "Version history" });
+  await waitFor(() => expect(trigger).toBeEnabled());
+  await user.click(trigger);
+  await user.click(
+    await screen.findByRole("menuitem", { name: "Open version history" }),
+  );
+}

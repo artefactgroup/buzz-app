@@ -10,6 +10,7 @@ import { pubkeyOf } from "../../features/agents/membership";
 import { ownerReads, readyOwnerReads } from "../../features/agents/reads";
 import { withProviderWords } from "../../features/agents/failure-words";
 import { PROTECTED_NEEDS, refusedByBuzz } from "./auth";
+import { type ClaudeTurnRecovery, formatClaudeTurnError } from "./turn-errors";
 import type { PluginModule } from "../../plugins/api";
 import { ClaudeLogoIcon } from "../../shared/design-system/icons";
 import { claudeRun, TYPE_ID } from "./run";
@@ -264,7 +265,7 @@ export const apply: PluginModule["apply"] = (ctx) => {
   if (spawn) {
     const unsubscribe = agents.subscribe(sync);
     const unsubscribeDefaults = providerDefaults.subscribe(sync);
-    const unsubscribeAuth = setup.auth.subscribe(() => runtime.restart());
+    const unsubscribeAuth = setup.onCredentials(() => runtime.restart());
     sync();
     const timer = setInterval(
       () => void setup.update(needed ?? false),
@@ -288,8 +289,28 @@ export const apply: PluginModule["apply"] = (ctx) => {
     void ctx.navigation.open({ version: 1, kind: "settings", ...destination });
   // Failed turns' reports link to the same place, then quote Claude. Buzz's
   // own refusal to start Claude isn't Claude's words, and the link says it.
+  // The plugin explains them itself, asking authentication only how its
+  // credentials are recovered, and each time: the answer changes with setup.
   runtime.explain = (error) => {
-    const explained = setup.auth.explainTurn(error, settingsLink);
+    // A `ClaudeAuth` without `turnRecovery` that signs in interactively
+    // (`signIn`) recovers by signing in again. Any other keeps its own
+    // explanation (`explainTurn`): Buzz can't guess how its credentials are
+    // recovered.
+    const auth: {
+      turnRecovery?: ClaudeTurnRecovery;
+      signIn?: unknown;
+      explainTurn(error: string, settings: string): string;
+    } = setup.auth;
+    const recovery =
+      auth.turnRecovery ??
+      (auth.signIn ? ({ mode: "interactive" } as const) : undefined);
+    if (recovery)
+      return formatClaudeTurnError(error, {
+        settings: settingsLink,
+        recovery,
+        refusedByBuzz,
+      });
+    const explained = auth.explainTurn(error, settingsLink);
     return explained === error || refusedByBuzz(error)
       ? explained
       : withProviderWords(explained, "Claude", error);

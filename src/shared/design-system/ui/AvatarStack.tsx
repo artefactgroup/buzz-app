@@ -11,6 +11,7 @@ import {
   type ReactNode,
   type ComponentProps,
 } from "react";
+import { flushSync } from "react-dom";
 import { Avatar } from "./Avatar";
 import styles from "./AvatarStack.module.css";
 import { oneOf, pluginProps, records, str, validator } from "../plugin-props";
@@ -68,7 +69,13 @@ export function AvatarStack({
   const overflow = extra > 0 ? extra + (fit ? hidden : 0) : 0;
   useLayoutEffect(() => {
     const element = stack.current;
-    if (!fit || !element || !shown) return;
+    if (!fit) {
+      // Fitting resumes with nothing hidden, so its flushed first measure
+      // only hides avatars and never shrinks the observed stack.
+      setHidden(0);
+      return;
+    }
+    if (!element || !shown) return;
     const badge = extra > 0 ? element.children[shown] : undefined;
     const measure = () => {
       // Hidden items keep their dimensions so widening can reveal them again.
@@ -81,21 +88,22 @@ export function AvatarStack({
       setHidden(avatars.filter((avatar) => !fits(avatar)).length);
       setCountFits(!badge || fits(badge));
     };
-    measure();
-    let frame = 0;
-    const observer =
-      typeof ResizeObserver === "undefined"
-        ? undefined
-        : new ResizeObserver(() => {
-            cancelAnimationFrame(frame);
-            frame = requestAnimationFrame(measure);
-          });
-    observer?.observe(element);
-    if (badge) observer?.observe(badge);
-    return () => {
-      observer?.disconnect();
-      cancelAnimationFrame(frame);
-    };
+    if (typeof ResizeObserver === "undefined") {
+      measure();
+      return;
+    }
+    // Its first callback comes after layout and before paint, but React
+    // renders state set there after paint. Flush that first measure so the
+    // stack paints measured; flushing later ones would loop the observer.
+    let first = true;
+    const observer = new ResizeObserver(() => {
+      if (first) flushSync(measure);
+      else measure();
+      first = false;
+    });
+    observer.observe(element);
+    if (badge) observer.observe(badge);
+    return () => observer.disconnect();
   }, [fit, shown, extra]);
   if (!items.length && !animateChanges) return null;
   const avatars = items.slice(0, max).map((item, index) => (

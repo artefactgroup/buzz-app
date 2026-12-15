@@ -7,10 +7,17 @@
 // as their mirror.
 import {
   OBJECT_LIMIT,
-  validateObject,
   type AttentionObject,
   type AttentionValue,
 } from "./attention";
+import {
+  ATTENTION_SCHEMA_V2,
+  calendar,
+  CONTENT_BYTES,
+  recordProblem,
+  settleRecords,
+  unstorable,
+} from "./attention-records";
 import {
   ARTIFACT_KIND,
   deliver,
@@ -32,8 +39,7 @@ import type {
 
 export const ATTENTION_TYPE = "buzz.agent-attention";
 export const ATTENTION_SCHEMA = "agent-attention/v1";
-/** The largest record content (`validateObject`'s storage bound). */
-const CONTENT_BYTES = 65_535;
+export { ATTENTION_SCHEMA_V2 };
 /** Heads of the type a writer lets the channel hold, valid or not: the
  * relay's sync limit counts every one. */
 export const HEAD_LIMIT = 2 * OBJECT_LIMIT;
@@ -105,34 +111,20 @@ export const emptySet = (channel: string): AttentionSet => ({
   count: 0,
 });
 
-/** A record's problem, or undefined; a check that throws is one too, so
- * one record never stops the others. */
-const checked = (check: () => string | undefined) => {
-  try {
-    return check();
-  } catch (error) {
-    return `Record could not be read: ${String(error instanceof Error ? error.message : error)}`;
-  }
+/** Throws when `value` can't be written as an `agent-attention/v1` record.
+ * `existing` says whether the record it replaces is a calendar timer, which
+ * this build can remove or change to an interval timer, but not save. */
+const assertStorable = (
+  slug: string,
+  value: AttentionValue,
+  existing = false,
+) => {
+  if (unstorable(value))
+    throw new AttentionError(
+      "invalid",
+      `${slug}: This build can't save calendar timers in a community yet.${existing ? " Remove it, or change it from a newer build." : ""}`,
+    );
 };
-
-/** Why `value` has no `agent-attention/v1` form, or undefined: v1 defines
- * interval timers only, so a calendar timer needs a later schema. */
-const unstorable = (value: unknown) =>
-  value &&
-  typeof value === "object" &&
-  (value as { type?: unknown }).type === "timer" &&
-  "schedule" in value
-    ? `Calendar timers are not part of ${ATTENTION_SCHEMA}`
-    : undefined;
-
-/** Throws when `value` can't be written as an `agent-attention/v1` record. */
-const assertStorable = (slug: string, value: AttentionValue) => {
-  const problem = unstorable(value);
-  if (problem) throw new AttentionError("invalid", `${slug}: ${problem}`);
-};
-
-const group = (value: AttentionValue) =>
-  value.type === "interest" ? "Interests" : "watches";
 
 /** The set that `events`, the channel's current heads, describe (Reading
  * attention, step 3): a record that fails its checks is skipped and reported, the others
@@ -171,25 +163,10 @@ export async function attentionSet(
     // another slug is kept under its own `d`, so it can't hide that slug.
     const slug =
       named && (await attentionD(channel, named)) === d ? named : undefined;
-    const problem = checked(() =>
+    const problem =
       tag(event, "ar") !== "1"
         ? "Unsupported artifact envelope"
-        : !fields
-          ? "Record content is not a JSON object"
-          : !slug
-            ? "Record identity does not match its slug"
-            : fields.schema !== ATTENTION_SCHEMA
-              ? // Untrusted JSON: never coerced, as an object can throw.
-                typeof fields.schema === "string"
-                ? `Unknown schema ${fields.schema}`
-                : "Record schema is not a string"
-              : Object.keys(fields).sort().join() !== "schema,slug,value"
-                ? "Record content has other fields than schema, slug and value"
-                : encoder.encode(event.content).length > CONTENT_BYTES
-                  ? "Record content is too large"
-                  : (validateObject(slug, fields.value) ??
-                    unstorable(fields.value)),
-    );
+        : recordProblem(body, slug, event.content);
     const key = slug ?? `invalid/${d}`;
     if (key in heads) continue;
     heads[key] = headOf(event, d);
@@ -207,30 +184,8 @@ export async function attentionSet(
         modifiedAt,
       });
   }
-  const attention: Record<string, AttentionObject> = {};
-  const counts = { Interests: 0, watches: 0 };
-  // By slug, every Interest comes before every watch, so a watch sees whether
-  // its Interest was skipped, including over the limit.
-  for (const object of valid.sort((a, b) => (a.slug < b.slug ? -1 : 1))) {
-    const kind = group(object.value);
-    const parent =
-      object.value.type === "interest"
-        ? undefined
-        : `interest/${object.value.interest_id}`;
-    // A skipped Interest could be paused, so its watches do not run either.
-    if (parent && skipped[parent])
-      skipped[object.slug] = {
-        ...object,
-        problem: `Its Interest ${parent} is skipped`,
-      };
-    else if (++counts[kind] > OBJECT_LIMIT)
-      skipped[object.slug] = {
-        ...object,
-        problem: `Over the limit of ${OBJECT_LIMIT} ${kind}`,
-      };
-    else attention[object.slug] = object;
-  }
-  return { channel, attention, skipped, heads, count };
+  const settled = settleRecords(valid, skipped);
+  return { channel, ...settled, heads, count };
 }
 
 const sameValue = (a: unknown, b: unknown) =>
@@ -348,7 +303,9 @@ export async function publishChanges(
     { prior: string | undefined; head: string | undefined }
   >();
   // Every change is checked first, so a refused one leaves none published.
-  for (const { slug, value } of changes) if (value) assertStorable(slug, value);
+  for (const { slug, value } of changes)
+    if (value)
+      assertStorable(slug, value, calendar(set.attention[slug]?.value));
   let current = set;
   for (const change of changes) {
     const prior = current.heads[change.slug];

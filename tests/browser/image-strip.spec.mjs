@@ -19,8 +19,146 @@ function insideHistory(el) {
   );
 }
 
-// Browser-only: real video decoding, mixed tile geometry and gallery handoff.
-test("mixed videos and photos stay in four tiles and all remain reachable", async ({
+/** Records the tiles of the first frame that paints a photo masonry. */
+const recordFirstMasonry = (page) =>
+  page.evaluate(() => {
+    const frame = () => {
+      const box = document.querySelector("[data-photo-masonry]");
+      if (!box) return requestAnimationFrame(frame);
+      window.firstMasonry = [
+        ...box.querySelectorAll("[data-masonry-tile]:not([hidden])"),
+      ]
+        .map((tile) => JSON.stringify(tile.getBoundingClientRect()))
+        .join();
+    };
+    requestAnimationFrame(frame);
+  });
+
+const tileRects = (tiles) =>
+  tiles.evaluateAll((all) =>
+    all.map((tile) => JSON.stringify(tile.getBoundingClientRect())).join(),
+  );
+
+/** How many tiles show a white band: any part their picture doesn't cover. */
+const bandedTiles = (tiles) =>
+  tiles.evaluateAll(
+    (all) =>
+      all.filter((tile) => {
+        const t = tile.getBoundingClientRect();
+        const img = tile.querySelector("img");
+        const i = img?.getBoundingClientRect();
+        return (
+          !i ||
+          ["left", "top", "width", "height"].some(
+            (side) => Math.abs(i[side] - t[side]) > 0.5,
+          ) ||
+          getComputedStyle(img).objectFit !== "cover"
+        );
+      }).length,
+  );
+
+/** Tabs from the first link to the last and back, each scrolled into the
+ * history, and the last one's focus ring drawn rather than clipped. */
+async function expectKeyboardReach(
+  page,
+  history,
+  links,
+  { forward, backward },
+) {
+  const count = await links.count();
+  await links.first().focus();
+  for (let i = 1; i < count; i++) await page.keyboard.press(forward);
+  await expect(links.last()).toBeFocused();
+  await expect.poll(() => links.last().evaluate(insideHistory)).toBe(true);
+  // A declared outline can still be clipped away. Compare actual pixels
+  // while changing only its color, not focus, scrolling, or layout.
+  await links.last().evaluate((el) => el.setAttribute("data-focus-probe", ""));
+  const mask = [links.locator("img, canvas")];
+  const focused = await history.screenshot({ mask });
+  const hiddenOutline = await history.screenshot({
+    mask,
+    style: "[data-focus-probe] { outline-color: transparent !important; }",
+  });
+  expect(focused.equals(hiddenOutline)).toBe(false);
+  await links.last().evaluate((el) => el.removeAttribute("data-focus-probe"));
+  for (let i = count - 2; i >= 0; i--) {
+    await page.keyboard.press(backward);
+    await expect(links.nth(i)).toBeFocused();
+    await expect.poll(() => links.nth(i).evaluate(insideHistory)).toBe(true);
+  }
+}
+
+/** The two documents sit apart, after the photos' box. */
+async function expectDocumentsBelow(history, photos) {
+  const files = history.getByRole("link", {
+    name: /Download (Design-review.pdf|Meeting-notes.md)/,
+  });
+  await expect(files).toHaveCount(2);
+  const boxes = await files.evaluateAll((items) =>
+    items.map((el) => {
+      const r = el.getBoundingClientRect();
+      return { x: r.x, y: r.y, right: r.right, bottom: r.bottom };
+    }),
+  );
+  expect(boxes[1].x > boxes[0].right || boxes[1].y > boxes[0].bottom).toBe(
+    true,
+  );
+  expect(boxes[0].y).toBeGreaterThan(photos.y + photos.height);
+}
+
+/** Steps the open image viewer with the arrow key from item `from` to the
+ * last of `count`, each sample's heading shown in turn. */
+async function stepToLast(page, viewer, from, count) {
+  for (let index = from + 1; index <= count; index++) {
+    await page.keyboard.press("ArrowRight");
+    await expect(
+      viewer.getByText(`${index} / ${count}`, { exact: true }),
+    ).toBeVisible();
+    await expect(
+      viewer.getByRole("heading", { name: `sample-${index}.svg`, exact: true }),
+    ).toBeVisible();
+  }
+}
+
+/** A held pointer press must not move the preview under the pointer. */
+async function expectPressHoldsStill(page, link) {
+  // Virtua holds the list's pointer events off for 150ms after each scroll.
+  // A press must not scroll: on a slow runner the scroll event lands after
+  // Playwright's hit check, and the release reaches the scroller. Being in
+  // view is reported after the frame that delivers that event.
+  await link.scrollIntoViewIfNeeded();
+  await expect(link).toBeInViewport({ ratio: 1 });
+  await link.hover();
+  await expect
+    .poll(() =>
+      link.evaluate((el) => {
+        const frame = el.getBoundingClientRect();
+        return (
+          getComputedStyle(el.closest("ol")).pointerEvents !== "none" &&
+          el.contains(
+            document.elementFromPoint(
+              frame.left + frame.width / 2,
+              frame.top + frame.height / 2,
+            ),
+          )
+        );
+      }),
+    )
+    .toBe(true);
+  const beforePress = await link.boundingBox();
+  await page.mouse.down();
+  await page.evaluate(
+    () =>
+      new Promise((resolve) =>
+        requestAnimationFrame(() => requestAnimationFrame(resolve)),
+      ),
+  );
+  expect(await link.boundingBox()).toEqual(beforePress);
+  await page.mouse.up();
+}
+
+// Browser-only: real video playback, mixed tile geometry and gallery handoff.
+test("a video beside photos plays in its masonry tile, and the photos open the gallery", async ({
   page,
 }) => {
   const server = await createServer({
@@ -60,9 +198,10 @@ test("mixed videos and photos stay in four tiles and all remain reachable", asyn
     const group = page
       .getByRole("region", { name: "Channel message history", exact: true })
       .getByRole("group", { name: "5 photos and videos", exact: true });
+    const tiles = group.locator("[data-masonry-tile]:not([hidden])");
+    await expect(tiles).toHaveCount(5);
     const links = group.getByRole("link");
     await expect(links).toHaveCount(4);
-    await expect(links.last()).toHaveText("+2");
     await expect
       .poll(() =>
         page.evaluate(() =>
@@ -72,20 +211,21 @@ test("mixed videos and photos stay in four tiles and all remain reachable", asyn
         ),
       )
       .toBe(true);
-    for (const width of [390, 1280]) {
-      await page.setViewportSize({ width, height: 950 });
-      const boxes = await links.evaluateAll((items) =>
-        items.map((item) => {
-          const r = item.getBoundingClientRect();
-          return { x: r.x, y: r.y, right: r.right, bottom: r.bottom };
-        }),
-      );
-      expect(boxes[0].y).toBe(boxes[1].y);
-      expect(boxes[2].y).toBe(boxes[3].y);
-      expect(boxes[2].y).toBeGreaterThan(boxes[0].bottom);
-      expect(boxes[1].x).toBeGreaterThan(boxes[0].right);
-    }
-    await links.last().click();
+    // The video plays where it is, filling its tile, with no viewer.
+    const player = tiles.first().locator("[data-video-preview]");
+    await player.hover();
+    await player
+      .getByRole("button", { name: "Play video", exact: true })
+      .click();
+    await expect
+      .poll(() => player.locator("video").evaluate((video) => !video.paused))
+      .toBe(true);
+    const tile = await tiles.first().boundingBox();
+    const playing = await player.boundingBox();
+    expect(Math.abs(playing.width - tile.width)).toBeLessThan(1);
+    expect(Math.abs(playing.height - tile.height)).toBeLessThan(1);
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+    await links.nth(2).click();
     const viewer = page.getByRole("dialog");
     await expect(viewer.getByText("4 / 5", { exact: true })).toBeVisible();
     await expect(
@@ -126,14 +266,15 @@ test("mixed videos and photos stay in four tiles and all remain reachable", asyn
     await viewer
       .getByRole("button", { name: "Close fullscreen viewer", exact: true })
       .click();
-    await expect(links.last()).toBeFocused();
+    await expect(links.nth(2)).toBeFocused();
   } finally {
     await server.close();
   }
 });
 
-// Browser-only: posted full-frame layout, focus scrolling and real viewer wiring.
-test("posted image previews keep every image reachable beside documents", async ({
+// Browser-only: real masonry geometry, image decoding, focus scrolling and
+// viewer wiring.
+test("posted photos beside documents lay out in a masonry that keeps every one reachable", async ({
   page,
   browserName,
 }) => {
@@ -148,7 +289,7 @@ test("posted image previews keep every image reachable beside documents", async 
   await server.listen();
   try {
     await page.goto(
-      `http://127.0.0.1:${server.httpServer.address().port}/tests/fixtures/relay-composer.html?attachments`,
+      `http://127.0.0.1:${server.httpServer.address().port}/tests/fixtures/relay-composer.html?attachments&dimensions`,
     );
     const form = page.getByRole("form", {
       name: "Send a message to General",
@@ -178,6 +319,7 @@ test("posted image previews keep every image reachable beside documents", async 
       ...pictures,
     ]);
     await expect(form.getByText(/Ready$/)).toHaveCount(10);
+    await recordFirstMasonry(page);
     await form.getByRole("textbox").fill("Design references and review notes");
     await form
       .getByRole("button", { name: "Send message", exact: true })
@@ -190,9 +332,8 @@ test("posted image previews keep every image reachable beside documents", async 
       name: "8 images",
       exact: true,
     });
+    const tiles = images.locator("[data-masonry-tile]:not([hidden])");
     const links = images.getByRole("link");
-    await expect(links).toHaveCount(4);
-    await expect(links.last()).toHaveText("+5");
     await expect
       .poll(() =>
         page.evaluate(() =>
@@ -202,6 +343,20 @@ test("posted image previews keep every image reachable beside documents", async 
         ),
       )
       .toBe(true);
+    await expect
+      .poll(() =>
+        images
+          .locator("img")
+          .evaluateAll((all) =>
+            all.every((img) => img.complete && img.naturalWidth > 0),
+          ),
+      )
+      .toBe(true);
+    // Loading moved nothing, and every tile is all picture: no white bands.
+    expect(await tileRects(tiles)).toBe(
+      await page.evaluate(() => window.firstMasonry),
+    );
+    expect(await bandedTiles(tiles)).toBe(0);
     await expect(history.getByText("8 images", { exact: true })).toHaveCount(0);
     const viewer = page.getByRole("dialog", {
       name: "Image viewer",
@@ -209,9 +364,11 @@ test("posted image previews keep every image reachable beside documents", async 
     });
     // macOS WebKit only tabs to links with Option held.
     const optionTab = browserName === "webkit" && process.platform === "darwin";
-    const forward = optionTab ? "Alt+Tab" : "Tab";
-    const backward = optionTab ? "Shift+Alt+Tab" : "Shift+Tab";
-    // Narrow at enlarged text and wide at default text bound the grid.
+    const keys = optionTab
+      ? { forward: "Alt+Tab", backward: "Shift+Alt+Tab" }
+      : { forward: "Tab", backward: "Shift+Tab" };
+    const overflows = [];
+    // Narrow at enlarged text and wide at default text bound the masonry.
     for (const [width, fontSize] of [
       [390, 20],
       [1280, 16],
@@ -221,110 +378,26 @@ test("posted image previews keep every image reachable beside documents", async 
       }, fontSize);
       await page.setViewportSize({ width, height: 950 });
       await expect(images).toBeVisible();
-      const geometry = await links.evaluateAll((items) =>
-        items.map((el) => {
-          const r = el.getBoundingClientRect();
-          return { top: r.top, bottom: r.bottom, left: r.left, right: r.right };
-        }),
+      // The box is the rail's large height, whatever the width, in one row
+      // or two that fill it; the photos that don't fit fold into "+N" on the
+      // last tile, which counts the one it covers, as the gallery does.
+      const box = await images.locator("[data-photo-masonry]").boundingBox();
+      expect(Math.abs(box.height - 15 * fontSize)).toBeLessThan(0.5);
+      const overflow = 8 - (await tiles.count());
+      overflows.push(overflow);
+      await expect(links.last()).toHaveText(overflow ? `+${overflow + 1}` : "");
+      await expect(links.filter({ hasText: "+" })).toHaveCount(
+        overflow ? 1 : 0,
       );
-      for (let index = 0; index < geometry.length; index += 2) {
-        expect(geometry[index + 1].top).toBe(geometry[index].top);
-        expect(geometry[index + 1].left).toBeGreaterThan(geometry[index].right);
-        if (index >= 2)
-          expect(geometry[index].top).toBeGreaterThan(
-            geometry[index - 2].bottom,
-          );
-        expect(
-          geometry[index].right - geometry[index].left,
-        ).toBeLessThanOrEqual((180 * fontSize) / 16);
-      }
+      expect(await bandedTiles(tiles)).toBe(0);
       expect(
         await page.evaluate(
           () => document.documentElement.scrollWidth <= innerWidth,
         ),
       ).toBe(true);
-      const files = history.getByRole("link", {
-        name: /Download (Design-review.pdf|Meeting-notes.md)/,
-      });
-      await expect(files).toHaveCount(2);
-      const boxes = await files.evaluateAll((items) =>
-        items.map((el) => {
-          const r = el.getBoundingClientRect();
-          return { x: r.x, y: r.y, right: r.right, bottom: r.bottom };
-        }),
-      );
-      expect(boxes[1].x > boxes[0].right || boxes[1].y > boxes[0].bottom).toBe(
-        true,
-      );
-      await links.first().focus();
-      for (let i = 1; i < 4; i++) await page.keyboard.press(forward);
-      await expect(links.last()).toBeFocused();
-      await expect.poll(() => links.last().evaluate(insideHistory)).toBe(true);
-      // A declared outline can still be clipped away. Compare actual pixels
-      // while changing only its color, not focus, scrolling, or layout.
-      await links
-        .last()
-        .evaluate((el) => el.setAttribute("data-focus-probe", ""));
-      const mask = [links.locator("img, canvas")];
-      const focused = await history.screenshot({ mask });
-      const hiddenOutline = await history.screenshot({
-        mask,
-        style: "[data-focus-probe] { outline-color: transparent !important; }",
-      });
-      expect(focused.equals(hiddenOutline)).toBe(false);
-      await links
-        .last()
-        .evaluate((el) => el.removeAttribute("data-focus-probe"));
-      await expect(history.getByText("8 images", { exact: true })).toHaveCount(
-        0,
-      );
-      for (let i = 2; i >= 0; i--) {
-        await page.keyboard.press(backward);
-        await expect(links.nth(i)).toBeFocused();
-        await expect
-          .poll(() => links.nth(i).evaluate(insideHistory))
-          .toBe(true);
-      }
-      // A held pointer press must not move the preview under the pointer.
-      await expect
-        .poll(() =>
-          links
-            .first()
-            .locator("img")
-            .evaluate(
-              (el) =>
-                el.naturalWidth > 0 &&
-                getComputedStyle(el).visibility === "visible",
-            ),
-        )
-        .toBe(true);
-      await links.first().hover();
-      await expect
-        .poll(() =>
-          links.first().evaluate((el) => {
-            const frame = el.getBoundingClientRect();
-            return (
-              getComputedStyle(el.closest("ol")).pointerEvents !== "none" &&
-              el.contains(
-                document.elementFromPoint(
-                  frame.left + frame.width / 2,
-                  frame.top + frame.height / 2,
-                ),
-              )
-            );
-          }),
-        )
-        .toBe(true);
-      const beforePress = await links.first().boundingBox();
-      await page.mouse.down();
-      await page.evaluate(
-        () =>
-          new Promise((resolve) =>
-            requestAnimationFrame(() => requestAnimationFrame(resolve)),
-          ),
-      );
-      expect(await links.first().boundingBox()).toEqual(beforePress);
-      await page.mouse.up();
+      await expectDocumentsBelow(history, box);
+      await expectKeyboardReach(page, history, links, keys);
+      await expectPressHoldsStill(page, links.first());
       await expect(viewer).toBeVisible();
       await expect(viewer).not.toHaveAttribute("data-review-opening");
       await viewer
@@ -332,28 +405,30 @@ test("posted image previews keep every image reachable beside documents", async 
         .click();
       await expect(viewer).toHaveCount(0);
     }
+    // The narrow column leaves photos over, which the wide one shows.
+    expect(overflows[0]).toBeGreaterThan(overflows[1]);
+    await page.setViewportSize({ width: 390, height: 950 });
+    await page.evaluate(() => {
+      document.documentElement.style.fontSize = "20px";
+    });
+    const shown = 8 - overflows[0];
+    await expect(tiles).toHaveCount(shown);
     await links.last().focus();
     const lastSource = await links.last().locator("img").getAttribute("src");
+    await expect(links.last()).toHaveAccessibleName(
+      `View all 8 images, starting at image ${shown}`,
+    );
     await page.keyboard.press("Enter");
     await expect(
       viewer.getByRole("img", { name: "Attachment preview" }),
     ).toHaveAttribute("src", lastSource);
-    await expect(viewer.getByText("4 / 8", { exact: true })).toBeVisible();
     await expect(
-      viewer.getByRole("heading", { name: "sample-4.svg", exact: true }),
+      viewer.getByText(`${shown} / 8`, { exact: true }),
     ).toBeVisible();
-    for (let index = 5; index <= 8; index++) {
-      await page.keyboard.press("ArrowRight");
-      await expect(
-        viewer.getByText(`${index} / 8`, { exact: true }),
-      ).toBeVisible();
-      await expect(
-        viewer.getByRole("heading", {
-          name: `sample-${index}.svg`,
-          exact: true,
-        }),
-      ).toBeVisible();
-    }
+    await expect(
+      viewer.getByRole("heading", { name: `sample-${shown}.svg`, exact: true }),
+    ).toBeVisible();
+    await stepToLast(page, viewer, shown, 8);
     await expect(
       viewer.getByRole("img", { name: "Attachment preview" }),
     ).not.toHaveAttribute("src", lastSource);
@@ -375,7 +450,7 @@ test("posted image previews keep every image reachable beside documents", async 
         return animate.call(this, frames, options);
       };
     });
-    await links.first().click();
+    await expectPressHoldsStill(page, links.first());
     await expect(viewer).toBeVisible();
     await expect
       .poll(() => page.evaluate(() => window.imageMotionFrames.length))
@@ -391,11 +466,12 @@ test("posted image previews keep every image reachable beside documents", async 
       const image = tile.querySelector("img");
       const aspect = image.naturalWidth / image.naturalHeight;
       const preview = tile.getBoundingClientRect();
-      const containedWidth = Math.min(preview.width, preview.height * aspect);
+      // The tile crops its picture, which starts at its full, covering size.
+      const pictureWidth = Math.max(preview.width, preview.height * aspect);
       const targetWidth = Math.min(bounds.width, height * aspect);
       return {
         frames: window.imageMotionFrames,
-        scale: containedWidth / targetWidth,
+        scale: pictureWidth / targetWidth,
       };
     });
     const start = motion.frames[0][0];

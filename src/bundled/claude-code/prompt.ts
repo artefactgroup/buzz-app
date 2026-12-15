@@ -22,6 +22,8 @@ import {
   contentFields,
   eventBody,
   quoted,
+  relayedField,
+  relayedSource,
   withNames,
 } from "../../features/agent-harness/turn-records";
 import channelHandoff from "./session_handoff_channel.md?raw";
@@ -34,6 +36,10 @@ export const CONTEXT_LIMIT = 12;
 
 const section = (tag: string, body: string, attributes = "") =>
   `<${tag}${attributes}>\n${body.trim()}\n</${tag}>`;
+
+/** The agent's own instructions as its system prompt carries them. */
+export const agentInstructionsSection = (instructions: string) =>
+  section("agent-instructions", instructions);
 
 export function systemPrompt(
   input: Readonly<{
@@ -74,7 +80,7 @@ export function systemPrompt(
     section("workspace", `Current working directory: ${input.cwd}`),
     input.repositories ?? "",
     input.instructions?.trim()
-      ? section("agent-instructions", input.instructions)
+      ? agentInstructionsSection(input.instructions)
       : "",
     input.team?.trim() ?? "",
     coreMemorySection(input.memory),
@@ -118,6 +124,8 @@ export type TurnInput = Readonly<{
   /** The relay key that posts messages for others, whose context records show
    * the person they are for, as Codex history does. */
   signingAuthority?: string;
+  /** The agent's owner, whose messages may relay another agent's text. */
+  owner?: string | undefined;
 }>;
 
 /** One turn: unseen thread context, routing context, then the event. Each
@@ -198,6 +206,10 @@ export function turnPrompt(input: TurnInput) {
               {
                 id: message.id,
                 pubkey,
+                ...relayedField(
+                  relayedSource(input.owner, message),
+                  input.names,
+                ),
                 created_at: message.created_at,
                 ...contentFields(
                   message.content,
@@ -227,7 +239,7 @@ export function turnPrompt(input: TurnInput) {
           mentionSection(
             input.scope === "thread" ? threadHandoff : channelHandoff,
           ),
-          section(EVENT, eventBody(event, input.names?.(event.pubkey))),
+          section(EVENT, eventBody(event, input.names?.(event.pubkey), input)),
         ]),
   );
   return parts.join("\n\n");

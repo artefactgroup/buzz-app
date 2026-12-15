@@ -391,7 +391,10 @@ test("launch waits for the initial sidebar and message history before revealing 
   page,
   app,
 }) => {
-  await page.clock.install();
+  const now = new Date();
+  // Make the launch settling budget independent of how fast the runner is.
+  await page.clock.install({ time: new Date(now.getTime() - 60_000) });
+  await page.clock.pauseAt(now);
   app.relay.holdUnread();
   const head = held();
   let requested = false;
@@ -435,10 +438,11 @@ test("launch waits for the initial sidebar and message history before revealing 
     await expect(composer).toBeAttached();
     await expect(composer).not.toBeFocused();
     await expect(page.locator("[data-buzz-launch-pending]")).toBeAttached();
-    await page.clock.runFor(1900);
+    await page.clock.runFor(1000);
     await expect(launch).toBeVisible();
 
     head.release();
+    await page.clock.resume();
     await expect(
       page.getByRole("region", { name: "Channel message history" }),
     ).toContainText("primary alpha message 0");

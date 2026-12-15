@@ -294,6 +294,78 @@ it("opens comments at the reply the reader was viewing behind the review", async
   }
 });
 
+it("expands the branch holding the reading anchor when opened over a nested reply", async () => {
+  const viewer = keypair();
+  const attachment = {
+    url: "https://fixture.test/image.png",
+    kind: "image" as const,
+  };
+  const root = message(viewer, "one", "Image", 1, [
+    ["imeta", `url ${attachment.url}`, "m image/png"],
+  ]);
+  const parent = message(viewer, "one", "Parent reply", 2, [
+    ["e", root.id, "", "reply"],
+  ]);
+  const nested = message(viewer, "one", "Nested anchor", 3, [
+    ["e", root.id, "", "root"],
+    ["e", parent.id, "", "reply"],
+  ]);
+  const thread = document.createElement("div");
+  thread.dataset.messageScroller = "";
+  thread.innerHTML = `<div data-message-id="${nested.id}"></div>`;
+  document.body.append(thread);
+  const opener = document.createElement("button");
+  thread.append(opener);
+  const box = (top: number, bottom = top + 50) =>
+    ({
+      top,
+      bottom,
+      left: 0,
+      right: 0,
+      width: 0,
+      height: bottom - top,
+    }) as DOMRect;
+  vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(
+    function (this: Element) {
+      if (this === thread) return box(100);
+      if ((this as HTMLElement).dataset?.messageId === nested.id)
+        return box(110, 160);
+      if ((this as HTMLElement).dataset?.reviewComment === nested.id)
+        return box(310);
+      return box(0, 0);
+    },
+  );
+  const scrollTop = vi.spyOn(Element.prototype, "scrollTop", "set");
+  const owner = reviewSession(viewer, [root, parent, nested]);
+  try {
+    render(
+      <MediaReviewViewer
+        attachment={attachment}
+        session={owner.session}
+        scope="nested-anchor-test"
+        channelId="one"
+        channelName="One"
+        messageId={root.id}
+        initialTime={0}
+        restoreFocus={{ current: opener }}
+        onOpenLink={() => false}
+        close={() => {}}
+      />,
+    );
+    expect(await screen.findByText("Nested anchor")).toBeVisible();
+    const comments = screen.getByLabelText("Media comments", {
+      selector: "section",
+    });
+    const writes = scrollTop.mock.calls.filter(
+      (_, index) => scrollTop.mock.contexts[index] === comments,
+    );
+    expect(writes).toEqual([[310]]);
+  } finally {
+    vi.restoreAllMocks();
+    thread.remove();
+  }
+});
+
 it("wires image review links to the viewer host opener", async () => {
   const viewer = keypair();
   const image = {

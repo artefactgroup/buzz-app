@@ -17,72 +17,6 @@
   ],
   "packageRules": [
     {
-      "description": "Tauri 2.12 requires the GTK 0.18 native-link and type family.",
-      "matchManagers": ["cargo"],
-      "matchPackageNames": ["gtk"],
-      "allowedVersions": "<0.19"
-    },
-    {
-      "description": "tauri 2.13 needs wry 0.58, webkit2gtk 3 and gtk 0.19.",
-      "matchManagers": ["cargo"],
-      "matchPackageNames": ["tauri"],
-      "allowedVersions": "<2.13"
-    },
-    {
-      "description": "tauri-build 2.8 needs tauri-utils 2.11, but tauri 2.12 needs 2.10.",
-      "matchManagers": ["cargo"],
-      "matchPackageNames": ["tauri-build"],
-      "allowedVersions": "<2.8"
-    },
-    {
-      "description": "tauri build fails when @tauri-apps/api and the tauri crate are on different minors, so the api stays on 2.12 with the crate.",
-      "matchManagers": ["npm"],
-      "matchPackageNames": ["@tauri-apps/api"],
-      "allowedVersions": "<2.13"
-    },
-    {
-      "description": "wry 0.58 links webkit2gtk-sys 3, but tauri 2.12 and src-tauri's webkit2gtk pin link 2.0, and only one may link web_kit2.",
-      "matchManagers": ["cargo"],
-      "matchPackageNames": ["wry"],
-      "allowedVersions": "<0.58"
-    },
-    {
-      "description": "webkit2gtk 3 needs gtk 0.19 and conflicts with the webkit2gtk-sys 2.0 that tauri 2.12 links.",
-      "matchManagers": ["cargo"],
-      "matchPackageNames": ["webkit2gtk"],
-      "allowedVersions": "<3"
-    },
-    {
-      "description": "tauri-plugin-window-state 2.5.1 needs tauri 2.13.",
-      "matchManagers": ["cargo"],
-      "matchPackageNames": ["tauri-plugin-window-state"],
-      "allowedVersions": "<2.5.1"
-    },
-    {
-      "description": "tauri-plugin-dialog 2.8.4 needs rfd 0.17, which the rfd hold below keeps out.",
-      "matchManagers": ["cargo"],
-      "matchPackageNames": ["tauri-plugin-dialog"],
-      "allowedVersions": "<2.8.4"
-    },
-    {
-      "description": "src-tauri's rfd gets its GTK backend only by sharing tauri-plugin-dialog's rfd 0.16, so it must move with the dialog plugin.",
-      "matchManagers": ["cargo"],
-      "matchPackageNames": ["rfd"],
-      "allowedVersions": "<0.17"
-    },
-    {
-      "description": "sha2 0.11 removes the LowerHex implementation used for artifact revisions.",
-      "matchManagers": ["cargo"],
-      "matchPackageNames": ["sha2"],
-      "allowedVersions": "<0.11"
-    },
-    {
-      "description": "hmac and hkdf 0.13 need digest 0.11, which the sha2 hold above keeps out.",
-      "matchManagers": ["cargo"],
-      "matchPackageNames": ["hmac", "hkdf"],
-      "allowedVersions": "<0.13"
-    },
-    {
       "description": "Huddle audio passes WebSocket streams to buzz-audio-client, so tokio-tungstenite must match the version it uses.",
       "matchManagers": ["cargo"],
       "matchPackageNames": ["tokio-tungstenite"],
@@ -93,13 +27,6 @@
       "matchManagers": ["cargo"],
       "matchPackageNames": ["windows-core"],
       "allowedVersions": "<0.63"
-    },
-    {
-      "description": "secp256k1 0.32+ changes signing and key APIs, and pairing must match nostr's version, so it gets its own PR.",
-      "matchManagers": ["cargo"],
-      "matchPackageNames": ["secp256k1"],
-      "groupName": "secp256k1",
-      "groupSlug": "secp256k1"
     },
     {
       "description": "Pairing passes nostr's keys to secp256k1 directly, so it stays on the 0.30 that nostr 0.45 links.",
@@ -113,18 +40,6 @@
       "matchManagers": ["cargo"],
       "matchPackageNames": ["rusqlite"],
       "allowedVersions": "<0.41"
-    },
-    {
-      "description": "mdast-util-to-markdown 2.1.3 drops the attentionEncodeSurroundingInfo state the composer's strikethrough serializer sets.",
-      "matchManagers": ["npm"],
-      "matchPackageNames": ["mdast-util-to-markdown"],
-      "allowedVersions": "<2.1.3"
-    },
-    {
-      "description": "Upgrade virtua only with a reviewed port of its WebKit scroll patch.",
-      "matchManagers": ["npm"],
-      "matchPackageNames": ["virtua"],
-      "allowedVersions": "0.54.2"
     },
     {
       "description": "Upgrade cordis only with a port of its patch, which pnpm-workspace.yaml applies to 4.0.2 by exact version.",

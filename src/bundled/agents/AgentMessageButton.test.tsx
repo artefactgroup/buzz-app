@@ -68,9 +68,9 @@ function setup({ dm = true } = {}) {
     channels,
   };
 }
-it("opens a completed hosted agent without local custody", async () => {
+it("opens an owned agent that runs on another machine", async () => {
   const f = setup({ dm: false });
-  f.choices.identities = [{ pubkey: agent, managed: false, messageable: true }];
+  f.choices.identities = [{ pubkey: agent, managed: false }];
   render(<AgentMessageButton {...f} pubkey={agent} navigation={undefined} />);
   await userEvent
     .setup()
@@ -119,17 +119,6 @@ it("offers refresh and retry when agent evidence is unavailable", async () => {
   expect(f.refresh).toHaveBeenCalledOnce();
   expect(f.open).not.toHaveBeenCalled();
   expect(f.navigate).toHaveBeenCalledOnce();
-});
-it("keeps a library-only agent blocked after refreshing", async () => {
-  const f = setup({ dm: false });
-  f.choices.identities = [{ pubkey: agent, managed: false }];
-  const user = userEvent.setup();
-  render(<AgentMessageButton {...f} pubkey={agent} navigation={undefined} />);
-  await user.click(screen.getByRole("button", { name: "Message" }));
-  await user.click(screen.getByRole("button", { name: "Retry" }));
-  expect(f.refresh).toHaveBeenCalledOnce();
-  expect(f.open).not.toHaveBeenCalled();
-  expect(f.navigate).not.toHaveBeenCalled();
 });
 it("does not treat an archived DM as a conversation to reopen", async () => {
   const f = setup({ dm: false });

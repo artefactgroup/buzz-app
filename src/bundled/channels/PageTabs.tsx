@@ -1,7 +1,9 @@
 import {
   useCallback,
   useEffectEvent,
+  useImperativeHandle,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
 } from "react";
@@ -13,17 +15,26 @@ import type {
   PageTabOptions,
   PageTabsProps,
   PageTabTarget,
+  WorkspaceMessageTarget,
 } from "../../features/conversation/contracts";
+import { useComposerWrites } from "../../features/messages/composer-writes";
+import {
+  setReplyTarget,
+  threadDraftKey,
+} from "../../features/messages/reply-target";
+import type { Seen } from "../../features/seen/service";
 import type { ConversationHostServices } from "../../features/conversation/ConversationHost";
 import {
   buzzLinkTarget,
   isBuzzLink,
 } from "../../features/navigation/buzz-links";
 import { LinkThreadTabContext } from "../../features/conversation/LinkLabelContext";
-import { useChannelList } from "../../features/relay/react";
+import { useChannelRoster } from "../../features/relay/react";
+import { splitPartition } from "../../features/relay/partition";
 import { channelIcon } from "../../features/channels/channel-icon";
 import { PanelWorkspace } from "../../features/panels/PanelWorkspace";
 import { PanelDock } from "../../features/panels/PanelDock";
+import { PaneShownScope } from "../../features/panels/pane-shown";
 import { usePanelSplit } from "../../features/panels/usePanelSplit";
 import { IconButton } from "../../shared/design-system/ui/IconButton";
 import {
@@ -59,6 +70,8 @@ import { BOARD_MAIN_MIN_REM } from "./panel-split";
 import { WorkspaceRow } from "./WorkspaceRow";
 import { HeldReplies, ReplyHold } from "../../features/messages/reply-hold";
 import { ConversationActionProviders } from "../../features/conversation/Conversation";
+import { InlineThreadSheet } from "./InlineThreadSheet";
+import { composesIn, placeOpening } from "./placement";
 
 export type { PageTabOptions, PageTabsProps, PageTabTarget };
 
@@ -70,7 +83,22 @@ type HostProps = {
   extensions?: ConversationExtensions | undefined;
   /** Tells other plugins which tab is in view; see `conversationFocus`. */
   focus?: FocusPublisher | undefined;
+  /** Records one-time experiences, such as the inline thread intro. */
+  seen?: Seen | undefined;
 };
+
+/** The thread read inline over a workspace's main composer. It belongs to
+ * the mounted workspace, not to the page's visit: closing it leaves the page
+ * as it was, and a new workspace `id` or target starts without it. */
+type Sheet = Readonly<{
+  /** The workspace and target it was opened over. */
+  owner: string;
+  /** Each opening draws the thread afresh; a resolved root keeps it. */
+  key: number;
+  channelId: string;
+  rootId: string;
+  messageId?: string | undefined;
+}>;
 
 export function ConversationWorkspace(
   props: ConversationWorkspaceProps & HostProps,
@@ -82,6 +110,7 @@ export function ConversationWorkspace(
       target={JSON.stringify(props.target)}
       session={props.session}
       channelId={props.target.channelId}
+      composerDefault={props.composerDefault}
     >
       <PageTabs {...props} workspace={props}>
         {() => null}
@@ -103,19 +132,27 @@ export function PageTabs({
   visits,
   navigation,
   focus,
+  seen,
   workspace,
 }: PageTabsProps &
   HostProps & {
     workspace?: ConversationWorkspaceProps;
   }) {
   const tabState = useChannelTabState(session, undefined, `page:${id}`);
-  const list = useChannelList(session.channels);
+  // Tabs read names and membership, not previews or activity, which replace
+  // the list on every message in any channel.
+  const list = useChannelRoster(session.channels);
   // Every joined row, as in Channels: sidebar visibility is not access.
+  // As in Channels, a Huddle room's tabs show the unavailable placeholder.
+  const roster = useMemo(
+    () =>
+      list.channels.filter(
+        (channel) => !channel.huddle && !channel.metadataPending,
+      ),
+    [list.channels],
+  );
   const { joined: channels, profiles } = useChannelLabels(
-    // As in Channels, a Huddle room's tabs show the unavailable placeholder.
-    list.channels.filter(
-      (channel) => !channel.huddle && !channel.metadataPending,
-    ),
+    roster,
     session.profiles,
     session.names,
   );
@@ -143,12 +180,14 @@ export function PageTabs({
     isLive: () => true,
     openLink(url, pane) {
       const viewer = session.viewer;
+      const communityOrigin = splitPartition(scope)?.communityOrigin;
       const target =
         viewer &&
-        isBuzzLink(url) &&
+        communityOrigin &&
+        isBuzzLink(url, communityOrigin) &&
         buzzLinkTarget(url, {
           viewer,
-          communityOrigin: scope.slice(0, -(viewer.length + 1)),
+          communityOrigin,
         });
       if (!target) return false;
       openFromTab(host.navigation, target, pane);
@@ -452,6 +491,171 @@ export function PageTabs({
   const primaryChannel =
     primaryTarget &&
     channels.find((channel) => channel.id === primaryTarget.channelId);
+  const { readingOnly } = useComposerWrites(
+    session,
+    primaryChannel?.id,
+    primaryChannel?.channelType === "solo",
+  );
+  // As in Channels, an inline thread takes the place of a composer on
+  // screen; a Solo chat's threads open beside it.
+  const holdsSheet =
+    !!workspace &&
+    !!primaryChannel &&
+    primaryChannel.channelType !== "solo" &&
+    composesIn(primaryChannel, readingOnly) &&
+    secondary.canOpenConversation(primaryChannel.id);
+  const sheetOwner = JSON.stringify([scope, id, primaryTarget]);
+  const [sheetState, setSheet] = useState<Sheet>();
+  const sheetKey = useRef(0);
+  const [asideCloses, setAsideCloses] = useState(0);
+  const sheetTrigger = useRef<HTMLElement | null>(null);
+  const hasThreadTab = (channelId: string, rootId: string) =>
+    !!threadTab(tabState.tabs, channelId, rootId);
+  // A thread is never inline and in a tab at once: its tab wins.
+  const sheet =
+    sheetState?.owner === sheetOwner &&
+    holdsSheet &&
+    !hasThreadTab(sheetState.channelId, sheetState.rootId)
+      ? sheetState
+      : undefined;
+  useLayoutEffect(() => {
+    if (sheetState && !sheet) setSheet(undefined);
+  });
+  /** Whether a thread opened in the workspace reads inline over its main
+   * composer, as the thread setting places one opened in Channels. */
+  const inlineHere = (channelId: string, rootId: string) =>
+    placeOpening(
+      { kind: "thread" },
+      {
+        hasTab: hasThreadTab(channelId, rootId),
+        // As in Channels, another Solo chat's thread opens in a tab.
+        canHold:
+          holdsSheet &&
+          secondary.selectedMain === "conversation" &&
+          !covered &&
+          secondary.canOpenThread(channelId) &&
+          channels.find((channel) => channel.id === channelId)?.channelType !==
+            "solo",
+      },
+    ) === "inline";
+  const showSheet = (
+    channelId: string,
+    rootId: string,
+    messageId: string | undefined,
+    intent?: "reply",
+  ) => {
+    // A floating aside paints over the sheet, so it closes; focus can't go
+    // back into it after.
+    const active =
+      document.activeElement instanceof HTMLElement
+        ? document.activeElement
+        : null;
+    sheetTrigger.current = active?.closest('[data-workspace-aside="floating"]')
+      ? null
+      : active;
+    setAsideCloses((count) => count + 1);
+    // Reply on a row answers its thread, so a reply the thread's draft was
+    // aimed at before is dropped, as a tab's reply request drops it.
+    if (intent === "reply")
+      setReplyTarget(
+        session,
+        scope,
+        threadDraftKey(channelId, rootId),
+        undefined,
+      );
+    sheetLeavesFocus.current = false;
+    setSheet({
+      owner: sheetOwner,
+      key: ++sheetKey.current,
+      channelId,
+      rootId,
+      ...(messageId && messageId !== rootId && { messageId }),
+    });
+  };
+  // A message opened without its thread's root reads as the root until the
+  // thread finds the real one. The message stays the one revealed; a tab
+  // that already shows the real thread takes it over, as in Channels.
+  const resolveSheetRoot = (key: number, rootId: string) => {
+    const open = sheetState;
+    if (!open || open.key !== key || open.rootId === rootId) return;
+    const messageId = open.messageId ?? open.rootId;
+    if (hasThreadTab(open.channelId, rootId)) {
+      setSheet(undefined);
+      opening.current(
+        { channelId: open.channelId, threadId: rootId, messageId },
+        { keep: true },
+      );
+      return;
+    }
+    setSheet({ ...open, rootId, messageId });
+  };
+  const closeSheet = () => {
+    setSheet(undefined);
+    // Focus goes back to what opened the sheet, unless it has moved on.
+    const trigger = sheetTrigger.current;
+    sheetTrigger.current = null;
+    requestAnimationFrame(() => {
+      const focused = document.activeElement;
+      if (
+        trigger?.isConnected &&
+        (!focused || focused === document.body || !focused.isConnected)
+      )
+        trigger.focus({ preventScroll: true });
+    });
+  };
+  const openingMessage = useRef<(target: WorkspaceMessageTarget) => boolean>(
+    () => false,
+  );
+  useLayoutEffect(() => {
+    openingMessage.current = ({ channelId, messageId, threadRootId }) => {
+      if (!mounted.current || !workspace) return false;
+      const rootId = threadRootId ?? messageId;
+      if (inlineHere(channelId, rootId)) {
+        showSheet(channelId, rootId, messageId);
+        return true;
+      }
+      // Beside the page: a reply in its thread's tab, a message whose
+      // thread already has a tab in that tab, any other message at its place
+      // in a conversation tab, or in its thread's when the viewer can only
+      // read that conversation.
+      const threadId =
+        threadRootId ?? (hasThreadTab(channelId, rootId) ? rootId : undefined);
+      return (
+        opening.current(
+          threadId
+            ? { channelId, threadId, messageId }
+            : { channelId, messageId },
+        ) ||
+        (!threadId &&
+          opening.current({ channelId, threadId: messageId, messageId }))
+      );
+    };
+  });
+  const closingMessage = useRef(() => {});
+  const sheetLeavesFocus = useRef(false);
+  useLayoutEffect(() => {
+    // The page moves focus to what it reveals, so the sheet leaves focus
+    // where the page puts it instead of returning it to its opener.
+    closingMessage.current = () => {
+      if (!mounted.current || !sheetState) return;
+      sheetTrigger.current = null;
+      sheetLeavesFocus.current = true;
+      setSheet(undefined);
+    };
+  });
+  useImperativeHandle(
+    workspace?.ref,
+    () => ({
+      openMessage: (target) => openingMessage.current(target),
+      closeMessage: () => closingMessage.current(),
+    }),
+    [],
+  );
+  const sheetView =
+    sheet && primaryChannel
+      ? secondary.inlineThread(sheet.channelId, sheet.rootId, sheet.messageId)
+      : undefined;
+  const linkedSheet = !!sheet && sheet.channelId !== primaryChannel?.id;
   const primaryTab: ConversationTab | undefined = primaryTarget && {
     id: "conversation",
     channelId: primaryTarget.channelId,
@@ -507,6 +711,7 @@ export function PageTabs({
       session={session}
       scope={scope}
       navigation={host.navigation}
+      extensions={extensions}
       renderDialogs
     >
       <LinkThreadTabContext value={secondary.openLinkedThread}>
@@ -540,131 +745,201 @@ export function PageTabs({
             >
               {/* Each region is its own card on the window's tint. */}
               <Panel as="div" flat joined>
-                <PanelWorkspace
-                  main
-                  tabMenu={tabMenu}
-                  drag={secondary.drag.main}
-                  label={`${label} tabs`}
-                  focusOnMount={false}
-                  adoptSelection={closes}
-                  value={secondary.selectedMain}
-                  select={(tab) =>
-                    tabState.selectMain(
-                      tab === "conversation" ? undefined : tab,
-                    )
-                  }
-                  actions={
-                    hasTabs &&
-                    !showingPanel && (
-                      <span className={panelStyles.paneToggle}>
-                        {paneToggle(
-                          () => tabState.setPaneOpen(true),
-                          secondary.splitTrigger,
-                        )}
-                      </span>
-                    )
-                  }
-                  items={[
-                    {
-                      id: "conversation",
-                      label,
-                      icon,
-                      toolbar: (workspace?.headerActions ||
-                        !!workspace?.actions?.length) && (
-                        <>
-                          {workspace?.headerActions}
-                          {!!workspace?.actions?.length && (
-                            <MenuRoot>
-                              <MenuTrigger
-                                render={
-                                  <IconButton
-                                    hint="familiar"
-                                    size="sm"
-                                    aria-label="Conversation actions"
-                                    title="Conversation actions"
-                                    icon={
-                                      <DotsThreeIcon
-                                        size="1rem"
-                                        aria-hidden="true"
+                <PaneShownScope shown={!covered}>
+                  <PanelWorkspace
+                    main
+                    tabMenu={tabMenu}
+                    drag={secondary.drag.main}
+                    label={`${label} tabs`}
+                    focusOnMount={false}
+                    adoptSelection={closes}
+                    value={secondary.selectedMain}
+                    select={(tab) =>
+                      tabState.selectMain(
+                        tab === "conversation" ? undefined : tab,
+                      )
+                    }
+                    actions={
+                      hasTabs &&
+                      !showingPanel && (
+                        <span className={panelStyles.paneToggle}>
+                          {paneToggle(
+                            () => tabState.setPaneOpen(true),
+                            secondary.splitTrigger,
+                          )}
+                        </span>
+                      )
+                    }
+                    items={[
+                      {
+                        id: "conversation",
+                        label,
+                        icon,
+                        toolbar: (workspace?.headerActions ||
+                          !!workspace?.actions?.length) && (
+                          <>
+                            {workspace?.headerActions}
+                            {!!workspace?.actions?.length && (
+                              <MenuRoot>
+                                <MenuTrigger
+                                  render={
+                                    <IconButton
+                                      hint="familiar"
+                                      size="sm"
+                                      aria-label="Conversation actions"
+                                      title="Conversation actions"
+                                      icon={
+                                        <DotsThreeIcon
+                                          size="1rem"
+                                          aria-hidden="true"
+                                        />
+                                      }
+                                    />
+                                  }
+                                />
+                                <MenuPopup align="end">
+                                  {workspace.actions.map((action) => (
+                                    <MenuItem
+                                      key={action.label}
+                                      onClick={() => action.run()}
+                                    >
+                                      {action.label}
+                                    </MenuItem>
+                                  ))}
+                                </MenuPopup>
+                              </MenuRoot>
+                            )}
+                          </>
+                        ),
+                        actions: workspace?.actions,
+                        content: workspace ? (
+                          <WorkspaceRow
+                            aside={workspace.aside}
+                            width={workspace.asideWidth}
+                            open={workspace.asideOpen}
+                            onOpenChange={workspace.onAsideOpenChange}
+                            onFloatingChange={workspace.onAsideFloatingChange}
+                            closeFloating={asideCloses}
+                          >
+                            {primaryTab &&
+                            primaryChannel &&
+                            secondary.canOpenConversation(primaryChannel.id) ? (
+                              <HeldReplies key={JSON.stringify(primaryTarget)}>
+                                <ConversationReader
+                                  tab={primaryTab}
+                                  intro={workspace.intro}
+                                  trailing={workspace.trailing}
+                                  subthreadId={primaryTarget?.subthreadId}
+                                  latestRequest={latestRequest}
+                                  active={
+                                    secondary.selectedMain === "conversation" &&
+                                    !covered
+                                  }
+                                  channel={primaryChannel}
+                                  session={session}
+                                  scope={scope}
+                                  extensions={extensions}
+                                  navigator={host.navigation}
+                                  openLink={(url, origin) =>
+                                    secondary.openConversationLink(
+                                      primaryChannel.id,
+                                      url,
+                                      origin,
+                                    )
+                                  }
+                                  canOpenLink={secondary.canOpenLink}
+                                  openThread={(messageId, rootId, intent) =>
+                                    inlineHere(primaryChannel.id, rootId)
+                                      ? showSheet(
+                                          primaryChannel.id,
+                                          rootId,
+                                          messageId,
+                                          intent,
+                                        )
+                                      : secondary.openConversationThread(
+                                          primaryChannel.id,
+                                          messageId,
+                                          rootId,
+                                          intent,
+                                        )
+                                  }
+                                  close={() => {}}
+                                  sheet={
+                                    sheet && (
+                                      <InlineThreadSheet
+                                        key={sheet.key}
+                                        session={session}
+                                        channelId={sheet.channelId}
+                                        channel={
+                                          linkedSheet
+                                            ? sheetView?.channel
+                                            : primaryChannel
+                                        }
+                                        linked={
+                                          linkedSheet
+                                            ? {
+                                                scope,
+                                                extensions,
+                                                // Its links open as a thread
+                                                // tab's do, beside the page.
+                                                openLink: (url, origin) =>
+                                                  secondary.openConversationLink(
+                                                    sheet.channelId,
+                                                    url,
+                                                    origin,
+                                                  ),
+                                                canOpenLink:
+                                                  secondary.canOpenLink,
+                                              }
+                                            : undefined
+                                        }
+                                        parent={
+                                          (linkedSheet && sheetView?.parent) ||
+                                          undefined
+                                        }
+                                        rootId={sheet.rootId}
+                                        messageId={sheet.messageId}
+                                        tall={false}
+                                        seen={seen}
+                                        close={closeSheet}
+                                        leavesFocus={() =>
+                                          sheetLeavesFocus.current
+                                        }
+                                        moveToTab={() => {
+                                          setSheet(undefined);
+                                          opening.current(
+                                            {
+                                              channelId: sheet.channelId,
+                                              threadId: sheet.rootId,
+                                              ...(sheet.messageId && {
+                                                messageId: sheet.messageId,
+                                              }),
+                                            },
+                                            { keep: true },
+                                          );
+                                        }}
+                                        onResolvedRoot={(rootId) =>
+                                          resolveSheetRoot(sheet.key, rootId)
+                                        }
                                       />
-                                    }
-                                  />
-                                }
-                              />
-                              <MenuPopup align="end">
-                                {workspace.actions.map((action) => (
-                                  <MenuItem
-                                    key={action.label}
-                                    onClick={() => action.run()}
-                                  >
-                                    {action.label}
-                                  </MenuItem>
-                                ))}
-                              </MenuPopup>
-                            </MenuRoot>
-                          )}
-                        </>
-                      ),
-                      actions: workspace?.actions,
-                      content: workspace ? (
-                        <WorkspaceRow
-                          aside={workspace.aside}
-                          width={workspace.asideWidth}
-                          open={workspace.asideOpen}
-                          onOpenChange={workspace.onAsideOpenChange}
-                          onFloatingChange={workspace.onAsideFloatingChange}
-                        >
-                          {primaryTab &&
-                          primaryChannel &&
-                          secondary.canOpenConversation(primaryChannel.id) ? (
-                            <HeldReplies key={JSON.stringify(primaryTarget)}>
-                              <ConversationReader
-                                tab={primaryTab}
-                                intro={workspace.intro}
-                                trailing={workspace.trailing}
-                                subthreadId={primaryTarget?.subthreadId}
-                                latestRequest={latestRequest}
-                                active={
-                                  secondary.selectedMain === "conversation" &&
-                                  !covered
-                                }
-                                channel={primaryChannel}
-                                session={session}
-                                scope={scope}
-                                extensions={extensions}
-                                navigator={host.navigation}
-                                openLink={(url, origin) =>
-                                  secondary.openConversationLink(
-                                    primaryChannel.id,
-                                    url,
-                                    origin,
-                                  )
-                                }
-                                canOpenLink={secondary.canOpenLink}
-                                openThread={(messageId, rootId, intent) =>
-                                  secondary.openConversationThread(
-                                    primaryChannel.id,
-                                    messageId,
-                                    rootId,
-                                    intent,
-                                  )
-                                }
-                                close={() => {}}
-                              />
-                            </HeldReplies>
-                          ) : (
-                            <p role="status" className={styles.empty}>
-                              This conversation is no longer available.
-                            </p>
-                          )}
-                        </WorkspaceRow>
-                      ) : (
-                        children(open, close, isOpen)
-                      ),
-                    },
-                    ...secondary.mainItems,
-                  ]}
-                />
+                                    )
+                                  }
+                                />
+                              </HeldReplies>
+                            ) : (
+                              <p role="status" className={styles.empty}>
+                                This conversation is no longer available.
+                              </p>
+                            )}
+                          </WorkspaceRow>
+                        ) : (
+                          children(open, close, isOpen)
+                        ),
+                      },
+                      ...secondary.mainItems,
+                    ]}
+                  />
+                </PaneShownScope>
               </Panel>
             </div>
             {secondary.drag.feedback}

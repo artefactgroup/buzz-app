@@ -1,8 +1,8 @@
 import { test, expect } from "./fixture.mjs";
 
-// Left-side schedule-send flow: disabled until a draft exists, verbed menu
-// options, inline scheduled bar above the composer, toast Edit recovery, and
-// opening the conversation's scheduled list from the bar.
+// Schedule-send flow: disabled until a draft exists, suggestions,
+// the scheduled line above the composer, toast Edit recovery, and the
+// conversation's scheduled list opening over the composer from that line.
 test.use({ productionBroker: true, scheduledSends: true });
 
 test("scheduling a draft shows the inline bar and recovers via toast Edit", async ({
@@ -22,11 +22,12 @@ test("scheduling a draft shows the inline bar and recovers via toast Edit", asyn
   await expect(trigger).toBeEnabled();
 
   await trigger.click();
-  await page.getByRole("menuitem", { name: /^Send tomorrow at 9am/ }).click();
+  await page.getByRole("menuitem", { name: /^Tomorrow/ }).click();
 
   const bar = page.locator("[data-scheduled-bar]");
   await expect(bar).toBeVisible();
-  await expect(bar).toContainText("1 scheduled message");
+  // This time tomorrow.
+  await expect(bar).toContainText(/1 scheduled · Sends tomorrow at \d/);
   await expect(trigger).toBeDisabled();
 
   const editToastButton = page
@@ -47,7 +48,7 @@ test("scheduling a draft shows the inline bar and recovers via toast Edit", asyn
   await expect(page.getByText("Scheduled message updated")).toBeVisible();
   await expect(bar).toBeVisible();
 
-  await bar.getByRole("button", { name: "View scheduled messages" }).click();
+  await bar.getByRole("button").click();
   const dialog = page.getByRole("dialog", { name: "Scheduled messages" });
   await expect(dialog).toBeVisible();
   await expect(dialog).toContainText(
@@ -66,7 +67,7 @@ test("toast Edit returns to the scheduled message's conversation after switching
   await composer.click();
   await page.keyboard.type("Follow up tomorrow morning");
   await page.getByRole("button", { name: "Schedule send" }).click();
-  await page.getByRole("menuitem", { name: /^Send tomorrow at 9am/ }).click();
+  await page.getByRole("menuitem", { name: /^Tomorrow/ }).click();
 
   await page.getByRole("button", { name: "Beta", exact: true }).click();
   await expect(page.getByRole("textbox", { name: /Beta/ })).toBeVisible();
@@ -80,4 +81,40 @@ test("toast Edit returns to the scheduled message's conversation after switching
   await expect(page.getByRole("textbox", { name: /Alpha/ })).toContainText(
     "Follow up tomorrow morning",
   );
+});
+
+test.describe("with one that didn't send", () => {
+  test.use({ scheduledSends: 2, scheduledFailed: 1 });
+
+  test("dismissing it from the conversation's list clears it, and Undo brings it back", async ({
+    page,
+    app,
+  }) => {
+    await page.goto(app.origin);
+    await page.getByRole("button", { name: "Alpha", exact: true }).click();
+    const bar = page.locator("[data-scheduled-bar]");
+    await expect(bar).toContainText("1 not sent · 1 scheduled · Review");
+
+    await bar.getByRole("button").click();
+    const dialog = page.getByRole("dialog", { name: "Scheduled messages" });
+    const failed = dialog
+      .getByRole("listitem")
+      .filter({ hasText: "Scheduled fixture message 1" });
+    await expect(failed).toContainText("The conversation was archived.");
+    await failed.getByRole("button", { name: "Message actions" }).click();
+    await page.getByRole("menuitem", { name: "Dismiss" }).click();
+
+    await expect(page.getByText("Message dismissed")).toBeVisible();
+    await expect(failed).toBeHidden();
+    await expect(dialog).toContainText("Bold");
+    await expect(bar).toHaveText(/^1 scheduled/);
+    // Only this device forgets it: nothing goes to the relay.
+    expect(app.report.scheduledPublications ?? []).toHaveLength(0);
+
+    await page
+      .locator("[data-sonner-toast]")
+      .getByRole("button", { name: "Undo" })
+      .click();
+    await expect(bar).toContainText("1 not sent · 1 scheduled · Review");
+  });
 });

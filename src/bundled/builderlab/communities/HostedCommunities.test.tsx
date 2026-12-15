@@ -53,7 +53,14 @@ beforeEach(() => {
       if (!handler) return Response.json({ error: "missing" }, { status: 404 });
       const result = await handler(body);
       if (result instanceof Response) return result;
-      return Response.json(result);
+      return Response.json(
+        url === "/api/builderlab/identity"
+          ? {
+              capabilities: { can_repair_identity: true },
+              ...(result as object),
+            }
+          : result,
+      );
     }),
   );
 });
@@ -64,10 +71,14 @@ afterEach(() => {
   vi.useRealTimers();
 });
 // The dev app renders under StrictMode, which remounts effects once.
-const renderCard = () =>
+const renderCard = (deviceBound = false) =>
   render(
     <StrictMode>
-      <HostedCommunities api={brokerApi} active={() => true} />
+      <HostedCommunities
+        api={brokerApi}
+        active={() => true}
+        deviceBound={deviceBound}
+      />
     </StrictMode>,
   );
 
@@ -245,13 +256,20 @@ it("pauses create and offers a warned switch when the account uses another ident
     screen.getByRole("button", { name: "Switch to this device’s identity" }),
   );
   const warning = await screen.findByRole("alertdialog");
-  expect(warning).toHaveTextContent(
-    "It can never be linked to a Builderlab account again.",
+  await waitFor(() =>
+    expect(
+      within(warning).getByRole("button", { name: "Cancel" }),
+    ).toHaveFocus(),
   );
-  expect(warning).toHaveTextContent(
-    "If this device’s key was unlinked before, Builderlab refuses it too",
+  expect(warning).toHaveAccessibleDescription(
+    /unpair the replacement first.*approve its local agents/,
   );
+  await userEvent.keyboard("{Enter}");
+  expect(screen.queryByRole("alertdialog")).toBeNull();
   expect(calls.map(([url]) => url)).not.toContain("/api/builderlab/unbind");
+  fireEvent.click(
+    screen.getByRole("button", { name: "Switch to this device’s identity" }),
+  );
   fireEvent.click(
     within(await screen.findByRole("alertdialog")).getByRole("button", {
       name: "Switch identity",
@@ -266,7 +284,69 @@ it("pauses create and offers a warned switch when the account uses another ident
   expect(order.indexOf("/api/builderlab/unbind")).toBeLessThan(
     order.indexOf("/api/builderlab/bind"),
   );
+  expect(calls.find(([url]) => url === "/api/builderlab/unbind")?.[1]).toEqual({
+    expected_pubkey_hex: other,
+  });
 });
+
+it("device-bound reversible switching is unavailable, not downgraded to permanent deletion", async () => {
+  routes["/api/builderlab/identity"] = () => ({
+    identity: { pubkey_hex: other },
+  });
+  renderCard(true);
+  const region = await screen.findByRole("region", {
+    name: "Identity mismatch",
+  });
+  const button = within(region).getByRole("button", {
+    name: "Switch to this device’s identity",
+  });
+  expect(button).toBeDisabled();
+  expect(region).toHaveTextContent(
+    /sign-in method doesn’t support identity switching/,
+  );
+  await userEvent.click(button);
+  expect(screen.queryByRole("alertdialog")).toBeNull();
+  expect(
+    calls
+      .map(([url]) => url)
+      .filter((url) => /\/(?:legacy-unbind|unbind|bind)$/.test(url)),
+  ).toEqual([]);
+});
+
+it.each([false, true])(
+  "keeps the warned permanent switch without self-service (device-bound=%s)",
+  async (deviceBound) => {
+    routes["/api/builderlab/identity"] = () => ({
+      identity: { pubkey_hex: other },
+      capabilities: {},
+    });
+    routes["/api/builderlab/legacy-unbind"] = () => ({});
+    routes["/api/builderlab/bind"] = () => ({
+      identity: { pubkey_hex: local },
+    });
+    renderCard(deviceBound);
+    await userEvent.click(
+      await screen.findByRole("button", {
+        name: "Switch to this device’s identity",
+      }),
+    );
+    const dialog = screen.getByRole("alertdialog");
+    expect(dialog).toHaveAccessibleDescription(/permanently unlinked/);
+    await waitFor(() =>
+      expect(
+        within(dialog).getByRole("button", { name: "Cancel" }),
+      ).toHaveFocus(),
+    );
+    expect(calls.some(([url]) => url.endsWith("legacy-unbind"))).toBe(false);
+    await userEvent.click(
+      within(dialog).getByRole("button", { name: "Switch identity" }),
+    );
+    await waitFor(() =>
+      expect(calls.some(([url]) => url.endsWith("legacy-unbind"))).toBe(true),
+    );
+    expect(calls.map(([url]) => url)).not.toContain("/api/builderlab/unbind");
+  },
+);
 
 it.each(["move focus", "cancel"])(
   "preserves %s while direct creation is loading",
@@ -696,7 +776,7 @@ it("shows the account's identity, not a refusal, when Connect finds the account 
   });
   expect(region).toHaveTextContent(npubEncode(other));
   expect(screen.queryByRole("alert")).toBeNull();
-  // The way out that keeps every key comes first; the permanent one is apart.
+  // The way out that keeps every key comes first.
   const buttons = within(region).getAllByRole("button");
   expect(buttons[0]).toHaveAccessibleName("Sign in with a different email");
   expect(

@@ -120,6 +120,8 @@ function InboxPreviewCard({
 }) {
   const list = useChannelRoster(session.channels);
   const muted = useActivityMutes(session);
+  // This page shows activity from every conversation: hear it at once.
+  useEffect(() => session.foreground?.(), [session]);
   const inbox = useSyncExternalStore(
     session.unread.subscribeInbox,
     session.unread.inbox,
@@ -366,7 +368,11 @@ function InboxPreviewCard({
       scope,
       channelId: item.channelId,
       messageId: item.messageId,
-      ...(item.rootId && { threadRootId: item.rootId }),
+      // A page may claim the thread, as it may a link to it.
+      ...(item.rootId && {
+        threadRootId: item.rootId,
+        messageLink: "thread" as const,
+      }),
     });
   };
   return (

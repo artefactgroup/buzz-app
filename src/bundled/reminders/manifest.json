@@ -1,7 +1,10 @@
 {
   "id": "buzz.reminders",
-  "name": "Reminders",
+  "name": "Saved",
   "apiVersion": 1,
-  "description": "Set message reminders and review what is due.",
-  "discovery": { "category": "productivity", "tags": ["tasks"] }
+  "description": "Save messages under To-do, Follow up or Keep, and get reminded when they are due.",
+  "discovery": {
+    "category": "productivity",
+    "tags": ["tasks"]
+  }
 }

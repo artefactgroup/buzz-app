@@ -61,6 +61,9 @@ type MediaAttachmentProps = {
   onPlayback?(playback: MediaPlayback): void;
   onOpenReview?(attachment: Attachment, seconds: number): void;
   compact?: boolean;
+  /** Fills its box, cropped to the box's shape: a masonry tile sets the
+   * shape. Without `compact`, the video plays there. */
+  fill?: boolean;
   overlayCount?: number;
   label?: string;
   /** A details message's video: its brief's player is the one live player,
@@ -101,6 +104,12 @@ function useVideoPosition(
   }, [seekTo, seekRequest, video, active]);
 }
 
+const filled: CSSProperties = {
+  width: "100%",
+  height: "100%",
+  aspectRatio: "auto",
+};
+
 export function MediaAttachment({
   attachment,
   media,
@@ -112,6 +121,7 @@ export function MediaAttachment({
   onPlayback,
   onOpenReview,
   compact = false,
+  fill = false,
   overlayCount = 0,
   label = "Open video fullscreen",
   handoff,
@@ -130,6 +140,7 @@ export function MediaAttachment({
   const [currentTime, setCurrentTime] = useState(seekTo ?? 0);
   const [playing, setPlaying] = useState(false);
   const [started, setStarted] = useState(false);
+  const [frameReady, setFrameReady] = useState(false);
   const still = useRef<HTMLSpanElement>(null);
   const home = useRef<HTMLSpanElement>(null);
   const slot = useRef<HTMLSpanElement>(null);
@@ -200,18 +211,37 @@ export function MediaAttachment({
   // A reader shows the brief's player as its own.
   useLayoutEffect(() => {
     if (!borrowed) return;
-    const sync = () => {
+    const sync = (event?: Event) => {
       setPlaying(!borrowed.paused && !borrowed.ended);
       if (!borrowed.paused || borrowed.currentTime > 0) setStarted(true);
+      if (
+        borrowed.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA ||
+        event?.type === "loadeddata" ||
+        event?.type === "playing"
+      )
+        setFrameReady(true);
       setCurrentTime(borrowed.currentTime);
     };
     sync();
-    const events = ["play", "pause", "ended", "timeupdate", "seeked"];
+    const events = [
+      "play",
+      "playing",
+      "pause",
+      "ended",
+      "loadeddata",
+      "timeupdate",
+      "seeked",
+    ];
     for (const name of events) borrowed.addEventListener(name, sync);
     return () => {
       for (const name of events) borrowed.removeEventListener(name, sync);
     };
   }, [borrowed]);
+  const isStarted =
+    started || (!!borrowed && (!borrowed.paused || borrowed.currentTime > 0));
+  const isFrameReady =
+    frameReady ||
+    (!!borrowed && borrowed.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA);
   const controlled = useMemo(
     () =>
       borrowed instanceof HTMLVideoElement ? { current: borrowed } : video,
@@ -222,6 +252,23 @@ export function MediaAttachment({
     if (onOpenReview) onOpenReview(attachment, seconds);
     else setViewerOpen(true);
   };
+
+  // In a masonry tile it keeps the tile's frame, as a photo does.
+  if (fill && !compact && (!source || failed || element.unavailable))
+    return (
+      <span
+        ref={corners}
+        className={`${styles.attachmentImage} ${styles.mediaPlaceholder} ${styles.attachmentImageUnavailable}`}
+        style={filled}
+        role="status"
+      >
+        <span>
+          {attachment.kind === "video"
+            ? "Video unavailable"
+            : "Image unavailable"}
+        </span>
+      </span>
+    );
 
   if (!source && !compact)
     return (
@@ -347,7 +394,11 @@ export function MediaAttachment({
       }
       src={videoSource}
       poster={visiblePreview}
-      preload={compact ? "metadata" : preload}
+      // A poster already shows the opening frame; "auto" would download the
+      // whole file for every video row the timeline mounts.
+      preload={
+        preload === "auto" && (compact || visiblePreview) ? "metadata" : preload
+      }
       playsInline
       style={previewStyle}
       // With preload="metadata", WebKit may load no frame until playback, so
@@ -356,6 +407,7 @@ export function MediaAttachment({
       onLoadedData={(event) => {
         const element = event.currentTarget;
         measureVideo(element);
+        setFrameReady(true);
         if (!preview && !capturedPreview && element.currentTime === 0) {
           // WebKit often paints no frame at exactly zero. Seeking after actual
           // frame data arrives forces a decodable opening frame.
@@ -436,9 +488,18 @@ export function MediaAttachment({
         if (!recoverMedia(event.currentTarget)) setFailed(true);
       }}
       onPause={() => setPlaying(false)}
-      onPlay={() => {
+      onPlay={(event) => {
         setStarted(true);
         setPlaying(true);
+        if (
+          event.currentTarget.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA
+        )
+          setFrameReady(true);
+      }}
+      onPlaying={() => {
+        setStarted(true);
+        setPlaying(true);
+        setFrameReady(true);
       }}
       onTimeUpdate={(event) => {
         const seconds = event.currentTarget.currentTime;
@@ -460,12 +521,16 @@ export function MediaAttachment({
         <a
           ref={corners}
           className={styles.attachmentImage}
-          style={{
-            width: "100%",
-            height: 0,
-            paddingBottom: "100%",
-            aspectRatio: "auto",
-          }}
+          style={
+            fill
+              ? filled
+              : {
+                  width: "100%",
+                  height: 0,
+                  paddingBottom: "100%",
+                  aspectRatio: "auto",
+                }
+          }
           href={source ?? attachment.url}
           aria-label={label}
           data-media-preview=""
@@ -512,16 +577,18 @@ export function MediaAttachment({
           className={`${styles.mediaPreview} ${mode === "thread" ? styles.mediaPreviewThread : ""}`}
           data-video-preview=""
           data-media-preview=""
-          data-started={started || undefined}
+          data-started={isStarted || undefined}
           data-playing={playing ? "true" : undefined}
-          style={previewStyle}
+          style={fill ? filled : previewStyle}
         >
           <div
             className={`${styles.mediaPreviewPixels} dark`}
             data-color-mode="dark"
           >
-            {!started &&
-              !borrowed &&
+            {/* Keep the poster up while buffering after play: with
+                preload="metadata", WebKit drops the native poster before the
+                first video frame decodes. */}
+            {(!isStarted || !isFrameReady) &&
               (preview ? (
                 <img
                   className={styles.mediaPoster}

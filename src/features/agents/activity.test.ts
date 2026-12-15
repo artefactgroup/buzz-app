@@ -7,7 +7,7 @@ import {
 } from "./activity";
 import type { LiveSnapshot } from "../relay/live";
 import { requestWork } from "./request-work";
-import { isStableArray } from "../../shared/freeze-array";
+import { isStableArray, publishStable } from "../../shared/freeze-array";
 const agent = "a".repeat(64);
 const connected: LiveSnapshot = {
   status: "connected",
@@ -912,3 +912,47 @@ it.each(["turn_liveness", "turn_steered"])(
     f.activity.dispose();
   },
 );
+
+it("picks a request's local run in snapshot order, among many runs", () => {
+  const run = (index: number, messageId: string, channelId = "a") => ({
+    scope: "scope",
+    agent: `agent-${index % 2}`,
+    channelId,
+    messageId,
+    threadRootId: messageId,
+    state: "waiting" as const,
+    startedAt: index,
+    detail: `run ${index}`,
+  });
+  const local = publishStable(
+    Array.from({ length: 900 }, (_, index) =>
+      run(index, `message-${index % 300}`, index % 7 === 0 ? "b" : "a"),
+    ),
+  );
+  const snapshot = {
+    status: "listening" as const,
+    records: [],
+    turns: [],
+    local,
+    typing: [],
+    trimmed: 0,
+  };
+  // The id set lists the later run's message first; the earlier run still wins.
+  const ids = ["message-251", "message-3", "message-251"];
+  const matching = local.filter(
+    (entry) => entry.channelId === "a" && ids.includes(entry.messageId),
+  );
+  // Asking again about the same snapshot must answer the same.
+  const asked = requestWork(snapshot, "a", ids);
+  const work = requestWork(snapshot, "a", ids);
+  expect(work).toEqual(asked);
+  expect(work.map((entry) => entry.agent)).toEqual(
+    [...new Set(matching.map((entry) => entry.agent))].sort(),
+  );
+  for (const entry of work)
+    expect(entry.detail).toBe(
+      matching.find((run) => run.agent === entry.agent)?.detail,
+    );
+  expect(requestWork(snapshot, "a", "message-900")).toEqual([]);
+  expect(requestWork(snapshot, "c", ids)).toEqual([]);
+});

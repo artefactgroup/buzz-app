@@ -49,10 +49,6 @@ ignore = [
     # → mach, and user-idle → IOKit-sys/CoreFoundation-sys → mach.
     # Remove when user-idle moves to mach2 or buzz-app replaces user-idle.
     { id = "RUSTSEC-2020-0168", reason = "mach via user-idle (and its IOKit-sys/CoreFoundation-sys); unmaintained, not vulnerable" },
-    # proc-macro-error 1.0.4 — unmaintained, not vulnerable. Linux GTK, build-time
-    # proc macro: tauri → gtk 0.18 → glib-macros/gtk3-macros.
-    # Remove when tauri's Linux stack leaves gtk-rs 0.18.
-    { id = "RUSTSEC-2024-0370", reason = "proc-macro-error via tauri → gtk 0.18 → glib-macros/gtk3-macros; unmaintained, not vulnerable" },
 ]
 
 [licenses]

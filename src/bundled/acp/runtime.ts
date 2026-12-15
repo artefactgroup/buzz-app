@@ -943,6 +943,7 @@ export class AcpRuntime {
       context: unseen,
       total: earlier.length + 1,
       names,
+      owner,
       ...(signingAuthority ? { signingAuthority } : {}),
       ...(project ? { project } : {}),
     };

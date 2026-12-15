@@ -11,7 +11,7 @@ use crate::{
 };
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use buzz_nsec_backup::{Client, Recovery};
-use secp256k1::{PublicKey, Secp256k1, SecretKey, XOnlyPublicKey};
+use secp256k1::{PublicKey, SecretKey, XOnlyPublicKey};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
@@ -1171,8 +1171,9 @@ fn candidates(recovered: Recovery) -> (Vec<Candidate>, usize) {
             {
                 return Err(RETRY.into());
             }
-            let mut scalar = SecretKey::from_byte_array(*backup.secret_key()).map_err(|_| RETRY)?;
-            let derived = PublicKey::from_secret_key(&Secp256k1::signing_only(), &scalar)
+            let mut scalar =
+                SecretKey::from_secret_bytes(*backup.secret_key()).map_err(|_| RETRY)?;
+            let derived = PublicKey::from_secret_key(&scalar)
                 .x_only_public_key()
                 .0
                 .to_string();

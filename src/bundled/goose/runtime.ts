@@ -49,6 +49,7 @@ import {
   type TurnResult,
 } from "../../features/agents/service";
 import { compactAt } from "../../features/agents/compact-at";
+import { failureTags } from "../../features/agents/failure-words";
 import { launchModel } from "../../features/agents/model-routes";
 import { workflowOf } from "../../features/agents/owner-attestation";
 import {
@@ -1686,7 +1687,14 @@ export class GooseRuntime {
           forwarding.open(
             agent,
             route,
-            { binding, context: gateway.turn },
+            {
+              binding,
+              context: gateway.turn,
+              ...(entry.handle?.settle && {
+                settle: (signal: AbortSignal) =>
+                  entry.handle?.settle?.(signal, true) ?? Promise.resolve(),
+              }),
+            },
             turn.signal && held
               ? AbortSignal.any([signal, turn.signal])
               : signal,
@@ -1856,7 +1864,7 @@ export class GooseRuntime {
       event,
       `⚠️ I couldn't finish that: ${this.explain(error.slice(0, 500))}`,
       topLevel,
-      [["p", agent.owner]],
+      [["p", agent.owner], ...failureTags(error)],
     );
   }
 
@@ -2013,6 +2021,7 @@ export class GooseRuntime {
               ...unseen.map((item) => item.created_at),
             ),
       total: earlier.length + 1,
+      owner,
       ...(signingAuthority ? { signingAuthority } : {}),
       names,
       ...(projectContext ? { project: projectContext } : {}),

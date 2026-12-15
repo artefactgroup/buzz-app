@@ -259,20 +259,89 @@ it("binds a verified handle to its holder over a tagged namesake, in any case", 
   expect(bound("@asmith and @ASmith, with @asmith jones")).toEqual([
     { text: "@asmith", target: profileTarget(alice) },
     { text: "@ASmith", target: profileTarget(alice) },
-    { text: "@asmith jones", target: profileTarget(other) },
+    { text: "@asmith", target: profileTarget(alice) },
   ]);
-  // Send gives the longer name to its holder in any case, so the handle
-  // must not claim its prefix.
+  // A longer name someone gave themselves never captures a verified handle
+  // it starts with, in any case: send resolves it the same way.
   for (const mentions of [
     [alice, mic, other],
     [alice, other],
-  ]) {
-    for (const content of ["@ASmith jones", "@asmith Jones"])
-      expect(bound(content, { mentions })).toEqual([]);
-    expect(bound("@asmith jones", { mentions })).toEqual([
-      { text: "@asmith jones", target: profileTarget(other) },
-    ]);
-  }
+  ])
+    for (const content of ["@ASmith jones", "@asmith Jones", "@asmith jones"])
+      expect(bound(content, { mentions })).toEqual([
+        { text: content.slice(0, 7), target: profileTarget(alice) },
+      ]);
+  // A longer name the relay verified still outranks the handle.
+  const verifiedLonger = new Map(handleHolder).set(other, {
+    name: "asmith jones",
+    verified: {
+      displayName: "asmith jones",
+      username: "ajones",
+      status: "checked",
+    },
+  } as Profile);
+  expect(
+    profileMentionParts(
+      { ...row, content: "@asmith jones", mentions: [alice, other] },
+      verifiedLonger,
+    ).filter((part) => part.target),
+  ).toEqual([{ text: "@asmith jones", target: profileTarget(other) }]);
+  // Past the handle, a longer unverified name never binds, even beside a
+  // longer verified one it extends.
+  const captor = new Map(verifiedLonger)
+    .set(other, {
+      name: "Asmith Jones",
+      verified: {
+        displayName: "Asmith Jones",
+        username: "ajones",
+        status: "checked",
+      },
+    } as Profile)
+    .set(mic, { name: "asmith jones please" });
+  const captured = (content: string) =>
+    profileMentionParts(
+      { ...row, content, mentions: [alice, other, mic] },
+      captor,
+    ).filter((part) => part.target);
+  expect(captured("@Asmith Jones please")).toEqual([
+    { text: "@Asmith Jones", target: profileTarget(other) },
+  ]);
+  expect(captured("@asmith jones please")).toEqual([]);
+  // A namesake in another case shares the lowercased verified name, but only
+  // the verified name's own holders bind, in its own case.
+  const kai = new Map<string, Profile>([
+    [
+      alice,
+      {
+        name: "Kai",
+        verified: { displayName: "Kai", username: "kai", status: "checked" },
+      } as Profile,
+    ],
+    [
+      other,
+      {
+        name: "Kai Rivers",
+        verified: {
+          displayName: "Kai Rivers",
+          username: "krivers",
+          status: "checked",
+        },
+      } as Profile,
+    ],
+    [mic, { name: "kai rivers" }],
+  ]);
+  const kaiBound = (content: string, captor = "kai rivers") =>
+    profileMentionParts(
+      { ...row, content, mentions: [alice, other, mic] },
+      new Map(kai).set(mic, { name: captor } as Profile),
+    ).filter((part) => part.target);
+  expect(kaiBound("@Kai Rivers please")).toEqual([
+    { text: "@Kai Rivers", target: profileTarget(other) },
+  ]);
+  expect(kaiBound("@kai rivers please")).toEqual([]);
+  expect(kaiBound("@Kai Rivers please", "Kai Rivers please")).toEqual([
+    { text: "@Kai Rivers", target: profileTarget(other) },
+  ]);
   // A hyphen continues a username, so a longer handle-like word binds no one,
   // even when the handle's holder is the only person tagged.
   expect(bound("@asmith-jones")).toEqual([]);
@@ -368,4 +437,58 @@ it("leaves a handle two tagged people share unbound, whichever is tagged first",
       ),
     ).toEqual(expected);
   }
+});
+
+it("lets frozen labels' verified names outrank a handle without profiles", () => {
+  const parts = (labels: NonNullable<ChannelMessage["mentionLabels"]>) =>
+    profileMentionParts(
+      {
+        ...row,
+        content: "@Kai Rivers please",
+        mentions: [alice, mic],
+        mentionLabels: labels,
+      },
+      undefined,
+    ).filter((part) => part.target);
+  const kai = { id: alice, names: ["kai"], handle: "kai", verified: ["kai"] };
+  // A preview carries the checked names; a forwarded copy, the bound ones.
+  for (const rivers of [
+    { id: mic, names: ["Kai Rivers"], verified: ["Kai Rivers"] },
+    { id: mic, names: ["Kai Rivers"] },
+  ])
+    expect(parts([kai, rivers])).toEqual([
+      { text: "@Kai Rivers", target: profileTarget(mic) },
+    ]);
+  // A preview's unverified longer name still loses to the handle.
+  expect(
+    parts([kai, { id: mic, names: ["Kai Rivers"], verified: [] }]),
+  ).toEqual([{ text: "@Kai", target: profileTarget(alice) }]);
+});
+
+it("binds frozen labels by their own names, not a live renamed profile", () => {
+  const labels = [
+    { id: alice, names: ["kai"], handle: "kai" },
+    { id: mic, names: ["Kai Rivers"] },
+  ];
+  const live = (displayName: string) =>
+    new Map<string, Profile>([
+      [
+        alice,
+        {
+          name: displayName,
+          verified: { displayName, username: "kai", status: "checked" },
+        } as Profile,
+      ],
+    ]);
+  const parts = (content: string, name: string) =>
+    profileMentionParts(
+      { ...row, content, mentions: [alice, mic], mentionLabels: labels },
+      live(name),
+    ).filter((part) => part.target);
+  expect(parts("@Kai Rivers Jr", "Kai Rivers Jr")).toEqual([
+    { text: "@Kai Rivers", target: profileTarget(mic) },
+  ]);
+  expect(parts("@Kai Rivers", "Kai Rivers")).toEqual([
+    { text: "@Kai Rivers", target: profileTarget(mic) },
+  ]);
 });

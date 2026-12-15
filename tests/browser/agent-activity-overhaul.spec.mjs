@@ -396,11 +396,22 @@ test("message activity opens a grouped preview and the agent's profile without l
   const agentReply = thread.locator("[data-message-id]").filter({
     has: page.getByText("Agent reply with plain avatar", { exact: true }),
   });
-  const authorAvatar = agentReply.getByRole("button", {
-    name: "View Agent 1 profile",
-    exact: true,
-  });
+  // Agent 1 is still working, so its work is the last row of its reply's
+  // group. Bubbles end a group with its avatar: the reply's avatar, which
+  // opens the agent's profile, is on that row and nowhere else in the group.
+  const authorAvatar = agentReply
+    .getByRole("region", {
+      name: "Agent activity on this message",
+      exact: true,
+    })
+    .getByRole("button", { name: "View Agent 1 profile", exact: true });
   await expect(authorAvatar).toBeVisible();
+  await expect(
+    agentReply.getByRole("button", {
+      name: "View Agent 1 profile",
+      exact: true,
+    }),
+  ).toHaveCount(1);
   await expect(
     authorAvatar.locator('[data-avatar-shape="squircle"]'),
   ).toHaveCount(1);
@@ -583,14 +594,23 @@ test("message activity opens a grouped preview and the agent's profile without l
   await row.getByRole("button", { name: /^View thread:/ }).click();
   telemetryTime = await page.evaluate(() => new Date().toISOString());
   send(0, "turn_completed", ++livenessSeq);
-  // Public replies do not complete work: both the thread and channel retain
-  // the remaining agent's request activity until its lifecycle finishes.
-  await expect(region.locator(".buzz-avatar")).toHaveCount(1);
+  // Public replies do not complete work: the channel retains the remaining
+  // agent's request activity, and the thread shows it under that agent's
+  // latest reply, until its lifecycle finishes.
+  const underReply = thread
+    .locator("[data-message-id]")
+    .filter({ has: page.getByText("Second agent reply", { exact: true }) })
+    .getByRole("region", {
+      name: "Agent activity on this message",
+      exact: true,
+    });
+  await expect(underReply.locator(".buzz-avatar")).toHaveCount(1);
+  await expect(region).toHaveCount(0);
   await expect(channelActivity.locator(".buzz-avatar")).toHaveCount(1);
   await expect(threadIndicator).toHaveCount(1);
   send(1, "turn_completed", ++livenessSeq);
   await expect(channelActivity).toHaveCount(0);
-  await expect(region).toHaveCount(0);
+  await expect(underReply).toHaveCount(0);
   await expect(threadIndicator).toHaveCount(0);
   await expect(reply).toHaveText("Keep this draft while inspecting activity");
 });

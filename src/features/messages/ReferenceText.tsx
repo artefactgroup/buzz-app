@@ -1,3 +1,4 @@
+import { publishStable } from "../../shared/freeze-array.ts";
 import { checkedHandle } from "./profile-mentions";
 import { useChannelIdentityNames } from "../identity-names/react";
 import { useMemo, useSyncExternalStore, type ReactNode } from "react";
@@ -179,7 +180,7 @@ export type ReferenceChannel = Pick<
   ChannelSummary,
   "id" | "name" | "channelType" | "private" | "archived"
 >;
-const emptyChannels: readonly ReferenceChannel[] = [];
+const emptyChannels: readonly ReferenceChannel[] = Object.freeze([]);
 const emptyAgents: AgentLibrary["identities"] = [];
 export const emptyReferenceDirectory = {
   profiles: emptyProfiles,
@@ -241,7 +242,7 @@ function referenceChannels(queries: ChannelLists) {
       .filter((channel) => !channel.archived)
       .map((channel) => channel.name),
   );
-  const named = open.length
+  const combined = open.length
     ? retained(
         [
           ...channels,
@@ -252,6 +253,10 @@ function referenceChannels(queries: ChannelLists) {
         prior?.named,
       )
     : channels;
+  const named =
+    combined === prior?.named || combined === channels
+      ? combined
+      : publishStable(combined);
   const entry = { list, open, channels, named };
   referenced.set(queries, entry);
   return entry;
@@ -300,8 +305,9 @@ export function useReferenceDirectory(
 export function channelForLink(
   url: string,
   channels: readonly ReferenceChannel[],
+  communityOrigin?: string,
 ) {
-  const parsed = parseBuzzLink(url);
+  const parsed = parseBuzzLink(url, communityOrigin);
   const target = parsed?.format === "legacy" ? parsed : undefined;
   return target && channels.find((item) => item.id === target.channelId);
 }
@@ -309,9 +315,10 @@ export function channelForLink(
 export function channelLinkLabel(
   url: string,
   channels: readonly ReferenceChannel[],
+  communityOrigin?: string,
 ) {
-  const channel = channelForLink(url, channels);
-  const parsed = parseBuzzLink(url);
+  const channel = channelForLink(url, channels, communityOrigin);
+  const parsed = parseBuzzLink(url, communityOrigin);
   const target = parsed?.format === "legacy" ? parsed : undefined;
   return channel
     ? `${channel.channelType === "dm" || target?.messageId ? "" : "#"}${channel.name}`

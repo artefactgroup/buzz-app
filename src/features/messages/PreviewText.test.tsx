@@ -48,6 +48,7 @@ const ann = "5".repeat(64);
 const annLee = "6".repeat(64);
 const jo = "7".repeat(64);
 const ash = "8".repeat(64);
+const jones = "9".repeat(64);
 const list = { channels: [] };
 const profiles = new Map<string, Profile>([
   [tomb, { name: "tomb" } as Profile],
@@ -61,6 +62,7 @@ const profiles = new Map<string, Profile>([
   [ann, { name: "Ann" } as Profile],
   [annLee, { name: "Ann Lee" } as Profile],
   [jo, { name: "Jo  Doe" } as Profile],
+  [jones, { name: "asmith jones" } as Profile],
   [
     ash,
     {
@@ -145,6 +147,14 @@ it("binds verified names and two-field mention references as messages do", () =>
     mentionReferences: [tomb],
   });
   expect(chips(view)).toHaveLength(3);
+});
+
+it("keeps a verified handle from an unverified longer kind:0 name", () => {
+  // Only checked names are verified: "asmith jones" is self-given.
+  const view = preview("@asmith jones please look", {
+    mentions: [ash, jones],
+  });
+  expect(targets(view)).toEqual([profileTarget(ash)]);
 });
 
 it("binds a verified handle written in another case, as messages do", () => {
@@ -760,4 +770,42 @@ it("shows a mentioned profile's safe avatar in a preview chip and keeps the icon
   expect(unsafe?.querySelector("img")).toBeNull();
   expect(unsafe?.querySelector("svg")).not.toBeNull();
   expect(media).toHaveBeenCalledWith("https://example.org/tomb.png", "small");
+});
+
+it("renders same-community HTTPS /open/ links as channel chips and leaves other origins literal", () => {
+  const origin = "https://community.example";
+  const joined = {
+    ...session,
+    scope: `${origin}:${"f".repeat(64)}`,
+    channels: {
+      list: () => ({
+        channels: [{ id: "beta", name: "Beta", channelType: "stream" }],
+      }),
+      subscribeList: () => () => {},
+    },
+  } as unknown as RelaySession;
+  const body = `${origin}/open/channel/beta ${origin}/open/message?channel=beta&id=${tomb} https://other.example/open/channel/beta`;
+  const view = render(
+    <PreviewText
+      text={body}
+      mentions={{ content: body, mentions: [] }}
+      session={joined}
+      channelId="room"
+    />,
+  ).container;
+  expect(
+    [...view.querySelectorAll("[data-link-kind]")].map((name) => [
+      name
+        .querySelector("svg")
+        ?.getAttribute("class")
+        ?.match(/icon-([\w-]+)/)?.[1],
+      name.textContent,
+    ]),
+  ).toEqual([
+    ["hash", "Beta"],
+    ["message-2", "Beta"],
+  ]);
+  expect(view).toHaveTextContent(
+    "#Beta Beta https://other.example/open/channel/beta",
+  );
 });

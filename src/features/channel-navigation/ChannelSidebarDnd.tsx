@@ -3,6 +3,7 @@ import {
   DragOverlay,
   PointerSensor,
   type CollisionDetection,
+  type PointerSensorProps,
   type Modifier,
   pointerWithin,
   useDndContext,
@@ -25,10 +26,14 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import { SidebarSection } from "../../bundled/channels/SidebarSection";
-import type { SidebarRowKind } from "../../bundled/channels/sidebar-sections";
+import {
+  sidebarDropRowKinds,
+  type SidebarRowKind,
+} from "../../bundled/channels/sidebar-sections";
 import { NavigationSectionHeading } from "../../shared/design-system/ui/NavigationSection";
 import { Panel } from "../../shared/design-system/ui/Panel";
 import styles from "../../bundled/channels/Channels.module.css";
+import { ROW_CLICK_SLOP } from "./pressed-row-click";
 
 const Writable = createContext(false);
 
@@ -103,6 +108,27 @@ export const sidebarCollisions: CollisionDetection = (args) => {
 // sensors, and re-render every draggable row, on each sidebar render.
 const pointerSensorOptions = { activationConstraint: { distance: 6 } };
 
+const rowSensorOptions = {
+  activationConstraint: { distance: ROW_CLICK_SLOP },
+};
+
+const channelsRowKinds = sidebarDropRowKinds("channels");
+
+/**
+ * A Channels row (a channel or forum) is a click target first: a press that
+ * drifts a few pixels as the button goes down still selects it instead of
+ * starting a move. Other rows and cards keep the shorter pull.
+ */
+class SidebarPointerSensor extends PointerSensor {
+  constructor(props: PointerSensorProps) {
+    super(
+      channelsRowKinds.includes(props.activeNode.data.current?.rowKind)
+        ? { ...props, options: rowSensorOptions }
+        : props,
+    );
+  }
+}
+
 /**
  * A card dragged by its body shows only its header, and that header follows
  * the pointer where it grabbed the body rather than the body's top edge.
@@ -144,8 +170,11 @@ export function ChannelSidebarDnd({
     id: string;
     group: boolean;
     headerless: boolean;
+    unpadded: boolean;
   }>();
-  const sensors = useSensors(useSensor(PointerSensor, pointerSensorOptions));
+  const sensors = useSensors(
+    useSensor(SidebarPointerSensor, pointerSensorOptions),
+  );
   return (
     <DndContext
       sensors={sensors}
@@ -159,6 +188,7 @@ export function ChannelSidebarDnd({
           id: String(active.id),
           group: !!active.data.current?.group,
           headerless: !!active.data.current?.headerless,
+          unpadded: !!active.data.current?.unpadded,
         })
       }
       onDragCancel={() => setDragging(undefined)}
@@ -187,7 +217,10 @@ export function ChannelSidebarDnd({
           })}
         >
           {dragging?.group ? (
-            <CardDragHeader fit={dragging.headerless}>
+            <CardDragHeader
+              fit={dragging.headerless}
+              unpadded={dragging.unpadded}
+            >
               {overlay(dragging.id, true)}
             </CardDragHeader>
           ) : dragging ? (
@@ -288,9 +321,11 @@ function CollapsedDragAnchor() {
  */
 function CardDragHeader({
   fit,
+  unpadded,
   children,
 }: {
   fit: boolean;
+  unpadded: boolean;
   children: ReactNode;
 }) {
   return (
@@ -298,6 +333,7 @@ function CardDragHeader({
       className={styles.cardDragOverlay}
       data-card-drag-preview=""
       data-fit={fit || undefined}
+      data-unpadded={unpadded || undefined}
     >
       <Panel as="div">
         <div className={styles.cardDragHeader}>
@@ -452,6 +488,7 @@ export function useSidebarSectionDrag({
   reorderable,
   groupIndex,
   headerless = false,
+  unpadded = false,
   groupScope,
 }: {
   sectionKey: string;
@@ -459,12 +496,14 @@ export function useSidebarSectionDrag({
   groupIndex: number;
   /** Dragged by its whole body: a press in one of its fields edits it. */
   headerless?: boolean;
+  /** Drag handle already spans the card width, with no host padding around it. */
+  unpadded?: boolean;
   /** Limits card drops to sibling cards in the same container. */
   groupScope?: string | undefined;
 }) {
   const drag = useDraggable({
     id: sectionKey,
-    data: { group: true, groupIndex, headerless, groupScope },
+    data: { group: true, groupIndex, headerless, unpadded, groupScope },
     disabled: !reorderable,
   });
   const suppressClick = useRef(false);
@@ -532,6 +571,7 @@ export function useSidebarCardDnd({
   groupIndex,
   accepts,
   headerless = false,
+  unpadded = false,
 }: {
   sectionKey: string;
   reorderable: boolean;
@@ -539,6 +579,7 @@ export function useSidebarCardDnd({
   /** Row kinds a drop may place here; every row when omitted. */
   accepts?: readonly SidebarRowKind[] | undefined;
   headerless?: boolean;
+  unpadded?: boolean;
 }) {
   const { setNodeRef, isOver, active } = useDroppable({
     id: sectionKey,
@@ -562,6 +603,7 @@ export function useSidebarCardDnd({
     reorderable,
     groupIndex,
     headerless,
+    unpadded,
   });
   const group = !!active?.data.current?.group;
   const from = active?.data.current?.groupIndex;

@@ -296,3 +296,64 @@ it("backs off a renewal before admission like any other close", async () => {
     h.owner.dispose();
   }
 });
+it.each([
+  ["federated", true],
+  ["native", undefined],
+  ["public", undefined],
+] as const)(
+  "marks the live connection federated only when the community admitted it so: %s",
+  async (mode, federated) => {
+    vi.useFakeTimers();
+    vi.mocked(invoke).mockImplementation((command) =>
+      Promise.resolve(command === "relay_socket_connect" ? mode : undefined),
+    );
+    class Browser {
+      readyState = 0;
+      onopen: ((event: Event) => void) | null = null;
+      onmessage: ((event: MessageEvent) => void) | null = null;
+      onerror = null;
+      onclose = null;
+      sent: string[] = [];
+      constructor() {
+        browsers.push(this);
+        queueMicrotask(() => {
+          this.readyState = 1;
+          this.onopen?.(new Event("open"));
+        });
+      }
+      send(data: string) {
+        this.sent.push(data);
+      }
+      close() {}
+    }
+    const browsers: Browser[] = [];
+    vi.stubGlobal("WebSocket", Browser);
+    try {
+      const h = connect();
+      await vi.advanceTimersByTimeAsync(0);
+      const frame = (data: unknown[]) =>
+        mode === "public"
+          ? browsers[0]?.onmessage?.(
+              new MessageEvent("message", { data: JSON.stringify(data) }),
+            )
+          : channels.at(-1)?.({ type: "text", data: JSON.stringify(data) });
+      frame(["AUTH", "challenge"]);
+      await vi.advanceTimersByTimeAsync(0);
+      const sent = [
+        ...(browsers[0]?.sent ?? []),
+        ...vi
+          .mocked(invoke)
+          .mock.calls.filter(([command]) => command === "relay_socket_send")
+          .map(([, args]) => (args as { data: string }).data),
+      ].map((data) => JSON.parse(data));
+      const auth = sent.find((item) => item[0] === "AUTH");
+      frame(["OK", auth[1].id, true]);
+      await vi.advanceTimersByTimeAsync(0);
+      const state = h.callbacks.state.mock.lastCall?.[0];
+      expect(state?.status).toBe("connected");
+      expect(state?.federated).toBe(federated);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  },
+);

@@ -317,6 +317,8 @@ it("a synchronous typing listener cannot reseed retained views after disposal", 
     created_at: at,
     tags: [["h", "a"]],
   });
+  // A shown conversation tells typing subscribers at once, inside the batch.
+  owner.session.channels.subscribeWindow("a", () => {});
   live.receive([pulse]);
   const view = owner.session.observe([{ kinds: [9], "#h": ["a"], limit: 10 }]);
   owner.session.typing.subscribe(() => owner.dispose());
@@ -353,6 +355,8 @@ for (const transition of ["cache", "dispose", "access", "reconnect"] as const) {
       roster(relay, "a", [viewer.pubkey]),
       roster(relay, "b", [viewer.pubkey]),
     ]);
+    // A shown conversation tells typing subscribers at once, inside the batch.
+    owner.session.channels.subscribeWindow("a", () => {});
     const pulse = signed(agent, {
       kind: 20002,
       content: "",
@@ -457,6 +461,8 @@ it.each(["none", "cache", "access", "dispose"] as const)(
     try {
       live.state({ status: "connected", routes: [] });
       live.receive([roster(relay, "a", [viewer.pubkey])]);
+      // A shown conversation tells typing subscribers at once, inside the batch.
+      owner.session.channels.subscribeWindow("a", () => {});
       const incoming = vi.fn();
       owner.session.subscribeIncoming(incoming);
       owner.session.typing.subscribe(() => {

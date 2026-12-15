@@ -30,6 +30,22 @@ const promote = (positioner: HTMLDivElement | null) => {
   positioner?.showPopover?.();
 };
 
+/** Whether a filtered surface, such as a blurred sheet, holds the element.
+ * WebKit makes one the containing block of fixed descendants while the
+ * positioning library assumes it doesn't, so a fixed hint there lands off its
+ * trigger. */
+function insideFilter(element: Element | null) {
+  for (let node = element; node; node = node.parentElement) {
+    const style = getComputedStyle(node);
+    if (
+      (style.backdropFilter && style.backdropFilter !== "none") ||
+      (style.filter && style.filter !== "none")
+    )
+      return true;
+  }
+  return false;
+}
+
 /** Hints in one provider open instantly while a neighbor is showing. */
 export function TooltipProvider({ children }: { children: ReactNode }) {
   return <BaseTooltip.Provider>{children}</BaseTooltip.Provider>;
@@ -133,6 +149,16 @@ export function Tooltip({
       syncInitialOpen((n) => n + 1);
   }, [portalMounted, trigger]);
   const topLayer = !!trigger?.closest(":popover-open");
+  // A hint portaled into a filtered surface, such as a layer over a thread,
+  // positions within it instead.
+  const [contained, setContained] = useState(false);
+  const positioned = useCallback(
+    (positioner: HTMLDivElement | null) => {
+      if (topLayer) promote(positioner);
+      if (positioner) setContained(insideFilter(positioner.parentElement));
+    },
+    [topLayer],
+  );
   return (
     <BaseTooltip.Root
       open={open}
@@ -170,7 +196,7 @@ export function Tooltip({
         <BaseTooltip.Portal>
           <BaseTooltip.Positioner
             popover={topLayer ? "manual" : undefined}
-            ref={topLayer ? promote : undefined}
+            ref={positioned}
             // A host can keep hints inside its pane, including when a sibling
             // pane contains native content above the document's paint layer.
             collisionBoundary={
@@ -184,7 +210,7 @@ export function Tooltip({
             alignOffset={follow === "pointer" ? 10 : 0}
             // Fixed hints never add page scroll width, even while WebKit keeps
             // one open across a resize.
-            positionMethod="fixed"
+            positionMethod={contained ? "absolute" : "fixed"}
             className="buzz-tooltip-positioner"
           >
             <BaseTooltip.Popup

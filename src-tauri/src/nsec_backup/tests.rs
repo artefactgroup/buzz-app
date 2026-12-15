@@ -39,13 +39,10 @@ fn builderlab_backup_requires_the_compiled_builderlab_api_path() {
 }
 
 fn pubkey(secret: [u8; 32]) -> String {
-    PublicKey::from_secret_key(
-        &Secp256k1::signing_only(),
-        &SecretKey::from_byte_array(secret).unwrap(),
-    )
-    .x_only_public_key()
-    .0
-    .to_string()
+    PublicKey::from_secret_key(&SecretKey::from_secret_bytes(secret).unwrap())
+        .x_only_public_key()
+        .0
+        .to_string()
 }
 fn recovery(keys: &[[u8; 32]], failed: usize) -> serde_json::Value {
     serde_json::json!({"backups":keys.iter().map(|key| serde_json::json!({

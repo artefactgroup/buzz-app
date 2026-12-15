@@ -7,7 +7,8 @@ import type { IncomingListener, LiveListener } from "./incoming";
  * from its writer. Replay after a reconnect counts too, since it may carry
  * the only copy. An arrival that a pending read may predate waits for that
  * read's snapshot to classify it. Agent-only coordination leaves the hide in
- * place, so it needs no read. Returns the unsubscribe. */
+ * place, so it needs no read, and so does the viewer's own relay of an
+ * agent's text. Returns the unsubscribe. */
 export function resurfaceHiddenDms(
   session: {
     channelLifecycle: ChannelLifecycleCapability;
@@ -40,7 +41,7 @@ export function resurfaceHiddenDms(
   const stopIncoming = session.subscribeIncoming((messages) =>
     arrive(
       messages
-        .filter((message) => message.audience !== "agents")
+        .filter((message) => !message.own && message.audience !== "agents")
         .map((message) => message.channelId),
     ),
   );

@@ -95,7 +95,7 @@ export function ActivityReactionScope({
       const custom = emojiTags(event).find(
         (entry) => event.content.toLowerCase() === `:${entry.shortcode}:`,
       );
-      const source = custom ? session.media(custom.url) : undefined;
+      const source = custom ? session.media(custom.url, "emoji") : undefined;
       if (
         custom
           ? !source

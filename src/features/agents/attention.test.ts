@@ -7,6 +7,7 @@ import {
   timerState,
   validateObject,
   watchMatches,
+  zoneProblem,
   type EventWatch,
   type TimerWatch,
 } from "./attention";
@@ -406,4 +407,32 @@ it("validates delivery addresses independently of subscription selectors", () =>
       }),
     ).toMatch(/root/);
   }
+});
+
+describe("calendar time zones", () => {
+  const at = (time_zone: string) => ({
+    type: "timer",
+    interest_id: "x",
+    prompt: "tick",
+    enabled: true,
+    schedule: { time: "09:00", time_zone },
+    armed_at: 0,
+    max_occurrences: null,
+    expires_at: null,
+  });
+  it("reads what Stable stored locally, but stores only IANA names", () => {
+    for (const zone of ["+05:30", "-08", "america/new_york", "utc"]) {
+      expect(validateObject("watch/t", at(zone))).toBeUndefined();
+      expect(zoneProblem(at(zone))).toMatch(/IANA time zone name/);
+    }
+    for (const zone of [
+      "America/New_York",
+      "Asia/Calcutta",
+      "US/Eastern",
+      "UTC",
+      "GMT",
+      "Etc/GMT+8",
+    ])
+      expect(zoneProblem(at(zone))).toBeUndefined();
+  });
 });

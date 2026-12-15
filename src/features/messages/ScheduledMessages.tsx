@@ -1,31 +1,39 @@
-import { useMemo, type ComponentProps } from "react";
+import { useEffect, useSyncExternalStore, type ComponentProps } from "react";
 import { useChannelLabels } from "../../bundled/channels/useChannelLabels";
+import { avatarMedia } from "../../shared/avatar-source";
+import { Avatar } from "../../shared/design-system/ui/Avatar";
 import { channelIcon } from "../channels/channel-icon";
-import { MessageLink } from "../conversation/MessageLink";
-import { foldMessages } from "../relay/fold";
+import { plainText } from "../markdown/plain-text";
 import { useChannelList } from "../relay/react";
 import type { ScheduledSend } from "../relay/scheduled-sends";
-import type { ChannelMessage } from "../relay/contracts";
 import type { RelaySession } from "../relay/session";
-import { MessageAttachments, useReaderAttachments } from "./MessageAttachments";
-import { MessageMarkdown } from "./MessageMarkdown";
-import { useReferenceDirectory } from "./ReferenceText";
-import { ScheduledList } from "./ScheduleSend";
-import styles from "./ScheduleSend.module.css";
+import { ScheduledList, type ScheduledRowIdentity } from "./ScheduleSend";
 
-/** Scheduled messages rendered as their conversations will show them: one
- * list for the Scheduled page and the composer's dialog, which passes only
- * its conversation's items. */
+/** A message's one-line preview: parsed once, not on every render. */
+const lines = new WeakMap<object, string>();
+function lineOf(item: ScheduledSend) {
+  const message = item.message;
+  if (!message) return "";
+  let line = lines.get(message);
+  if (line === undefined) {
+    line = plainText(message.content) || "Attachment";
+    lines.set(message, line);
+  }
+  return line;
+}
+
+/** Scheduled messages as rows like Drafts & sent: where each goes on the
+ * Scheduled page, which spans conversations, and as yours in a
+ * conversation's own list. */
 export function ScheduledMessages({
   session,
-  scope,
-  onOpenLink,
+  showPlace = false,
   ...list
 }: {
   session: RelaySession;
-  scope: string | undefined;
-  onOpenLink(url: string): boolean;
-} & Omit<ComponentProps<typeof ScheduledList>, "place" | "body">) {
+  /** Name each row's conversation, for a list that spans them. */
+  showPlace?: boolean;
+} & Omit<ComponentProps<typeof ScheduledList>, "identity" | "line">) {
   const roster = useChannelList(session.channels);
   // DMs are named by their people, as in the sidebar.
   const { joined: channels } = useChannelLabels(
@@ -33,109 +41,86 @@ export function ScheduledMessages({
     session.profiles,
     session.names,
   );
-  const directory = useReferenceDirectory(session);
-  const rows = useMemo(
-    () =>
-      new Map(
-        list.items.flatMap((item) => {
-          const row =
-            item.message &&
-            item.channelId &&
-            foldMessages(item.channelId, "", [item.message], {
-              includeReplies: true,
-            })[0];
-          return row ? [[item.id, row] as const] : [];
-        }),
-      ),
-    [list.items],
+  const profiles = useSyncExternalStore(
+    session.profiles.subscribe,
+    session.profiles.snapshot,
+    session.profiles.snapshot,
   );
-  const place = (item: ScheduledSend) => {
+  // Your own picture, and each DM's other person's, as the sidebar shows them.
+  const people = [
+    ...new Set(
+      list.items.flatMap((item) => {
+        const author = item.message?.pubkey;
+        const channel = channels.find((entry) => entry.id === item.channelId);
+        const other =
+          showPlace && channel?.channelType === "dm"
+            ? channel.participants?.find((key) => key !== author)
+            : undefined;
+        return [author, other].filter((key): key is string => !!key);
+      }),
+    ),
+  ]
+    .filter((key) => !profiles.has(key))
+    .sort()
+    .join(",");
+  useEffect(() => {
+    if (people) void session.profiles.ensure(people.split(",")).catch(() => {});
+  }, [people, session.profiles]);
+  const personAvatar = (person: string | undefined, name: string) => {
+    const profile = person ? profiles.get(person) : undefined;
+    return (
+      <Avatar
+        size="fill"
+        alt=""
+        fallback={profile?.name || name}
+        src={avatarMedia(profile?.picture, session.media)}
+        shape={profile?.isAgent ? "squircle" : "circle"}
+      />
+    );
+  };
+  const identity = (item: ScheduledSend): ScheduledRowIdentity => {
+    const author = item.message?.pubkey;
+    if (!showPlace)
+      return { avatar: personAvatar(author, "You"), title: "You" };
     const channel = channels.find((entry) => entry.id === item.channelId);
-    if (!channel) return undefined;
-    const where = channel.name || "Direct message";
-    const Icon = channelIcon(channel);
-    const query = new URLSearchParams({ channel: channel.id });
-    if (item.rootId) {
-      query.set("id", item.rootId);
-      query.set("thread", item.rootId);
+    const thread = !!item.rootId;
+    if (!channel)
+      return {
+        avatar: personAvatar(author, "You"),
+        title: "Unavailable conversation",
+        thread,
+      };
+    const dm = channel.channelType === "dm";
+    const title = dm
+      ? channel.name || "Direct message"
+      : channel.private || channel.channelType === "solo"
+        ? channel.name
+        : `#${channel.name}`;
+    const where = `${title}${thread ? ", thread" : ""}`;
+    if (dm) {
+      const other = (channel.participants ?? []).find((key) => key !== author);
+      return {
+        avatar: personAvatar(other ?? author, title),
+        title,
+        where,
+        thread,
+      };
     }
-    return (
-      <span className={styles.place}>
-        <Icon size={12} aria-hidden="true" />
-        <MessageLink
-          url={
-            item.rootId
-              ? `buzz://message?${query}`
-              : `buzz://channel/${encodeURIComponent(channel.id)}`
-          }
-          label={item.rootId ? `Thread in ${where}` : where}
-          registry={undefined}
-          onOpenLink={onOpenLink}
-          session={session}
-          scope={scope}
-          channelPrivate={!!channel.private}
+    const Icon = channelIcon(channel);
+    return {
+      avatar: (
+        <Avatar
+          size="fill"
+          alt=""
+          fallback={title}
+          fallbackContent={<Icon size={16} />}
+          shape="squircle"
         />
-      </span>
-    );
+      ),
+      title,
+      where,
+      thread,
+    };
   };
-  const body = (item: ScheduledSend) => {
-    const row = rows.get(item.id);
-    return (
-      row && (
-        <div className="text-body">
-          <MessageMarkdown
-            row={row}
-            directory={directory}
-            session={session}
-            scope={scope}
-            media={session.media}
-            onOpenLink={onOpenLink}
-          />
-        </div>
-      )
-    );
-  };
-  const attachments = (item: ScheduledSend) => {
-    const row = rows.get(item.id);
-    return (
-      row && (
-        <ScheduledAttachments
-          row={row}
-          session={session}
-          onOpenLink={onOpenLink}
-        />
-      )
-    );
-  };
-  return (
-    <ScheduledList
-      {...list}
-      place={place}
-      body={body}
-      attachments={attachments}
-    />
-  );
-}
-
-/** Its files, as its conversation will list them. */
-function ScheduledAttachments({
-  row,
-  session,
-  onOpenLink,
-}: {
-  row: ChannelMessage;
-  session: RelaySession;
-  onOpenLink(url: string): boolean;
-}) {
-  const { groups, drawn } = useReaderAttachments(row, undefined, false);
-  return (
-    <MessageAttachments
-      row={row}
-      groups={groups}
-      drawn={drawn}
-      session={session}
-      media={(url, size) => session.media(url, size, row.channelId)}
-      onOpenLink={onOpenLink}
-    />
-  );
+  return <ScheduledList {...list} identity={identity} line={lineOf} />;
 }

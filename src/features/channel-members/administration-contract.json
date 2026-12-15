@@ -96,6 +96,22 @@
           ["role", "guest"]
         ]
       }
+    },
+    {
+      "name": "writer",
+      "event": {
+        "kind": 9000,
+        "created_at": 1700000010,
+        "content": "",
+        "tags": [
+          ["h", "11111111-1111-4111-8111-111111111111"],
+          [
+            "p",
+            "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+          ],
+          ["role", "writer"]
+        ]
+      }
     }
   ],
   "rejected": [
@@ -180,6 +196,57 @@
           ],
           ["role", "owner"],
           ["expected_role", "admin"]
+        ]
+      }
+    },
+    {
+      "name": "Solo role change to writer",
+      "event": {
+        "kind": 9050,
+        "created_at": 1700000010,
+        "content": "",
+        "tags": [
+          ["h", "11111111-1111-4111-8111-111111111111"],
+          [
+            "p",
+            "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+          ],
+          ["role", "writer"],
+          ["expected_role", "admin"]
+        ]
+      }
+    },
+    {
+      "name": "Solo role change from writer",
+      "event": {
+        "kind": 9050,
+        "created_at": 1700000010,
+        "content": "",
+        "tags": [
+          ["h", "11111111-1111-4111-8111-111111111111"],
+          [
+            "p",
+            "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+          ],
+          ["role", "member"],
+          ["expected_role", "writer"]
+        ]
+      }
+    },
+    {
+      "name": "writer with a client id",
+      "event": {
+        "kind": 9000,
+        "created_at": 1700000010,
+        "content": "",
+        "tags": [
+          ["h", "11111111-1111-4111-8111-111111111111"],
+          [
+            "p",
+            "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+          ],
+          ["role", "writer"],
+          ["client-id", "33333333-3333-4333-8333-333333333333"]
         ]
       }
     },

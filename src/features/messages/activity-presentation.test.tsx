@@ -1,12 +1,15 @@
 // @vitest-environment jsdom
 import { act, cleanup, renderHook } from "@testing-library/react";
 import { afterEach, expect, it } from "vitest";
+import { publishStable } from "../../shared/freeze-array";
 import { createAgentActivity } from "../agents/activity";
 import type { ChannelMessage } from "../relay/contracts";
 import {
   activityPresentation,
+  agentsPostingAfter,
   useActivityPresentation,
   useStableRowActivity,
+  workAnchors,
   type ActivityRowPresentation,
 } from "./activity-presentation";
 import { useActivityIndicator } from "./use-activity-indicator";
@@ -298,25 +301,26 @@ it("only updates mounted activity rows in the channel that received a tool step"
   }
 });
 
+const message = (
+  id: string,
+  authorId: string,
+  extra: Partial<ChannelMessage> = {},
+) =>
+  ({
+    id,
+    channelId: "channel",
+    authorId,
+    createdAt: 1,
+    content: id,
+    mentions: [],
+    attachments: [],
+    reactions: [],
+    participants: [],
+    replyCount: 0,
+    ...extra,
+  }) as ChannelMessage;
+
 it("maps each request to its agents' latest public replies", () => {
-  const message = (
-    id: string,
-    authorId: string,
-    extra: Partial<ChannelMessage> = {},
-  ) =>
-    ({
-      id,
-      channelId: "channel",
-      authorId,
-      createdAt: 1,
-      content: id,
-      mentions: [],
-      attachments: [],
-      reactions: [],
-      participants: [],
-      replyCount: 0,
-      ...extra,
-    }) as ChannelMessage;
   const human = "h".repeat(64);
   const { repliedAgents, replyRequests } = activityPresentation(
     [
@@ -334,6 +338,91 @@ it("maps each request to its agents' latest public replies", () => {
   expect(replyRequests.has("first")).toBe(false);
   expect(replyRequests.has("update")).toBe(false);
   expect(repliedAgents.has("later")).toBe(false);
+});
+
+it("lists the agents that posted after each message, unchanged while they take turns", () => {
+  const human = "h".repeat(64);
+  const other = "9".repeat(64);
+  const agents = new Set([agent, other]);
+  // A thread reply links to the thread's root, whichever request it answers
+  // and whichever branch that request is in.
+  const thread = [
+    message("root", human),
+    message("earlier", human, { threadRootId: "root" }),
+    message("asked", human, { threadRootId: "root", replyParentId: "earlier" }),
+    message("update", agent, { threadRootId: "root", audience: "agents" }),
+    message("answer", agent, { threadRootId: "root", replyParentId: "root" }),
+    message("later", human, { threadRootId: "root" }),
+  ];
+  const first = agentsPostingAfter(thread, agents);
+  expect(first.get("root")).toEqual([agent]);
+  expect(first.get("asked")).toEqual([agent]);
+  expect(first.has("answer")).toBe(false);
+  expect(first.has("later")).toBe(false);
+  // Each agent's next message leaves every earlier message's list as it was,
+  // so the memoized rows above it are not rendered again.
+  const { result } = renderHook(() => useStableRowActivity());
+  const stable = (rows: ChannelMessage[]) =>
+    result.current.agents(
+      "following:asked",
+      agentsPostingAfter(rows, agents).get("asked"),
+    );
+  const reply = (id: string, authorId: string) =>
+    message(id, authorId, { threadRootId: "root", replyParentId: "root" });
+  const turns = [...thread, reply("b1", other), reply("a2", agent)];
+  const both = stable(turns);
+  expect(both).toHaveLength(2);
+  expect(stable([...turns, reply("b2", other)])).toBe(both);
+  expect(stable([...turns, reply("b2", other), reply("a3", agent)])).toBe(both);
+});
+
+it("places an agent's running work under its latest message shown below the request", () => {
+  const human = "h".repeat(64);
+  const agents = new Set([agent]);
+  const reply = (id: string, authorId: string, replyParentId = "root") =>
+    message(id, authorId, { threadRootId: "root", replyParentId });
+  // In posting order. The agent's last message answers `early` inside that
+  // reply's branch, which the thread shows above `asked`.
+  const thread = [
+    message("root", human),
+    reply("early", human),
+    reply("asked", human),
+    reply("first", agent),
+    reply("nested", agent, "early"),
+  ];
+  // The branch is closed, so the thread mounts no row for `nested`: the
+  // agent's earlier message, still shown below both requests, is the place.
+  const closed = workAnchors(thread, agents, [
+    "root",
+    "early",
+    "asked",
+    "first",
+  ]);
+  expect(closed.places.get("early")?.get(agent)).toBe("first");
+  expect(closed.places.get("asked")?.get(agent)).toBe("first");
+  expect([...closed.rows]).toEqual(["first"]);
+  // Open, `nested` is below `early` but above `asked`, whose work never
+  // shows above it.
+  const open = workAnchors(thread, agents, [
+    "root",
+    "early",
+    "nested",
+    "asked",
+    "first",
+  ]);
+  expect(open.places.get("early")?.get(agent)).toBe("nested");
+  expect(open.places.get("asked")?.get(agent)).toBe("first");
+  // With no message of the agent's shown below the request, there is no
+  // place and the work stays under it, whether or not the branch is open.
+  const only = thread.filter((row) => row.id !== "first");
+  for (const displayed of [
+    ["root", "early", "nested", "asked"],
+    ["root", "early", "asked"],
+  ]) {
+    const placed = workAnchors(only, agents, displayed);
+    expect(placed.after.get("asked")).toEqual([agent]);
+    expect(placed.places.has("asked")).toBe(false);
+  }
 });
 
 it("binds an agent update to the request it claims only when that is a loaded human request in its conversation", () => {
@@ -557,4 +646,76 @@ it("keeps one live owner when a membership note splits an agent's activity", () 
     live: [],
     followed: ["first", "second"],
   });
+});
+
+it("binds each agent row to the first local run that published it, among many", () => {
+  const message = (
+    id: string,
+    authorId: string,
+    createdAt: number,
+  ): ChannelMessage =>
+    ({
+      id,
+      channelId: "channel",
+      authorId,
+      audience: "everyone",
+      content: id,
+      createdAt,
+      mentions: [],
+      participants: [],
+      attachments: [],
+      reactions: [],
+      replyCount: 0,
+    }) as unknown as ChannelMessage;
+  const count = 600;
+  const rows: ChannelMessage[] = [];
+  const local: Record<string, unknown>[] = [];
+  const request = (i: number) => `request-${i}`;
+  for (let i = 0; i < count; i++) {
+    rows.push(message(request(i), "person", 2 * i));
+    rows.push(message(`reply-${i}`, agent, 2 * i + 1));
+  }
+  // Each reply was published by the run for the request after the one it
+  // follows. A run of another agent or channel that lists it earlier, and a
+  // later run that lists it again, must not take it over.
+  for (let i = 0; i < count; i++) {
+    const published = [`reply-${i}`];
+    local.push(
+      { agent: "other", channelId: "channel", messageId: "decoy", published },
+      { agent, channelId: "elsewhere", messageId: "decoy", published },
+      {
+        agent,
+        channelId: "channel",
+        messageId: request((i + 1) % count),
+        published,
+      },
+      { agent, channelId: "channel", messageId: "late", published },
+    );
+  }
+  const snapshot = {
+    status: "listening",
+    records: [],
+    turns: [],
+    local: publishStable(
+      local.map(({ published, ...work }) => ({
+        scope: "scope",
+        state: "ended",
+        startedAt: 0,
+        ...work,
+        publishedMessageIds: published,
+      })),
+    ),
+    typing: [],
+    trimmed: 0,
+  } as unknown as Parameters<typeof activityPresentation>[1];
+  const { representedAgents } = activityPresentation(
+    rows,
+    snapshot,
+    new Set([agent]),
+  );
+  expect([...representedAgents.keys()].sort()).toEqual(
+    Array.from({ length: count }, (_, i) => request(i)).sort(),
+  );
+  for (const agents of representedAgents.values())
+    expect(agents).toEqual([agent]);
 });

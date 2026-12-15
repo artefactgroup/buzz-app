@@ -39,6 +39,9 @@ type Props = {
   open: boolean | undefined;
   onOpenChange: ((open: boolean) => void) | undefined;
   onFloatingChange: ((floating: boolean) => void) | undefined;
+  /** A new value closes the aside if it floats, as when a sheet opens under
+   * it. */
+  closeFloating?: number | undefined;
   children: ReactNode;
 };
 
@@ -55,6 +58,7 @@ export function WorkspaceRow({
   open: controlled,
   onOpenChange,
   onFloatingChange,
+  closeFloating,
   children,
 }: Props) {
   const row = useRef<HTMLDivElement>(null);
@@ -101,6 +105,13 @@ export function WorkspaceRow({
     wasDocked.current = placedDocked;
     transition(placedDocked);
   }, [placedDocked]);
+
+  const closedFloating = useRef(closeFloating);
+  useLayoutEffect(() => {
+    if (closedFloating.current === closeFloating) return;
+    closedFloating.current = closeFloating;
+    if (floating) change(false);
+  }, [closeFloating, floating]);
 
   // Only a page opening the floating aside moves focus into it, not a row
   // narrowing under an open aside it is about to close.

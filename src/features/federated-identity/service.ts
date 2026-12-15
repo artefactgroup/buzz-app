@@ -56,7 +56,8 @@ export type SignInEnding = Readonly<{
     | "ended-by-server"
     | "signed-out"
     | "already-ended"
-    | "not-confirmed";
+    | "not-confirmed"
+    | "unusable";
   /** The failure code that came with it, such as `network-timeout`. */
   failure: string | null;
 }>;
@@ -66,6 +67,8 @@ export type SignInOptions = Readonly<{
   signup?: boolean;
   /** Ask for credentials over the browser's session: after Use a different account. */
   forceLogin?: boolean;
+  /** Fresh CLI login bound to one identity action. Not supported in DPoP mode. */
+  nostrIdentityActionId?: string;
 }>;
 export type AuthenticatedRequest = Readonly<{
   path: string;
@@ -87,7 +90,7 @@ export type AuthenticatedRequest = Readonly<{
   }>;
   /** With the session of this community's sign-in server (`forCommunity`)
    * instead of the build's Builderlab; native allows only the bundled
-   * Builderlab plugin, and never with `apps`. */
+   * Builderlab and Webhooks plugins, and never with `apps`. */
   relay?: string;
 }>;
 export interface FederatedIdentity {
@@ -237,6 +240,9 @@ export class FederatedIdentityService
     return this.operation("federated_identity_sign_in", {
       signup: options?.signup === true,
       forceLogin: options?.forceLogin === true,
+      ...(options?.nostrIdentityActionId
+        ? { nostrIdentityActionId: options.nostrIdentityActionId }
+        : {}),
     });
   }
   signOut(options?: { revision?: string }) {
@@ -477,6 +483,52 @@ class CommunitySession implements FederatedIdentity {
       new Error("Authenticated requests use the Builderlab session"),
     );
   }
+}
+
+/** Wait for the event stream to admit an IPC sign-in result before using its revision. */
+export function waitForSignInSnapshot(
+  identity: Pick<FederatedIdentity, "snapshot"> &
+    Partial<Pick<FederatedIdentity, "subscribe">>,
+  session: SessionSnapshot,
+  earlier: readonly string[],
+  signal?: AbortSignal,
+): Promise<SessionSnapshot> {
+  return new Promise((resolve, reject) => {
+    let done = false;
+    let stop = () => {};
+    const finish = (value?: SessionSnapshot) => {
+      if (done) return;
+      done = true;
+      stop();
+      signal?.removeEventListener("abort", check);
+      if (value) resolve(value);
+      else reject(new Error("Sign-in was canceled or replaced. Try again."));
+    };
+    function check() {
+      if (done) return;
+      if (signal?.aborted) {
+        finish();
+        return;
+      }
+      const now = identity.snapshot();
+      if (now.revision === session.revision) {
+        finish(now.status === "signed-in" ? now : undefined);
+      } else if (
+        now.status !== "signing-in" &&
+        !earlier.includes(now.revision)
+      ) {
+        finish();
+      }
+    }
+    if (identity.subscribe) stop = identity.subscribe(check);
+    if (done) {
+      stop();
+      return;
+    }
+    signal?.addEventListener("abort", check, { once: true });
+    check();
+    if (!done && !identity.subscribe) finish();
+  });
 }
 
 /** `onSignedIn` for every sign-in server but the build's Builderlab. */

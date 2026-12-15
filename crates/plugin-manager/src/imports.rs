@@ -46,11 +46,21 @@ pub struct Preview {
     pub warnings: Vec<String>,
 }
 
+/// An update must replace the exact unsigned URL installation the user reviewed.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ReviewedUrlUpdate {
+    pub id: String,
+    pub installed: UrlSource,
+    pub sha256: String,
+}
+
 pub struct PreparedImport {
     pub preview: Preview,
     folder_root: Option<PathBuf>,
     git_source: Option<GitSource>,
     url_source: Option<UrlSource>,
+    reviewed_url_update: Option<ReviewedUrlUpdate>,
     artifacts: BTreeMap<String, Release>,
     unbuilt: Vec<(String, Option<String>, String)>,
 }
@@ -69,6 +79,7 @@ impl PreparedImport {
             folder_root,
             git_source: None,
             url_source: None,
+            reviewed_url_update: None,
             artifacts: BTreeMap::new(),
             unbuilt: vec![],
         })
@@ -148,11 +159,88 @@ impl PreparedImport {
         if token != self.preview.token {
             return Err("This import preview expired. Choose the source again.".into());
         }
+        if let Some(review) = &self.reviewed_url_update {
+            let target = self.reviewed_url_target(review)?;
+            self.install_if(
+                manager,
+                path,
+                |registry| {
+                    self.check_url_baseline(manager, registry, target, review)?;
+                    Ok(Some(false)) // Preserve enabled and update-check choices.
+                },
+                || Ok(()),
+            )?;
+            return manager.catalog();
+        }
         let release = self
             .artifacts
             .get(path)
             .ok_or("Choose a listed plugin folder")?;
         manager.install_artifact(release, self.source(path)?)
+    }
+    /// Bind an update-only precondition to this preview token. A successful
+    /// preview is not permission to install and does not reserve a registry row.
+    pub fn review_url_update(
+        mut self,
+        manager: &Manager,
+        review: ReviewedUrlUpdate,
+    ) -> Result<Self> {
+        let target = self.reviewed_url_target(&review)?;
+        self.preview.candidates[0]
+            .manifest
+            .check_buzz_version(manager.buzz_version)?;
+        manager.trust().check(None, crate::trust::own_publisher)?;
+        let _lock = manager.lock()?;
+        self.check_url_baseline(manager, &manager.read()?, target, &review)?;
+        self.reviewed_url_update = Some(review);
+        Ok(self)
+    }
+    fn reviewed_url_target(&self, review: &ReviewedUrlUpdate) -> Result<&UrlSource> {
+        let [candidate] = self.preview.candidates.as_slice() else {
+            return Err("The download isn't the plugin update you selected.".into());
+        };
+        self.url_source
+            .as_ref()
+            .filter(|target| {
+                candidate.manifest.id == review.id
+                    && candidate.path == "."
+                    && candidate.publisher.is_none()
+                    && target.sha256 == review.sha256
+                    && candidate.revision == review.sha256
+                    && review.installed.sha256 != review.sha256
+            })
+            .ok_or_else(|| "The download isn't the plugin update you selected.".into())
+    }
+    fn check_url_baseline(
+        &self,
+        manager: &Manager,
+        registry: &crate::Registry,
+        target: &UrlSource,
+        review: &ReviewedUrlUpdate,
+    ) -> Result<()> {
+        let Some(old) = registry.installed.get(&review.id) else {
+            return Err("This plugin is no longer installed. Check for updates again.".into());
+        };
+        if old.current != review.installed.sha256
+            || !matches!(&old.current_source, Some(InstallSource::Url(source)) if source == &review.installed)
+        {
+            return Err("The installed plugin changed. Check for updates again.".into());
+        }
+        if old.current_signature.is_some() {
+            return Err("This download is unsigned and can't replace a signed plugin.".into());
+        }
+        // Advisory entries are recommendations, not restrictions. An effective
+        // automatic pin wins over a different release, including a changed policy.
+        if manager.managed_entry(&review.id).is_some_and(|entry| {
+            entry.update == crate::managed::Update::Automatic
+                && !matches!(entry.source, crate::managed::ManagedSource::Url { url, sha256 }
+                    if url == target.url && sha256 == target.sha256)
+        }) {
+            return Err(
+                "The managed policy pins a different version. Review it in Manage plugins.".into(),
+            );
+        }
+        Ok(())
     }
     /// Installs the plugin at `path` only if `check` allows it under the registry
     /// lock; see `Manager::install_artifact_if`.
@@ -1668,6 +1756,97 @@ mod tests {
                 .find(|p| p.manifest.id == "example.url")
                 .and_then(|p| p.update_source.clone()),
             plugin.update_source
+        );
+    }
+
+    #[test]
+    fn a_reviewed_url_update_cannot_replace_or_recreate_a_changed_installation() {
+        let home = tempfile::tempdir().unwrap();
+        let manager = Manager::open(Some(home.path().into()), "test", false)
+            .unwrap()
+            .with_buzz_version("1.0.0");
+        let id = "example.url";
+        let prepare = |url: &str, code: &str, min_version: &str| {
+            let bytes = crate::artifact_from_text(
+                &format!(r#"{{"id":"{id}","name":"Example URL","apiVersion":1,"minBuzzVersion":"{min_version}"}}"#),
+                code.into(),
+            ).unwrap();
+            let digest = hash(&bytes);
+            prepare_url(url, &digest, bytes).unwrap()
+        };
+        let first = prepare(
+            "https://cdn.example.com/old.json",
+            "export function apply() {}",
+            "1.0.0",
+        );
+        let other_source = prepare(
+            "https://mirror.example.com/old.json",
+            "export function apply() {}",
+            "1.0.0",
+        );
+        let install_first = || first.install(&manager, &first.preview.token, ".").unwrap();
+        let find = || {
+            manager
+                .catalog()
+                .unwrap()
+                .plugins
+                .into_iter()
+                .find(|p| p.manifest.id == id)
+        };
+        let next = |min_version| {
+            prepare(
+                "https://cdn.example.com/next.json",
+                "export const revision = 2",
+                min_version,
+            )
+        };
+        let for_review = |min_version| {
+            let prepared = next(min_version);
+            let target = prepared.url_source.as_ref().unwrap().sha256.clone();
+            prepared.review_url_update(
+                &manager,
+                ReviewedUrlUpdate {
+                    id: id.into(),
+                    installed: first.url_source.clone().unwrap(),
+                    sha256: target,
+                },
+            )
+        };
+        install_first();
+        assert!(for_review("1.1.0")
+            .err()
+            .unwrap()
+            .contains("needs Buzz 1.1.0"));
+        let reviewed = for_review("1.0.0").unwrap();
+        let apply = || reviewed.install(&manager, &reviewed.preview.token, ".");
+        other_source
+            .install(&manager, &other_source.preview.token, ".")
+            .unwrap();
+        assert!(apply().err().unwrap().contains("installed plugin changed"));
+        assert_eq!(
+            find().unwrap().update_source,
+            other_source.source(".").unwrap()
+        );
+
+        manager.change("remove", id).unwrap();
+        assert!(apply().err().unwrap().contains("no longer installed"));
+        assert!(find().is_none());
+        install_first();
+        manager.change("enable", id).unwrap();
+        assert!(reviewed
+            .install(&manager, &first.preview.token, ".")
+            .is_err());
+        apply().unwrap();
+        let updated = find().unwrap();
+        assert!(updated.enabled);
+        assert_eq!(updated.revision, reviewed.preview.candidates[0].revision);
+        assert_eq!(
+            updated.previous,
+            Some(first.preview.candidates[0].revision.clone())
+        );
+        assert!(
+            apply().is_err(),
+            "an update review only applies to its original revision"
         );
     }
 

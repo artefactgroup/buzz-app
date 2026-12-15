@@ -156,13 +156,18 @@ export function turnInput(
   note?: string,
   /** A plugin's wake, whose section takes the place of `event`'s. */
   wake?: ConversationWake,
-  /** The names shown beside the event author's pubkey, when known. */
-  names?: AuthorNames,
+  /** The agent's owner, and the names shown beside a pubkey when known. */
+  people?: Readonly<{
+    owner?: string | undefined;
+    names?: ((pubkey: string) => AuthorNames | undefined) | undefined;
+  }>,
 ) {
   const section = steering
     ? "new-message-arrived-while-you-were-working"
     : "buzz-event";
-  const body = wake ? wakeSection(wake) : eventBody(event, names);
+  const body = wake
+    ? wakeSection(wake)
+    : eventBody(event, people?.names?.(event.pubkey), people);
   const replyTo = conversation.sourceRoot ? conversation.root : rootOf(event);
   const routing = conversation.topLevel
     ? { posting: "top-level" }

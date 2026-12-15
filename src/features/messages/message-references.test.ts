@@ -1,4 +1,5 @@
 import { expect, it } from "vitest";
+import { publishStable } from "../../shared/freeze-array.ts";
 import { messageReferences } from "./message-references";
 import { channelLinkLabel } from "./ReferenceText";
 
@@ -66,4 +67,45 @@ it("resolves channel labels from the receiving community's channel list", () => 
   ).toBe("design");
   expect(channelLinkLabel("buzz://channel/design", channels)).toBe("#design");
   expect(channelLinkLabel("buzz://channel/unknown", channels)).toBeUndefined();
+});
+it("finds channels named with spaces, punctuation and shared prefixes in a large directory", () => {
+  const crowd = Array.from({ length: 5000 }, (_, i) => ({
+    id: `crowd-${i}`,
+    name: `team-${i}-room`,
+  }));
+  const named = [
+    { id: "plain", name: "design" },
+    { id: "longer", name: "design team" },
+    { id: "dots", name: "v1.2 (beta)" },
+    { id: "accent", name: "café ☕" },
+    { id: "hash", name: "c#sharp" },
+    { id: "dupe-a", name: "ops" },
+    { id: "dupe-b", name: "ops" },
+    { id: "gone", name: "old", archived: true },
+  ];
+  const directory = publishStable([...crowd, ...named]);
+  const text =
+    "Ping #design team, then #v1.2 (beta), #café ☕ and #c#sharp, not #old or #team-4999-roomy. See #team-4998-room. #ops";
+  const refs = messageReferences(text, [], new Map(), directory, []);
+  // `#ops` names two channels, so it is ambiguous and left plain.
+  expect(refs.map(({ label, id }) => ({ label, id }))).toEqual([
+    { label: "#design team", id: "longer" },
+    { label: "#v1.2 (beta)", id: "dots" },
+    { label: "#café ☕", id: "accent" },
+    { label: "#c#sharp", id: "hash" },
+    { label: "#team-4998-room", id: "crowd-4998" },
+  ]);
+  // Unstable arrays are never cached across in-place mutations.
+  const mutable = [{ id: "first", name: "alpha" }];
+  expect(
+    messageReferences("See #alpha #beta", [], new Map(), mutable, []).map(
+      (r) => r.id,
+    ),
+  ).toEqual(["first"]);
+  mutable.push({ id: "second", name: "beta" });
+  expect(
+    messageReferences("See #alpha #beta", [], new Map(), mutable, []).map(
+      (r) => r.id,
+    ),
+  ).toEqual(["first", "second"]);
 });

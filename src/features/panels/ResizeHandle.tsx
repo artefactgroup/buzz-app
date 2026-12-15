@@ -101,8 +101,6 @@ export function ResizeHandle({
       drag.current = undefined;
       handle.current?.removeAttribute("data-resizing");
       delete document.documentElement.dataset.sidebarResizing;
-      document.documentElement.style.removeProperty("cursor");
-      document.body.style.removeProperty("user-select");
     },
     [move, nextWidth, property],
   );
@@ -196,9 +194,10 @@ export function ResizeHandle({
         window.addEventListener("pointercancel", finish);
         window.addEventListener("blur", finish);
         event.currentTarget.setAttribute("data-resizing", "");
+        // The handle's cursor covers the first pixels and the drag overlay the
+        // rest. Inline cursor or user-select on html/body restyles every element
+        // on press and release.
         document.documentElement.dataset.sidebarResizing = "true";
-        document.documentElement.style.cursor = "ew-resize";
-        document.body.style.userSelect = "none";
       }}
     />
   );

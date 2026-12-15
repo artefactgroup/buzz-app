@@ -736,7 +736,7 @@ it("prepares a channel's status images with its avatars", async () => {
     {
       viewer: bob.pubkey,
       relayAuthor: relay.pubkey,
-      media: (url) => `https://media.test/?url=${encodeURIComponent(url)}`,
+      media: (url, size) => `${size}:${url}`,
       async query(filters) {
         const kinds = filters.flatMap((filter) => filter.kinds ?? []);
         if (kinds.includes(39002))
@@ -764,9 +764,7 @@ it("prepares a channel's status images with its avatars", async () => {
       expect(statuses.snapshot().get(alice.pubkey)?.emojiUrl).toBe(beeUrl),
     );
     channels.prepare?.("c");
-    expect(created).toContain(
-      `https://media.test/?url=${encodeURIComponent(beeUrl)}`,
-    );
+    expect(created).toContain(`emoji:${beeUrl}`);
   } finally {
     owner.dispose();
     vi.unstubAllGlobals();

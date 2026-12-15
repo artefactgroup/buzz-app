@@ -16,7 +16,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use crate::federated_identity::{
-    agent::{Admission, AgentTokens, Stamp},
+    agent::{Admission, AgentTokens, RelinkFailure, Stamp},
     assertion,
 };
 
@@ -109,6 +109,54 @@ impl AppAgentHost {
     pub(crate) fn agents(&self) -> Result<AppAgents, String> {
         self.agents.clone()
     }
+    /// Local custody only. Hosted/foreign/deleted rows never enter approval UI.
+    pub(crate) async fn identity_relink_candidates(
+        &self,
+        owner: &str,
+        server: &str,
+        session: &str,
+    ) -> Result<Vec<(AppAgent, bool)>, String> {
+        let agents = self.agents.clone()?;
+        let rows = blocking(move || agents.list()).await?;
+        let mut candidates = Vec::new();
+        for row in rows {
+            if row.owner != owner
+                || row.deleted
+                || row.deleting
+                || row.joining
+                || candidates
+                    .iter()
+                    .any(|(agent, _): &(AppAgent, bool)| agent.pubkey == row.pubkey)
+            {
+                continue;
+            }
+            if let Some(stopped) = self.tokens.relink_candidate(&row, server, session).await? {
+                candidates.push((row, stopped));
+            }
+        }
+        Ok(candidates)
+    }
+
+    pub(crate) async fn relink_identity_agent(
+        &self,
+        row: AppAgent,
+        server: &str,
+        session: &str,
+    ) -> Result<(), RelinkFailure> {
+        let current = self
+            .agent(row.pubkey.clone(), row.relay.clone())
+            .await
+            .map_err(|_| RelinkFailure::Changed)?;
+        if current.owner != row.owner || current.auth != row.auth || current.deleting {
+            return Err(RelinkFailure::Changed);
+        }
+        let (agent, key) = self
+            .key(current)
+            .await
+            .map_err(|_| RelinkFailure::Storage)?;
+        self.tokens.relink(&agent, &key, server, session).await
+    }
+
     fn removals(&self) -> std::sync::MutexGuard<'_, Removals> {
         self.removals
             .lock()
@@ -1340,7 +1388,7 @@ async fn upload(
 ) -> Result<Value, String> {
     use base64::Engine;
     use sha2::{Digest, Sha256};
-    let sha256 = format!("{:x}", Sha256::digest(&bytes));
+    let sha256 = hex::encode(Sha256::digest(&bytes));
     let auth = serde_json::to_vec(&agent.upload_auth(key, &sha256)?)
         .map_err(|_| "Could not authorize upload")?;
     let response = attach(client()?.put(agent.upload_url()), evidence)
@@ -1521,7 +1569,7 @@ async fn save_media_admitted(
             image.extend_from_slice(&chunk);
         }
     }
-    agent.verify_media_hash(url, &format!("{:x}", hash.finalize()))?;
+    agent.verify_media_hash(url, &hex::encode(hash.finalize()))?;
     // The blob's own name, so the same media is saved once; with an extension
     // from its type when the URL gives none.
     let mut name = url.rsplit('/').next().unwrap_or_default().to_owned();
@@ -1995,14 +2043,13 @@ mod tests {
 
     /// The owner's NIP-OA tag for `agent`, from a fixed owner key.
     fn attestation(agent: &str) -> Vec<String> {
-        use secp256k1::{Keypair, Secp256k1, SecretKey};
+        use secp256k1::{schnorr, Keypair, SecretKey};
         use sha2::{Digest, Sha256};
-        let secp = Secp256k1::new();
         let mut bytes = [0; 32];
         bytes[31] = 2;
-        let pair = Keypair::from_secret_key(&secp, &SecretKey::from_byte_array(bytes).unwrap());
+        let pair = Keypair::from_secret_key(&SecretKey::from_secret_bytes(bytes).unwrap());
         let digest = Sha256::digest(format!("nostr:agent-auth:{agent}:"));
-        let sig = secp.sign_schnorr_no_aux_rand(&digest, &pair);
+        let sig = schnorr::sign_no_aux_rand(&digest, &pair);
         vec![
             "auth".into(),
             pair.x_only_public_key().0.to_string(),
@@ -2407,7 +2454,7 @@ mod tests {
         let key = Secret::generate().unwrap();
         let dir = tempfile::tempdir().unwrap();
         let video: &'static [u8] = b"\0\0\0\x18ftypmp42 not really a video";
-        let sha = format!("{:x}", Sha256::digest(video));
+        let sha = hex::encode(Sha256::digest(video));
         let path = format!("/media/{sha}");
         let (origin, response) = media_response("video/mp4", video, &path).await;
         let agent = agent_at(origin.clone(), &key);
@@ -2427,7 +2474,7 @@ mod tests {
         assert_eq!(std::fs::read(&file).unwrap(), video);
 
         let image: &'static [u8] = b"\x89PNG\r\n\x1a\n pixels";
-        let sha = format!("{:x}", Sha256::digest(image));
+        let sha = hex::encode(Sha256::digest(image));
         let path = format!("/media/{sha}.png");
         let (origin, response) = media_response("image/png; charset=binary", image, &path).await;
         let saved = save_media(
@@ -2644,7 +2691,7 @@ mod tests {
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let origin = format!("http://{}", listener.local_addr().unwrap());
             let body = b"held media";
-            let url = format!("{origin}/media/{:x}", Sha256::digest(body));
+            let url = format!("{origin}/media/{}", hex::encode(Sha256::digest(body)));
             let (release, released) = tokio::sync::oneshot::channel();
             let server = tokio::spawn(async move {
                 let (mut socket, _) = listener.accept().await.unwrap();

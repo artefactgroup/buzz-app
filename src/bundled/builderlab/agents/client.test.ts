@@ -618,6 +618,30 @@ it("asks Builderlab to cancel the agent's turn in one conversation by its commun
     }),
   );
 });
+it("reads an agent's attention by its community host, and shows none when Builderlab refuses the account", async () => {
+  const h = await fixture();
+  vi.mocked(h.host.request).mockResolvedValue(
+    response({ shown: true, objects: [] }),
+  );
+  await expect(
+    h.client.attention(remoteAgent, turn.community, h.signal),
+  ).resolves.toEqual({ shown: true, attention: {}, skipped: {}, timers: {} });
+  expect(h.host.request).toHaveBeenCalledWith(
+    expect.objectContaining({
+      url: "https://builderlab.example/api/goose/v3/beekeeper/get-agent-attention",
+      body: JSON.stringify({
+        agent_id: row.agent_id,
+        community: "agent.example:4443",
+      }),
+    }),
+  );
+  for (const status of [401, 403, 404]) {
+    vi.mocked(h.host.request).mockResolvedValue(response({}, status));
+    await expect(
+      h.client.attention(remoteAgent, turn.community, h.signal),
+    ).resolves.toEqual({ shown: false });
+  }
+});
 it.each([
   [1, true],
   ["CANCEL_AGENT_TURN_STATUS_CANCELLING", true],

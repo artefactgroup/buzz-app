@@ -47,6 +47,7 @@ export type MarkdownCapabilities = Readonly<{
   /** Routes links through `MessageLink`; without it links open externally. */
   openLink?: ((url: string) => boolean) | undefined;
   session?: RelaySession | undefined;
+  scope?: string | undefined;
   /** Enables HTTPS images, using the session for authenticated relay media. */
   images?: MarkdownImageOptions | undefined;
   /** Plugin code-block renderers; without them blocks stay plain. */
@@ -58,6 +59,7 @@ export type MarkdownCapabilities = Readonly<{
 type LinkCapabilities = Readonly<{
   openLink?: ((url: string) => boolean) | undefined;
   session?: RelaySession | undefined;
+  scope?: string | undefined;
 }>;
 type CodeCapabilities = Readonly<{
   codeBlocks?: ContributionReader<CodeBlockRenderer> | undefined;
@@ -165,7 +167,7 @@ export function MarkdownTable({
  * focused link or a plugin block; what changes per render is read here. */
 export const sharedComponents: Components = {
   a: function SharedLink({ href, children }) {
-    const { openLink, session } = useContext(LinkCapabilitiesContext);
+    const { openLink, session, scope } = useContext(LinkCapabilitiesContext);
     const showImages = useContext(ImageCapabilitiesContext) !== undefined;
     if (!href) return children;
     if (!openLink)
@@ -183,6 +185,7 @@ export const sharedComponents: Components = {
         label={raw ? undefined : label}
         registry={undefined}
         session={session}
+        scope={scope}
         onOpenLink={openLink}
       >
         {raw ? undefined : children}
@@ -348,14 +351,15 @@ export function MarkdownDocument({
   });
   const openLink = capabilities?.openLink;
   const session = capabilities?.session;
+  const scope = capabilities?.scope;
   const codeBlocks = capabilities?.codeBlocks;
   const copy = capabilities?.copy;
   const showImages = capabilities?.images !== undefined;
   const imageSession = capabilities?.images?.session;
   const hideDirect = capabilities?.images?.hideDirect;
   const linkCaps = useMemo<LinkCapabilities>(
-    () => ({ openLink, session }),
-    [openLink, session],
+    () => ({ openLink, session, scope }),
+    [openLink, session, scope],
   );
   const codeCaps = useMemo<CodeCapabilities>(
     () => ({ codeBlocks, copy }),

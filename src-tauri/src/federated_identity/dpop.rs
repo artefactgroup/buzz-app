@@ -289,11 +289,6 @@ pub(super) fn retire_stored(handle: &str, mode: DpopMode) -> Result<(), &'static
     }
     delete_key(handle, mode)
 }
-/// No key can have been created here, so none is stored.
-#[cfg(not(target_os = "macos"))]
-pub(super) fn retire_stored(_: &str, _: DpopMode) -> Result<(), &'static str> {
-    Ok(())
-}
 impl Drop for DeviceKey {
     /// Best effort for a key no stored record adopted. On an async runtime the
     /// deletion goes to the blocking pool, so a drop never stalls a worker.

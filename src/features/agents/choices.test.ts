@@ -2,11 +2,7 @@ import { expect, it } from "vitest";
 import { createLocalAgents } from "./local";
 import { localAgentsFixture } from "./local-testing";
 import { createAgentLibrary } from "./library";
-import {
-  canMessageAgent,
-  createAgentChoices,
-  templateAgentChoices,
-} from "./choices";
+import { createAgentChoices, templateAgentChoices } from "./choices";
 import type { IdentityArchiveSnapshot } from "../relay/identity-archives";
 
 const viewer = "aa".repeat(32);
@@ -55,21 +51,21 @@ it("allows hosted DMs only with current owned source evidence, without local man
       execution: "remote",
     },
   ]);
-  expect(choices.snapshot().selectable.filter(canMessageAgent)).toHaveLength(1);
+  expect(choices.snapshot().selectable).toHaveLength(1);
   expect(choices.snapshot().templates.identities).toEqual([]);
   archived.push(agent.pubkey);
   await archives.refresh();
-  expect(choices.snapshot().identities.filter(canMessageAgent)).toHaveLength(2);
-  expect(choices.snapshot().selectable.filter(canMessageAgent)).toEqual([]);
+  expect(choices.snapshot().identities).toHaveLength(2);
+  expect(choices.snapshot().selectable).toEqual([]);
   archived.pop();
   await archives.refresh();
-  expect(choices.snapshot().selectable.filter(canMessageAgent)).toHaveLength(1);
+  expect(choices.snapshot().selectable).toHaveLength(1);
   source.set({ status: "error", error: "Cannot read agents" });
-  expect(choices.snapshot().identities.filter(canMessageAgent)).toEqual([]);
+  expect(choices.snapshot().identities).toEqual([]);
   source.set({ status: "ready", hosted: [] });
   expect(choices.snapshot().identities).toEqual([]);
   source.set({ hosted: [agent] });
-  expect(choices.snapshot().identities.filter(canMessageAgent)).toHaveLength(1);
+  expect(choices.snapshot().identities).toHaveLength(1);
   lifetime.abort();
   expect(choices.snapshot().identities).toEqual([]);
 });

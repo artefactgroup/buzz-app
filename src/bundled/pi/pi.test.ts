@@ -249,6 +249,45 @@ it("cancels a gateway check when the host cancels that request", async () => {
   await vi.waitFor(() => expect(signals[1]?.aborted).toBe(true));
 });
 
+it("asks a sign-in's questions and shows its steps, and cancels it", async () => {
+  const finished = deferred<object>();
+  const host = fakeHost({ "sign-in": () => finished.promise });
+  const pi = new Pi(() => host.spawn, handlers());
+  const controller = new AbortController();
+  const notify = vi.fn();
+  const prompt = vi.fn(async () => "https://ws.example.com");
+  const signedIn = pi.signIn("databricks", {
+    signal: controller.signal,
+    notify,
+    prompt,
+  });
+  await vi.waitFor(() => expect(host.requests("sign-in")).toHaveLength(1));
+  const [request] = host.requests("sign-in");
+  const id = request?.params.id;
+  expect(request?.params).toEqual({ provider: "databricks", id });
+  const process = host.processes[0];
+  const question = { type: "text", message: "Databricks workspace URL" };
+  await expect(
+    process?.tool({ id, prompt: question }, "sign-in"),
+  ).resolves.toEqual({ id: "h1", result: "https://ws.example.com" });
+  expect(prompt).toHaveBeenCalledWith(question, expect.any(AbortSignal));
+  const event = { type: "auth_url", url: "https://ws.example.com/login" };
+  await process?.tool({ id, event }, "sign-in");
+  expect(notify).toHaveBeenCalledWith(event);
+  controller.abort();
+  await vi.waitFor(() =>
+    expect(host.requests("cancel-sign-in")).toEqual([
+      expect.objectContaining({ params: { id } }),
+    ]),
+  );
+  finished.resolve({});
+  await signedIn;
+  // An ended sign-in answers nothing.
+  await expect(
+    process?.tool({ id, prompt: question }, "sign-in"),
+  ).resolves.toHaveProperty("error", "That sign-in has ended");
+});
+
 it("closes the host's stdin to stop it, and refuses requests after", async () => {
   const host = fakeHost();
   const pi = new Pi(() => host.spawn, handlers());

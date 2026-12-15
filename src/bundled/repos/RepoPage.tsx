@@ -17,6 +17,7 @@ import type {
 import type { NavigationScope } from "../../features/navigation/targets";
 import {
   buzzLinkTarget,
+  buzzOpenUrl,
   isBuzzLink,
 } from "../../features/navigation/buzz-links";
 import { useRelayConnection, useChannelList } from "../../features/relay/react";
@@ -375,7 +376,9 @@ function Destination({
               : detail.entity.name}
           </h1>
         </div>
-        {route && <CopyLink route={route} />}
+        {route && (
+          <CopyLink route={route} communityOrigin={scope.communityOrigin} />
+        )}
       </header>
       {detail.item && (
         <Button variant="link" onClick={() => go(base)}>
@@ -625,8 +628,16 @@ function GitContent({
     </>
   );
 }
-function CopyLink({ route }: { route: EntityRoute }) {
+function CopyLink({
+  route,
+  communityOrigin,
+}: {
+  route: EntityRoute;
+  communityOrigin?: string | undefined;
+}) {
   const [status, setStatus] = useState("");
+  const buzz = entityHref(route);
+  const link = buzzOpenUrl(buzz, communityOrigin) ?? buzz;
   return (
     <div>
       <IconButton
@@ -635,7 +646,7 @@ function CopyLink({ route }: { route: EntityRoute }) {
         title="Copy link"
         icon={<CopyIcon size={18} />}
         onClick={() =>
-          void writeClipboardText(entityHref(route)).then(
+          void writeClipboardText(link).then(
             () => setStatus("Link copied"),
             () => setStatus("Could not copy link"),
           )
@@ -666,7 +677,7 @@ const COMPONENTS: Components = {
         target="_blank"
         rel="noopener noreferrer"
         onClick={(event) => {
-          if (links && href && isBuzzLink(href)) {
+          if (links && href && isBuzzLink(href, links.scope.communityOrigin)) {
             event.preventDefault();
             const target = buzzLinkTarget(href, links.scope);
             if (target) void links.open(target);

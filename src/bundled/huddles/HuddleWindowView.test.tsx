@@ -1,12 +1,15 @@
 // @vitest-environment jsdom
 import "@testing-library/jest-dom/vitest";
-import { cleanup, render, screen } from "@testing-library/react";
-import { afterEach, expect, it, vi } from "vitest";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, assert, beforeAll, expect, it, vi } from "vitest";
 import { stubAvatarBrowserApis } from "../../features/agents/avatar-testing";
 import type { HuddleView } from "../../features/huddle/window";
 import { HuddleWindowView } from "./HuddleWindowView";
 
 stubAvatarBrowserApis();
+beforeAll(() => {
+  Element.prototype.scrollIntoView = vi.fn();
+});
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
@@ -123,4 +126,60 @@ it("starts normally, listens while you talk, thinks, and pulses like a human", (
     if (level === 0) expect(scale()).toBe("1");
     expect(scale()).toBe(scale("human"));
   }
+});
+
+it("canonicalizes same-community HTTPS /open/ links to buzz:// before IPC openLink and ignores other origins", () => {
+  const origin = "https://community.example";
+  const event = "a".repeat(64);
+  const sameCommunity = `${origin}/open/message?channel=alpha&id=${event}`;
+  const otherCommunity = `https://other.example/open/message?channel=alpha&id=${event}`;
+  const act = vi.fn();
+  const view: HuddleView = {
+    id: "call",
+    title: "Huddle",
+    phase: "connected",
+    muted: false,
+    level: 0,
+    dark: false,
+    participants: [],
+    discussion: {
+      communityOrigin: origin,
+      version: 1,
+      historyLimited: false,
+      status: "ready",
+      writable: true,
+      sending: false,
+      sent: 0,
+      hasMore: false,
+      rows: [
+        {
+          id: "msg",
+          authorId: "b".repeat(64),
+          channelId: "room",
+          attachments: [],
+          author: "Alex",
+          picture: null,
+          text: `${sameCommunity} and ${otherCommunity}`,
+          time: 1,
+          delivery: "seen",
+        },
+      ],
+    },
+  };
+  render(<HuddleWindowView view={view} act={act} />);
+  const links = screen.getAllByRole("link");
+  const sameLink = links.find((a) => a.getAttribute("href") === sameCommunity);
+  const otherLink = links.find(
+    (a) => a.getAttribute("href") === otherCommunity,
+  );
+  assert.exists(sameLink);
+  assert.exists(otherLink);
+  fireEvent.click(sameLink);
+  expect(act).toHaveBeenCalledWith(
+    "openLink",
+    `buzz://message?channel=alpha&id=${event}`,
+  );
+  act.mockClear();
+  fireEvent.click(otherLink);
+  expect(act).not.toHaveBeenCalledWith("openLink", expect.anything());
 });

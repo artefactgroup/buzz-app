@@ -1,12 +1,10 @@
-import type { EventData } from "./events";
-
 const HEX64 = /^[0-9a-f]{64}$/;
 
 /** The signer's claim, in a signed `["relayed-from", <agent>, <source chat>?]`
  * tag, that another agent wrote this text and the signer relayed it. One
  * well-formed claim, or none: conflicting claims name no one. */
 export function relayedFromClaim(
-  event: Pick<EventData, "kind" | "tags">,
+  event: Readonly<{ kind: number; tags: readonly (readonly string[])[] }>,
 ): { agent: string; channelId?: string } | undefined {
   if (event.kind !== 9) return undefined;
   if (claimed.has(event.tags)) return claimed.get(event.tags);

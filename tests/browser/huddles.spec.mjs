@@ -611,7 +611,9 @@ test("active chat has a split Huddle menu for members and a join-path link", asy
   ).toBeVisible();
   expect(
     await page.evaluate(() => document.documentElement.dataset.copiedLink),
-  ).toBe("buzz://channel/00000000-0000-4000-8000-000000000001");
+  ).toBe(
+    "https://fixture.example/open/channel/00000000-0000-4000-8000-000000000001",
+  );
   await page.getByRole("menuitem", { name: "Add someone" }).click();
   await expect(
     page.getByRole("dialog", { name: "Huddle members" }),

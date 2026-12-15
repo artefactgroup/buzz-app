@@ -247,6 +247,34 @@ export function parseDraftView(
   }
 }
 
+/** The scopes, one per community and viewer, that keep a composer draft key
+ * on this device; `listDraftViews` says which of them hold real drafts. */
+export function listDraftScopes(): readonly string[] {
+  const prefix = "buzz-view.v1:";
+  const scopes = new Set<string>();
+  try {
+    for (let i = 0; i < localStorage.length; i++) {
+      const storageKey = localStorage.key(i);
+      if (!storageKey?.startsWith(prefix)) continue;
+      try {
+        const pair: unknown = JSON.parse(storageKey.slice(prefix.length));
+        if (
+          Array.isArray(pair) &&
+          typeof pair[0] === "string" &&
+          typeof pair[1] === "string" &&
+          listedDraftKey(pair[1])
+        )
+          scopes.add(pair[0]);
+      } catch {
+        /* Not a view key. */
+      }
+    }
+  } catch {
+    /* Storage unavailable. */
+  }
+  return [...scopes];
+}
+
 /** Snapshot of a viewer's existing composer drafts, never other view coordinates. */
 export function listDraftViews(
   scope: string,

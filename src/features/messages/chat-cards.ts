@@ -177,10 +177,12 @@ export function separateChatCards(
 export function chatLinkIds(
   content: string,
   channels: readonly ReferenceChannel[],
+  communityOrigin?: string,
 ): string[] {
   if (
     content.length > MAX_MARKDOWN_LENGTH ||
-    !/buzz:/i.test(content) ||
+    (!/buzz:/i.test(content) &&
+      !(communityOrigin && content.includes("/open/"))) ||
     content.includes("||")
   )
     return [];
@@ -188,7 +190,7 @@ export function chatLinkIds(
   if (scan.tooDeep) return [];
   const ids = new Set<string>();
   const add = (url: string | undefined) => {
-    const target = url && parseBuzzLink(url);
+    const target = url && parseBuzzLink(url, communityOrigin);
     if (
       target &&
       target.format === "legacy" &&

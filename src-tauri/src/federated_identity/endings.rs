@@ -1,7 +1,8 @@
 //! Why each recent sign-in ended, and when, so Settings can say what
 //! happened instead of only asking the person to sign in again. Each entry
-//! holds a reason code, a failure code and a time. Never an email, a token,
-//! or anything else from the session.
+//! holds a reason code, a failure code and a time, and, for a saved sign-in
+//! that couldn't be used, the random id this device gave its saved record.
+//! Never an email, a token, or anything else from the session.
 //!
 //! Every Buzz copy on a profile shares the list. Each change reads the list
 //! on disk, adds to it and replaces it under a lock the other copies take
@@ -49,6 +50,12 @@ pub(crate) enum Reason {
     /// A saved sign-in could not be checked (network, clock or storage); it
     /// was kept, and checked again.
     NotConfirmed,
+    /// A saved sign-in can't be used here: its device key is missing, it was
+    /// saved for another way of signing in than the server's now (with or
+    /// without a device key), or the server keeps refusing this device's
+    /// proof. It stays saved until a new sign-in replaces it, so it is not
+    /// listed again while its entry is kept (`Ending::record`).
+    Unusable,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -59,6 +66,44 @@ pub(crate) struct Ending {
     pub(crate) reason: Reason,
     /// The failure code that came with it, when one did.
     pub(crate) failure: Option<String>,
+    /// For `Unusable`: the saved record's revision, a random id made on this
+    /// device, so other copies and later launches don't list it again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) record: Option<String>,
+}
+
+impl Ending {
+    /// An ending at `at` (Unix seconds); none for a time out of range.
+    fn at(at: i64, reason: Reason, failure: Option<&str>) -> Option<Self> {
+        Some(Self {
+            at: chrono::DateTime::from_timestamp(at, 0)?
+                .to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+            reason,
+            failure: failure.map(Into::into),
+            record: None,
+        })
+    }
+
+    /// That the saved sign-in whose record has revision `record` couldn't
+    /// be used at `at`, for `failure`.
+    pub(super) fn unusable(at: i64, failure: &str, record: &str) -> Option<Self> {
+        let ending = Self::at(at, Reason::Unusable, Some(failure))?;
+        let record = Some(record.into());
+        Some(Self { record, ..ending })
+    }
+
+    /// Whether it is one this version saves: a real time, a failure that is
+    /// a code and a record that is a revision.
+    fn is_valid(&self) -> bool {
+        chrono::DateTime::parse_from_rfc3339(&self.at).is_ok()
+            && self.failure.as_ref().is_none_or(|code| {
+                code.len() <= 64 && code.bytes().all(|b| b.is_ascii_lowercase() || b == b'-')
+            })
+            && self
+                .record
+                .as_ref()
+                .is_none_or(|record| uuid::Uuid::parse_str(record).is_ok())
+    }
 }
 
 /// The endings saved at `path`; none when it is missing or unreadable.
@@ -100,12 +145,7 @@ fn known(entries: &[serde_json::Value]) -> Vec<Ending> {
         .iter()
         .filter_map(|entry| serde_json::from_value(entry.clone()).ok())
         .collect();
-    endings.retain(|ending| {
-        chrono::DateTime::parse_from_rfc3339(&ending.at).is_ok()
-            && ending.failure.as_ref().is_none_or(|code| {
-                code.len() <= 64 && code.bytes().all(|b| b.is_ascii_lowercase() || b == b'-')
-            })
-    });
+    endings.retain(Ending::is_valid);
     keep_newest(&mut endings);
     endings
 }
@@ -124,19 +164,21 @@ pub(super) fn push(
     reason: Reason,
     failure: Option<&str>,
 ) {
-    let Some(at) = chrono::DateTime::from_timestamp(at, 0) else {
-        return;
-    };
-    let ending = Ending {
-        at: at.to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
-        reason,
-        failure: failure.map(Into::into),
-    };
+    if let Some(ending) = Ending::at(at, reason, failure) {
+        add(endings, path, ending);
+    }
+}
+
+/// Adds `ending` as `push` adds one. A saved sign-in that couldn't be used
+/// (`Ending::unusable`) stays saved, so every copy and every launch finds it
+/// again: it is listed once, and not added again while an entry for its
+/// record is kept.
+pub(super) fn add(endings: &mut Vec<Ending>, path: Option<&Path>, ending: Ending) {
     let saved = path.map(|path| save(path, ending.clone()));
     match saved {
         Some(Ok(saved)) => *endings = saved,
         failed => {
-            if still_unconfirmed(endings.last(), &ending) {
+            if repeats(endings.last(), endings, &ending) {
                 return;
             }
             if failed.is_some() {
@@ -152,7 +194,8 @@ pub(super) fn push(
 /// A check that couldn't finish right after another saved one, by any copy
 /// or before a restart and whatever held either up, is not added: a run of
 /// them is one entry, from its first, until another ending is saved or a
-/// day has passed since that entry (`RUN`).
+/// day has passed since that entry (`RUN`). Nor is a saved sign-in that
+/// couldn't be used whose record is listed already.
 /// The new list is written beside it and renamed over it, so a reader sees
 /// the old list or the new one, never part of either.
 fn save(path: &Path, ending: Ending) -> std::io::Result<Vec<Ending>> {
@@ -170,7 +213,7 @@ fn save(path: &Path, ending: Ending) -> std::io::Result<Vec<Ending>> {
     let newest = entries
         .last()
         .and_then(|entry| serde_json::from_value::<Ending>(entry.clone()).ok());
-    if still_unconfirmed(newest.as_ref(), &ending) {
+    if repeats(newest.as_ref(), &known(&entries), &ending) {
         return Ok(known(&entries));
     }
     entries.push(serde_json::to_value(ending).map_err(std::io::Error::other)?);
@@ -182,6 +225,19 @@ fn save(path: &Path, ending: Ending) -> std::io::Result<Vec<Ending>> {
     file.sync_all()?;
     std::fs::rename(&next, path)?;
     Ok(known(&entries))
+}
+
+/// Whether `next` is listed already in `listed`, whose last entry is
+/// `newest`: as part of a run of checks that couldn't finish, or as the
+/// saved sign-in that couldn't be used.
+fn repeats(newest: Option<&Ending>, listed: &[Ending], next: &Ending) -> bool {
+    still_unconfirmed(newest, next) || record_listed(listed, next)
+}
+
+/// Whether `next` is a saved sign-in that couldn't be used and `listed`
+/// already has an entry for its record.
+fn record_listed(listed: &[Ending], next: &Ending) -> bool {
+    next.record.is_some() && listed.iter().any(|ending| ending.record == next.record)
 }
 
 /// Whether `next` is a check that couldn't finish and `newest`, the last
@@ -202,7 +258,7 @@ fn seconds(ending: &Ending) -> Option<i64> {
 
 /// The `saved` list as this copy shows it: with the entries of `shown`
 /// newer than every saved one, which this copy couldn't save, or saved
-/// after `saved` was read.
+/// after `saved` was read; but not one for a record another copy listed.
 pub(super) fn with_unsaved(mut saved: Vec<Ending>, shown: &[Ending]) -> Vec<Ending> {
     // The latest time, not the last entry's: a clock set back saves an
     // older time last.
@@ -211,7 +267,12 @@ pub(super) fn with_unsaved(mut saved: Vec<Ending>, shown: &[Ending]) -> Vec<Endi
         .map(|ending| ending.at.clone())
         .max()
         .unwrap_or_default();
-    saved.extend(shown.iter().filter(|ending| ending.at > newest).cloned());
+    let unsaved: Vec<_> = shown
+        .iter()
+        .filter(|ending| ending.at > newest && !record_listed(&saved, ending))
+        .cloned()
+        .collect();
+    saved.extend(unsaved);
     keep_newest(&mut saved);
     saved
 }
@@ -250,6 +311,7 @@ mod tests {
             at: at.into(),
             reason: Reason::NotConfirmed,
             failure: None,
+            record: None,
         };
         let saved = vec![
             ending("2026-12-07T10:00:00Z"),
@@ -320,6 +382,7 @@ mod tests {
             at: "1970-01-01T00:00:01Z".into(),
             reason: Reason::NotConfirmed,
             failure: Some("network-unavailable".into()),
+            record: None,
         }];
         assert_eq!(restarted, saved);
         assert_eq!(load(Some(&path)), saved);
@@ -381,18 +444,76 @@ mod tests {
         }
     }
 
+    /// A saved sign-in that can't be used stays saved, so every copy and
+    /// every launch finds it again, whatever else is listed meanwhile: it
+    /// is one entry, saved or not. The next saved sign-in has its own.
+    #[test]
+    fn a_saved_sign_in_that_cannot_be_used_is_one_entry() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("not-a-folder");
+        std::fs::write(&file, b"").unwrap();
+        let unsaved = file.join("account.endings");
+        let saved = dir.path().join("account.endings");
+        let [first, second] = [(); 2].map(|()| uuid::Uuid::new_v4().to_string());
+        for path in [Some(saved.as_path()), Some(unsaved.as_path()), None] {
+            let unusable = |endings: &mut Vec<Ending>, at, failure, record: &str| {
+                add(
+                    endings,
+                    path,
+                    Ending::unusable(at, failure, record).unwrap(),
+                );
+            };
+            let [mut copy, mut other] = [(); 2].map(|()| load(path));
+            unusable(&mut copy, 1, "device-key-unavailable", &first);
+            unusable(&mut other, 2, "device-key-unavailable", &first);
+            push(
+                &mut copy,
+                path,
+                3,
+                Reason::NotConfirmed,
+                Some("storage-busy"),
+            );
+            // A restart reads the saved list; unsaved, this copy carries on.
+            let saved_list = path == Some(saved.as_path());
+            let mut restarted = if saved_list { load(path) } else { copy };
+            unusable(&mut restarted, 4, "dpop-refused", &first);
+            unusable(&mut restarted, 5, "dpop-refused", &second);
+            let listed: Vec<_> = restarted
+                .iter()
+                .map(|ending| (ending.reason, ending.record.as_deref()))
+                .collect();
+            let expected = [
+                (Reason::Unusable, Some(first.as_str())),
+                (Reason::NotConfirmed, None),
+                (Reason::Unusable, Some(second.as_str())),
+            ];
+            assert_eq!(listed, expected, "{path:?}");
+        }
+    }
+
+    /// A copy that couldn't save its entry for a saved sign-in that can't be
+    /// used shows it once, after another copy listed it.
+    #[test]
+    fn an_unsaved_entry_for_a_listed_record_is_shown_once() {
+        let record = uuid::Uuid::new_v4().to_string();
+        let listed = vec![Ending::unusable(1, "dpop-refused", &record).unwrap()];
+        let unsaved = [Ending::unusable(2, "dpop-refused", &record).unwrap()];
+        assert_eq!(with_unsaved(listed.clone(), &unsaved), listed);
+    }
+
     #[test]
     fn ignores_a_file_that_is_not_ours() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("account.endings");
         std::fs::write(&path, b"{\"token\":\"x\"}").unwrap();
         assert!(load(Some(&path)).is_empty());
-        std::fs::write(
-            &path,
-            br#"[{"at":"2026-01-01T00:00:00Z","reason":"expired","failure":"Not A Code"}]"#,
-        )
-        .unwrap();
-        assert!(load(Some(&path)).is_empty());
+        for entry in [
+            r#"{"at":"2026-01-01T00:00:00Z","reason":"expired","failure":"Not A Code"}"#,
+            r#"{"at":"2026-01-01T00:00:00Z","reason":"unusable","failure":null,"record":"x"}"#,
+        ] {
+            std::fs::write(&path, format!("[{entry}]")).unwrap();
+            assert!(load(Some(&path)).is_empty(), "{entry}");
+        }
         assert!(load(None).is_empty());
     }
 
@@ -423,6 +544,7 @@ mod tests {
             at: at.into(),
             reason,
             failure: failure.map(Into::into),
+            record: None,
         };
         let kept = vec![
             known("2026-01-01T00:00:00Z", Reason::SignedOut, None),

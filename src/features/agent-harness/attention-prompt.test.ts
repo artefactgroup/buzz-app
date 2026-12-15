@@ -77,6 +77,38 @@ it("shows a watch's event as escaped data that cannot close its section", () => 
   expect(prompt).not.toContain("f".repeat(128));
   expect(prompt).not.toContain("9".repeat(128));
   expect(prompt).not.toContain('"ms"');
+  // The owner's message relaying another agent's text says whose it is.
+  const relayed = {
+    ...event,
+    tags: [["relayed-from", "b".repeat(64), "chan"]],
+  };
+  const from = `"relayed_from":{"pubkey":"${"b".repeat(64)}"}`;
+  expect(prompt).not.toContain("relayed_from");
+  expect(
+    watchPrompt({
+      id: "asks",
+      interest: "ops",
+      event: relayed,
+      owner: event.pubkey,
+    }),
+  ).toContain(from);
+  expect(
+    catchUpPrompt({
+      id: "asks",
+      interest: "ops",
+      events: [{ event: relayed }],
+      skipped: false,
+      owner: event.pubkey,
+    }),
+  ).toContain(from);
+  expect(
+    watchPrompt({
+      id: "asks",
+      interest: "ops",
+      event: relayed,
+      owner: "c".repeat(64),
+    }),
+  ).not.toContain("relayed_from");
 });
 
 it("tells a watch's turn what Jev answered, or why it did not answer", () => {

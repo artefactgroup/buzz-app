@@ -4,10 +4,10 @@ use crate::federated_identity::FederatedIdentity;
 use crate::identity::{EventTemplate, IdentityHost};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use buzz_agent_controller::AppAgents;
-use hmac::{Hmac, Mac};
+use hmac::{Hmac, KeyInit, Mac};
 use nostr::key::{PublicKey as NostrPublicKey, SecretKey as NostrSecretKey};
 use nostr::nips::nip44::{self, v2::ConversationKey};
-use secp256k1::{schnorr::Signature, Keypair, Secp256k1, XOnlyPublicKey};
+use secp256k1::{schnorr, schnorr::Signature, Keypair, XOnlyPublicKey};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -18,14 +18,10 @@ fn key(value: &str) -> bool {
     value.len() == 64 && value.bytes().all(|b| HEX.as_bytes().contains(&b))
 }
 fn signature(secret: &[u8; 32], text: &str) -> Result<String> {
-    let secp = Secp256k1::signing_only();
     let pair = Keypair::from_secret_key(
-        &secp,
-        &secp256k1::SecretKey::from_byte_array(*secret).map_err(|_| "Invalid identity")?,
+        &secp256k1::SecretKey::from_secret_bytes(*secret).map_err(|_| "Invalid identity")?,
     );
-    Ok(secp
-        .sign_schnorr_no_aux_rand(&Sha256::digest(text), &pair)
-        .to_string())
+    Ok(schnorr::sign_no_aux_rand(&Sha256::digest(text), &pair).to_string())
 }
 fn relay(community: &str) -> Result<String> {
     let mut url = origin(community)?;
@@ -83,9 +79,9 @@ pub(crate) async fn relay_agent_log_proof(
             || target.pubkey == viewer
             || target.id
                 != format!(
-                    "{}-{:x}",
+                    "{}-{}",
                     target.pubkey,
-                    Sha256::digest(expected.as_bytes())
+                    hex::encode(Sha256::digest(expected.as_bytes()))
                 )
             || target.nonce.len() != 36
             || target.nonce.bytes().enumerate().any(|(i, b)| {
@@ -153,8 +149,7 @@ pub(crate) fn verified(event: &AgentEvent) -> Result<()> {
         .sig
         .parse::<Signature>()
         .map_err(|_| "Invalid agent envelope")?;
-    Secp256k1::verification_only()
-        .verify_schnorr(&sig, &digest, &pubkey)
+    sig.verify(&digest, &pubkey)
         .map_err(|_| "Invalid agent envelope".into())
 }
 fn hex_digest(bytes: &[u8]) -> String {
@@ -519,15 +514,14 @@ pub(crate) async fn relay_agent_memories_read<R: tauri::Runtime>(
     else {
         return Err("Memory read cancelled".into());
     };
+    let _entry = super::ReadEntry(id);
     // Dropping the read stops its paging, and a running decode at its next
     // record.
-    let result = tokio::select! {
+    tokio::select! {
         biased;
         _ = cancelled => Err("Memory read cancelled".into()),
         result = read_agent_memories(&host, &fi, community, agent, slug, strong, on_page) => result,
-    };
-    super::read_cancels().finish(id);
-    result
+    }
 }
 
 /// Reads the listing; with `on_page`, each decoded page's new or changed
@@ -1210,11 +1204,8 @@ mod tests {
 
     fn fixture() -> ([u8; 32], String) {
         let secret = [1; 32];
-        let secp = Secp256k1::signing_only();
-        let pair = Keypair::from_secret_key(
-            &secp,
-            &secp256k1::SecretKey::from_byte_array(secret).unwrap(),
-        );
+        let pair =
+            Keypair::from_secret_key(&secp256k1::SecretKey::from_secret_bytes(secret).unwrap());
         (secret, pair.x_only_public_key().0.to_string())
     }
     fn signed_event(
@@ -1223,28 +1214,22 @@ mod tests {
         tags: Vec<Vec<String>>,
         content: String,
     ) -> AgentEvent {
-        let pair = Keypair::from_secret_key(
-            &Secp256k1::signing_only(),
-            &secp256k1::SecretKey::from_byte_array(*secret).unwrap(),
-        );
+        let pair =
+            Keypair::from_secret_key(&secp256k1::SecretKey::from_secret_bytes(*secret).unwrap());
         let pubkey = pair.x_only_public_key().0.to_string();
         let created_at = 1_700_000_000;
         let bytes =
             serde_json::to_vec(&json!([0, pubkey, created_at, kind, tags, content])).unwrap();
         let id = hex_digest(&Sha256::digest(bytes));
-        let pair = Keypair::from_secret_key(
-            &Secp256k1::signing_only(),
-            &secp256k1::SecretKey::from_byte_array(*secret).unwrap(),
-        );
-        let sig = Secp256k1::signing_only()
-            .sign_schnorr_no_aux_rand(
-                &Sha256::digest(
-                    serde_json::to_vec(&json!([0, pubkey, created_at, kind, tags, content]))
-                        .unwrap(),
-                ),
-                &pair,
-            )
-            .to_string();
+        let pair =
+            Keypair::from_secret_key(&secp256k1::SecretKey::from_secret_bytes(*secret).unwrap());
+        let sig = schnorr::sign_no_aux_rand(
+            &Sha256::digest(
+                serde_json::to_vec(&json!([0, pubkey, created_at, kind, tags, content])).unwrap(),
+            ),
+            &pair,
+        )
+        .to_string();
         AgentEvent {
             id,
             pubkey,
@@ -2256,13 +2241,9 @@ mod tests {
         .unwrap();
         let digest = Sha256::digest(bytes);
         event.id = hex_digest(&digest);
-        let pair = Keypair::from_secret_key(
-            &Secp256k1::signing_only(),
-            &secp256k1::SecretKey::from_byte_array(*secret).unwrap(),
-        );
-        event.sig = Secp256k1::signing_only()
-            .sign_schnorr_no_aux_rand(&digest, &pair)
-            .to_string();
+        let pair =
+            Keypair::from_secret_key(&secp256k1::SecretKey::from_secret_bytes(*secret).unwrap());
+        event.sig = schnorr::sign_no_aux_rand(&digest, &pair).to_string();
     }
 
     #[test]

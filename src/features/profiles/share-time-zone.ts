@@ -6,6 +6,7 @@ import {
   trackBackgroundProfileWrite,
 } from "../communities/profile-saves";
 import type { Communities, PersonalProfile } from "../communities/service";
+import { RefusalError } from "../relay/errors";
 import { newer, type EventData } from "../relay/events";
 import { profileTimeZone, sameTimeZone } from "./local-time";
 
@@ -41,161 +42,296 @@ function storeSettled() {
     localStorage.setItem(storageKey, JSON.stringify([...settledPairs()]));
   } catch {}
 }
-// The share in flight per pair; a replacement waits for it before checking.
-const running = new Map<string, Promise<boolean>>();
+// Each pair's background profile work, chained so that no two runs (nor a
+// run and a time zone update) interleave between their read and publish.
+const chains = new Map<string, Promise<unknown>>();
+function chained<T>(key: string, run: () => Promise<T>): Promise<T> {
+  const current = (chains.get(key) ?? Promise.resolve()).then(run, run);
+  const settled = current.catch(() => {});
+  chains.set(key, settled);
+  void settled.then(() => {
+    if (chains.get(key) === settled) chains.delete(key);
+  });
+  return current;
+}
+// Name syncs the writer refused this session, per kind:0 event and names.
+const refused = new Set<string>();
+// Pairs whose name was synced this session: one rename each, so a relay
+// whose verified names keep changing can't keep re-signing kind:0.
+const renamed = new Set<string>();
 
 type ProfileRead = ReturnType<typeof profileFromEvent>;
 
+/** The viewer's relay-verified names, from a checked verified profile. */
+export type VerifiedNames = Readonly<{
+  displayName: string;
+  fullName?: string;
+  username: string;
+}>;
+
+/** The name a profile synced to `verified` carries: what Settings shows. */
+export const verifiedProfileName = (verified: VerifiedNames) =>
+  verified.fullName ?? verified.displayName;
+
+/** Whether kind:0 carries the verified username as `name` and the verified
+ * name as `display_name`. */
+function carriesVerifiedName(
+  { name, display_name }: Record<string, unknown>,
+  verified: VerifiedNames,
+) {
+  return (
+    typeof name === "string" &&
+    typeof display_name === "string" &&
+    name.trim() === verified.username &&
+    display_name.trim() === verifiedProfileName(verified)
+  );
+}
+
+/** kind:0's `name`, when a write that doesn't edit names can hand it back to
+ * the writer as the handle unchanged. */
+export function keptHandle({ name }: Record<string, unknown>) {
+  return typeof name === "string" &&
+    name &&
+    name.length <= 100 &&
+    name === name.trim()
+    ? name
+    : undefined;
+}
+
 /** Whether the profile writer would leave the profile's other fields as they
- * are; it writes the display name over a different `name`. */
-function preserved({ exists, existing, profile }: ProfileRead) {
+ * are. Syncing, it writes both name fields; otherwise it writes the shown
+ * name as `display_name` and hands kind:0's `name` back as the handle. */
+function preserved(
+  { exists, existing, profile }: ProfileRead,
+  syncing = false,
+) {
   if (!exists) return false;
-  const name = profile.name.trim();
   const written: Record<string, unknown> = {
-    name,
-    display_name: name,
     picture: profile.picture,
     about: profile.about?.trim() ?? "",
   };
+  const name = profile.name.trim();
+  if (!syncing) {
+    written.display_name = name;
+    written.name = keptHandle(existing) ?? name;
+  }
   return (
-    !!name &&
+    (syncing || !!name) &&
     !Object.entries(written).some(
       ([field, value]) => field in existing && existing[field] !== value,
     )
   );
 }
 
-/** Whether a background write may add `tz`: the profile has no `tz` key and
- * keeps its other fields. */
-const shareable = (read: ProfileRead) =>
-  !("tz" in read.existing) && preserved(read);
-
-/** Shares the device zone once per launch per community. A fresh read of the
- * viewer's own profile triggers it; a strong read just before publishing is
- * what gets published, so a lagging read never reverts a newer profile.
- * Publishes only into an existing profile that has no `tz` key, only when the
- * profile writer would leave its other fields as they are (so a background
- * write never renames anyone), and never while a profile save is running or
- * after one started. Resolves whether it published; a failed read leaves the
- * next fresh read to try. */
-export function shareDeviceTimeZone(
-  options: Parameters<typeof attemptShare>[0],
-): Promise<boolean> {
-  const key = `${options.community}\n${options.viewer}`;
-  // A run abandoned mid-read releases the pair only when it settles, so the
-  // replacement checks after it.
-  const previous = running.get(key);
-  const current = (async () => {
-    await previous;
-    return attemptShare(options);
-  })();
-  running.set(key, current);
-  void current.finally(() => {
-    if (running.get(key) === current) running.delete(key);
-  });
-  return current;
+/** What a background write would change in `read`: the synced name, when
+ * kind:0 lacks the verified name and the sync wasn't refused, and the device
+ * zone, when the zone is still to be shared and the writer keeps every other
+ * field. */
+function plan(
+  read: ProfileRead,
+  zone: string | undefined,
+  verified: VerifiedNames | undefined,
+  allowed: (names: VerifiedNames) => boolean,
+) {
+  const synced =
+    verified &&
+    !carriesVerifiedName(read.existing, verified) &&
+    allowed(verified)
+      ? verified
+      : undefined;
+  const keeps = preserved(read, !!synced);
+  return {
+    synced,
+    keeps,
+    tz: !!zone && !("tz" in read.existing) && keeps,
+  };
 }
 
-async function attemptShare({
-  community,
-  viewer,
-  communities,
-  read,
-  inspect,
-  publish,
-  signal,
-  zone,
-}: {
-  community: string;
-  viewer: string;
-  /** The app's communities, whose profile saves this write stands aside for. */
-  communities: Communities;
-  /** The fresh background read that triggers the share. */
-  read: Promise<readonly EventData[]>;
-  /** A strong read of the viewer's profile, as `inspectProfile` returns. */
-  inspect(): Promise<ProfileRead>;
-  publish(
-    profile: PersonalProfile,
-    existing: Record<string, unknown>,
-  ): Promise<void>;
-  signal?: AbortSignal;
-  /** This device's zone, from `deviceTimeZone()`. */
-  zone: string | undefined;
-}): Promise<boolean> {
-  const key = `${community}\n${viewer}`;
-  const pairs = settledPairs();
-  if (pairs.has(key)) return false;
-  const saves = profileSaveGeneration(communities);
+/** Brings the viewer's own kind:0 in step with this device, once per trigger:
+ * a fresh read of the profile, a change to it, or the viewer's verified
+ * profile becoming checked. It syncs the name to the checked verified name
+ * and shares the device zone once per device per community, in one write.
+ * A strong read just before publishing is what gets published, so a lagging
+ * read never reverts a newer profile. It never creates a profile, never
+ * changes a field other than the names and `tz`, and stands aside while a
+ * profile save is running or after one started. Resolves whether it
+ * published; a failed read or publish leaves the next trigger to try. */
+export async function reconcileProfile(
+  options: Parameters<typeof attemptReconcile>[0],
+): Promise<boolean> {
+  const saves = profileSaveGeneration(options.communities);
+  // The trigger read stays off the chain, so a time zone update never waits
+  // for a background read.
   let events: readonly EventData[];
   try {
-    events = await read;
+    events = await options.read;
   } catch {
     return false;
   }
-  if (signal?.aborted || pairs.has(key)) return false;
-  pairs.add(key);
+  if (options.signal?.aborted) return false;
+  return chained(`${options.community}\n${options.viewer}`, () =>
+    attemptReconcile(options, events, saves),
+  );
+}
+
+async function attemptReconcile(
+  {
+    community,
+    viewer,
+    communities,
+    inspect,
+    publish,
+    signal,
+    zone,
+    verified = () => undefined,
+  }: {
+    community: string;
+    viewer: string;
+    /** The app's communities, whose profile saves this write stands aside for. */
+    communities: Communities;
+    /** The read of the viewer's profile that triggers the run. */
+    read: Promise<readonly EventData[]>;
+    /** A strong read of the viewer's profile, as `inspectProfile` returns. */
+    inspect(): Promise<ProfileRead>;
+    publish(
+      profile: PersonalProfile,
+      existing: Record<string, unknown>,
+      handle?: string,
+      after?: number,
+      protect?: boolean,
+    ): Promise<void>;
+    signal?: AbortSignal;
+    /** This device's zone, from `deviceTimeZone()`. */
+    zone: string | undefined;
+    /** The viewer's verified names, only while their verified profile is
+     * checked under the community's current authority. */
+    verified?: () => VerifiedNames | undefined;
+  },
+  events: readonly EventData[],
+  saves: ReturnType<typeof profileSaveGeneration>,
+): Promise<boolean> {
+  // A run queued behind another may already be unwanted.
+  if (signal?.aborted) return false;
+  const key = `${community}\n${viewer}`;
+  const pairs = settledPairs();
   let latest: EventData | undefined;
   for (const event of events)
     if (event.kind === 0 && event.pubkey === viewer)
       latest = newer(latest, event);
-  if (!latest || !zone) return false;
-  storeSettled();
+  const sharing = !pairs.has(key);
+  // Without a profile or a zone, settle only for this launch.
+  if (!latest || !zone) pairs.add(key);
+  const head = latest;
+  if (!head) return false;
+  const deviceZone = sharing ? zone : undefined;
+  const wanted = (current: ProfileRead) => {
+    const next = plan(
+      current,
+      deviceZone,
+      verified(),
+      (names) => !renamed.has(key) && !refused.has(refusal(names)),
+    );
+    return { ...next, sync: !!next.synced && next.keeps };
+  };
+  const refusal = (names: VerifiedNames) =>
+    `${head.id}\n${names.username}\n${verifiedProfileName(names)}`;
+  // The zone is settled on this device once kind:0 has a `tz` key, an
+  // opt-out included, or once it is shared. A profile without one that the
+  // writer cannot keep yet stays unsettled, so a later name sync can share it.
+  const settle = (read: ProfileRead) => {
+    if (!deviceZone || !("tz" in read.existing)) return;
+    pairs.add(key);
+    storeSettled();
+  };
+  let first: ReturnType<typeof wanted>;
   try {
-    if (!shareable(profileFromEvent(latest))) return false;
+    const read = profileFromEvent(head);
+    settle(read);
+    first = wanted(read);
   } catch {
     return false;
   }
+  if (!first.sync && !first.tz) return false;
   let current: ProfileRead;
   try {
     current = await inspect();
   } catch {
-    pairs.delete(key);
-    storeSettled();
     return false;
   }
-  if (signal?.aborted) {
-    pairs.delete(key);
-    storeSettled();
-    return false;
-  }
-  if (!shareable(current) || profileSavedSince(communities, saves))
-    return false;
+  if (signal?.aborted || profileSavedSince(communities, saves)) return false;
+  settle(current);
+  const next = wanted(current);
+  if (!next.sync && !next.tz) return false;
+  const synced = next.sync ? next.synced : undefined;
   try {
     const write = publish(
-      current.profile,
-      withDeviceTimeZone(current.existing, zone),
+      synced
+        ? { ...current.profile, name: verifiedProfileName(synced) }
+        : current.profile,
+      next.tz ? withDeviceTimeZone(current.existing, zone) : current.existing,
+      synced ? synced.username : keptHandle(current.existing),
+      current.signedAt,
+      // A synced name is this community's binding: keep it here, as any
+      // later write keeps a protected head protected.
+      !!synced || current.protected === true,
     );
     trackBackgroundProfileWrite(communities, write);
     await write;
+    // An accepted duplicate may be a write that lost: settle only what landed.
+    const landed = await inspect();
+    if (synced && !carriesVerifiedName(landed.existing, synced)) return false;
+    if (next.tz && landed.existing.tz !== zone) return false;
+    if (synced) renamed.add(key);
+    if (next.tz) {
+      pairs.add(key);
+      storeSettled();
+    }
     return true;
-  } catch {
-    // Unpublished: let the next fresh read try again.
-    pairs.delete(key);
-    storeSettled();
+  } catch (error) {
+    // Unpublished: a zone is left for the next trigger. A name the writer
+    // refused waits for the next session or a changed profile; one that
+    // failed in transit is tried again.
+    if (synced && error instanceof RefusalError) refused.add(refusal(synced));
     return false;
   }
 }
 
 /** Replaces the profile's saved zone with `zone` because its owner asked: a
  * strong read supplies what is published, and a second confirms it. A profile
- * that shares no zone, or already shares `zone`, is left alone.
- * Resolves whether it published. Throws when the zone was not saved: the
- * writer would change another field, or a profile save is running. */
-export async function updateTimeZone({
+ * that shares no zone, or already shares `zone`, is left alone. It runs on
+ * the same chain as `reconcileProfile` for the pair, so neither overwrites
+ * the other. Resolves whether it published. Throws when the zone was not
+ * saved: the writer would change another field, or a profile save is
+ * running. */
+export function updateTimeZone(
+  options: Parameters<typeof attemptUpdate>[0],
+): Promise<boolean> {
+  if (!profileTimeZone(options.zone))
+    return Promise.reject(new Error("Not a time zone"));
+  return chained(`${options.community}\n${options.viewer}`, () =>
+    attemptUpdate(options),
+  );
+}
+
+async function attemptUpdate({
   communities,
   zone,
   inspect,
   publish,
 }: {
+  community: string;
+  viewer: string;
   communities: Communities;
   zone: string;
   inspect(): Promise<ProfileRead>;
   publish(
     profile: PersonalProfile,
     existing: Record<string, unknown>,
+    handle?: string,
+    after?: number,
+    protect?: boolean,
   ): Promise<void>;
 }): Promise<boolean> {
-  if (!profileTimeZone(zone)) throw new Error("Not a time zone");
   // A background write already handed to the writer would land after this.
   await backgroundProfileWrites(communities);
   const saves = profileSaveGeneration(communities);
@@ -204,7 +340,13 @@ export async function updateTimeZone({
   if (!saved || sameTimeZone(saved, zone)) return false;
   if (!preserved(current) || profileSavedSince(communities, saves))
     throw new Error("The profile cannot be updated from here");
-  const write = publish(current.profile, { ...current.existing, tz: zone });
+  const write = publish(
+    current.profile,
+    { ...current.existing, tz: zone },
+    keptHandle(current.existing),
+    current.signedAt,
+    current.protected === true,
+  );
   trackBackgroundProfileWrite(communities, write);
   await write;
   if ((await inspect()).existing.tz !== zone)
@@ -279,5 +421,7 @@ export function resetSharedTimeZones() {
   try {
     localStorage.removeItem(storageKey);
   } catch {}
-  running.clear();
+  chains.clear();
+  refused.clear();
+  renamed.clear();
 }

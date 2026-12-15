@@ -76,6 +76,25 @@ test("broker signing is limited to bounded channel messages and canonical direct
     }),
     false,
   );
+  const edit = (...extra) => ({
+    kind: 40003,
+    content: "hello",
+    created_at: message.created_at,
+    tags: [["h", "channel"], ["e", "a".repeat(64)], ...extra],
+  });
+  // An author edit may claim or withdraw a thread title, and nothing else.
+  assert.equal(validMessageTemplate(edit(["thread-title", "1"])), true);
+  assert.equal(validMessageTemplate(edit(["thread-title", "0"])), true);
+  for (const extra of [
+    [["thread-title", "yes"]],
+    [["thread-title", "1", "extra"]],
+    [["thread-title"]],
+    [
+      ["thread-title", "1"],
+      ["thread-title", "0"],
+    ],
+  ])
+    assert.equal(validMessageTemplate(edit(...extra)), false);
   const reply = ["e", "a".repeat(64), "", "reply"];
   assert.equal(
     validMessageTemplate({ ...message, tags: [...message.tags, reply] }),

@@ -665,6 +665,55 @@ async fn launch_failure_cleans_up_but_cannot_cancel_a_replacement_after_reload()
 }
 
 #[tokio::test]
+async fn identity_action_callback_adds_native_state_and_a_loopback_redirect() {
+    let host = OAuthCallbackHost::default();
+    let mut opened = None;
+    let action = "00000000-0000-4000-8000-000000000001";
+    let attempt = host.begin_identity_action(
+        OWNER,
+        format!("https://identity.example/api/v1/auth/login?type=cli&nostr_identity_action_id={action}&code_challenge=fixture&code_challenge_method=S256"),
+        |url| { opened = Some(url::Url::parse(url).unwrap()); Ok(()) },
+        None,
+    ).unwrap();
+    let opened = opened.unwrap();
+    let query: std::collections::HashMap<_, _> = opened.query_pairs().into_owned().collect();
+    assert_eq!(
+        query.get("nostr_identity_action_id").map(String::as_str),
+        Some(action)
+    );
+    assert_eq!(query.get("redirect_uri"), Some(&attempt.callback_url));
+    assert!(!query.contains_key("return_to"));
+    let state = query.get("state").unwrap();
+    assert!(!state.is_empty());
+    let callback = url::Url::parse(&attempt.callback_url).unwrap();
+    let refused = send(
+        &callback,
+        &format!("{}?code=fixture-code&state=wrong", callback.path()),
+        "",
+    )
+    .await;
+    assert!(refused.starts_with("HTTP/1.1 400"));
+    let accepted = send(
+        &callback,
+        &format!("{}?code=fixture-code&state={state}", callback.path()),
+        "",
+    )
+    .await;
+    assert!(accepted.starts_with("HTTP/1.1 200"));
+    // Even after the callback task finishes, only its native owner can consume it.
+    assert!(host
+        .begin(OWNER, options("/other"), |_| panic!(
+            "retained callback was replaced"
+        ))
+        .is_err());
+    let received = host.wait(&attempt.id).await.unwrap();
+    assert!(received
+        .parameters
+        .iter()
+        .any(|(name, value)| name == "code" && value == "fixture-code"));
+}
+
+#[tokio::test]
 async fn federated_handoff_uses_return_to_without_legacy_oauth_fields_and_keeps_its_result() {
     let host = OAuthCallbackHost::default();
     let mut opened = None;

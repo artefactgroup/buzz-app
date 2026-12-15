@@ -8,8 +8,11 @@ import type { ChannelSummary } from "../../features/relay/contracts";
 import { SidebarActiveDialog } from "./SidebarActiveDialog";
 import { FadingLabel } from "./FadingLabel";
 import {
+  createContext,
+  useContext,
   useEffect,
   useId,
+  useMemo,
   useRef,
   useState,
   type DOMAttributes,
@@ -55,6 +58,14 @@ import { SidebarCardFrame } from "./SidebarCardFrame";
 import { SidebarSectionSubnav, useSidebarSubnav } from "./SidebarSectionSubnav";
 import styles from "./Channels.module.css";
 
+// Keep the trigger stable and build the latest actions only inside a mounted popup.
+const RenderSectionActions = createContext<() => ReactNode>(() => null);
+
+function SectionMenuContents() {
+  const renderActions = useContext(RenderSectionActions);
+  return renderActions();
+}
+
 export function SidebarSection({
   sectionKey,
   title,
@@ -84,6 +95,7 @@ export function SidebarSection({
   removalFocus,
   heightScope,
   iconView = false,
+  unpadded = false,
   rename,
   children,
 }: {
@@ -110,6 +122,8 @@ export function SidebarSection({
   heightScope?: string | undefined;
   /** Offer showing the card's rows as identity tiles instead of names. */
   iconView?: boolean;
+  /** Let the card's body sit flush against the left, right and bottom edges. */
+  unpadded?: boolean;
   createChannel?:
     | { available: boolean; open: (trigger: HTMLButtonElement) => void }
     | undefined;
@@ -228,9 +242,9 @@ export function SidebarSection({
     <SectionNameEditor title={title} save={rename.save} stop={rename.stop} />
   );
   const workspace = sectionKey.startsWith("group:");
-  const headingActions = (
-    <>
-      {showMenu && (
+  const menu = useMemo(
+    () =>
+      showMenu && (
         <MenuRoot
           open={menuOpen}
           onOpenChange={(next, { reason, event }) => {
@@ -266,6 +280,17 @@ export function SidebarSection({
             aria-label={`More actions for ${title}`}
             finalFocus={() => !closedWithPointerToggle.current}
           >
+            <SectionMenuContents />
+          </MenuPopup>
+        </MenuRoot>
+      ),
+    [inSubnav, menuOpen, showMenu, title, workspace],
+  );
+  const headingActions = (
+    <>
+      <RenderSectionActions
+        value={() => (
+          <>
             <SidebarViewMenuItems
               title={title}
               sort={sort}
@@ -357,9 +382,11 @@ export function SidebarSection({
                 </MenuItem>
               </>
             )}
-          </MenuPopup>
-        </MenuRoot>
-      )}
+          </>
+        )}
+      >
+        {menu}
+      </RenderSectionActions>
       {headerActions}
       {newMessage && (
         <IconButton
@@ -459,6 +486,7 @@ export function SidebarSection({
       dropEdge={dropEdge}
       dragging={dragging}
       menuOpen={menuOpen && !inSubnav}
+      unpadded={unpadded}
     >
       <NavigationSectionHeading
         disclosure
@@ -523,6 +551,7 @@ export function SidebarSection({
                   scope={heightScope}
                   card={sectionKey}
                   label={title}
+                  windowable={false}
                 >
                   {children}
                 </ResizableRows>
@@ -532,7 +561,12 @@ export function SidebarSection({
             </SidebarCardDisplayContext.Provider>
           </div>
         ) : heightScope ? (
-          <ResizableRows scope={heightScope} card={sectionKey} label={title}>
+          <ResizableRows
+            scope={heightScope}
+            card={sectionKey}
+            label={title}
+            windowable={sectionKey !== "solo"}
+          >
             {children}
           </ResizableRows>
         ) : (
@@ -566,11 +600,13 @@ function ResizableRows({
   scope,
   card,
   label,
+  windowable = false,
   children,
 }: {
   scope: string;
   card: string;
   label: string;
+  windowable?: boolean;
   children: ReactNode;
 }) {
   const [size, resize, toggle, tidy] = useSidebarCardSize(scope, card);
@@ -584,6 +620,7 @@ function ResizableRows({
       tidy={tidy}
       onSeeMore={subnav && ((opener) => subnav.show(card, opener))}
       away={subnav?.card === card}
+      windowable={windowable}
     >
       {children}
     </SidebarCardResize>

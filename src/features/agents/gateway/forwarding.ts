@@ -4,9 +4,12 @@
 // owns admission (`host_forward.rs`); this owns the caller's side of it:
 // pushing the revision, opening only while it is still the route's, and
 // sealing and closing. A route change pushes the new revision, which revokes
-// the generation natively, and ends its process. Nothing here waits on
-// readiness or re-reads a route to retry; only a native side that can't be
-// reached is tried again, briefly, at the same revision.
+// the generation natively, and ends its process. A route that moves on
+// before its generation opens, as one does while the app starts after a
+// reload, is read again, once readiness settles, and opened at its new
+// revision when it still enables the harness for the turn's binding: nothing
+// has spawned or been admitted yet, so nothing is replayed. A native side
+// that can't be reached is tried again, briefly, at the same revision.
 import {
   associateForward,
   closeForward,
@@ -37,7 +40,9 @@ import {
   type GatewayRoute,
   invalidateRoute,
   routeFor,
+  routeForTurn,
   subscribeRoute,
+  TURN_READINESS_WAIT_MS,
 } from "./route";
 
 /** A forwarding harness: the name it declares to the gateway (its
@@ -57,6 +62,9 @@ export type ForwardNative = Readonly<{
 }>;
 export type ForwardRoutes = Readonly<{
   routeFor(key: AgentKey): GatewayRoute;
+  /** The route once a readiness check in flight settles, or `wait` ends:
+   * for a turn whose route moved on before its generation opened. */
+  routeForTurn?(key: AgentKey, wait: AbortSignal): Promise<GatewayRoute>;
   subscribeRoute(key: AgentKey, listener: () => void): () => void;
   /** Drops `revision`'s access, as a gateway 401 or 403 says it ended. */
   invalidateRoute?(key: AgentKey, revision?: number): void;
@@ -120,11 +128,16 @@ const NATIVE: ForwardNative = {
 };
 const ROUTES: ForwardRoutes = {
   routeFor,
+  routeForTurn,
   subscribeRoute,
   invalidateRoute,
   excludes: excludesHarness,
 };
 const RETRY: ForwardRetry = { delays: [250, 1_000, 2_500] };
+/** How many times a turn's route may move on before its generation opens
+ * and still be opened at the new revision: a reload's startup moves it at
+ * most a few times, and a route that keeps moving fails the turn. */
+const MOVES = 2;
 /** Native route keys, short and opaque, for the page's life: a key is never
  * given to another agent, even by a later instance after a re-enable. */
 const KEYS = new Map<AgentKey, string>();
@@ -207,12 +220,81 @@ export class GatewayForwarding {
   }
 
   /** Opens the turn's generation for harness session `session` at `route`,
-   * the revision it was dispatched with. A failed preflight, a route that
-   * moved on, a refusal or a native error throw at once, before anything is
-   * spawned; only a local proxy that can't listen is tried again after each
-   * of the retry's delays while the route and `signal` hold. A generation
-   * opened after `signal` aborted is closed. */
+   * the revision it was dispatched with, or at the revision the route moved
+   * on to before it opened, when that still enables the harness for the
+   * turn's binding (`MOVES` times at most). A failed preflight, a refusal or
+   * a native error throw at once, before anything is spawned; only a local
+   * proxy that can't listen is tried again after each of the retry's delays
+   * while the route and `signal` hold. A generation opened after `signal`
+   * aborted is closed. */
   async open(
+    agent: AgentKey,
+    route: EligibleRoute,
+    turn: Readonly<{
+      binding: GatewayBinding;
+      context: TurnContext;
+      /** Waits out a reload of the agent's community in place and the
+       * access check its new session starts (`AgentHandle.settle`), before
+       * a route that moved on is read again. */
+      settle?: (signal: AbortSignal) => Promise<unknown>;
+    }>,
+    signal: AbortSignal,
+  ): Promise<Generation> {
+    for (let moves = 0; ; moves++) {
+      try {
+        return await this.openAt(agent, route, turn, signal);
+      } catch (error) {
+        if (
+          signal.aborted ||
+          moves >= MOVES ||
+          !(error instanceof Error && error.message === CHANGED)
+        )
+          throw error;
+        const next = await this.moved(agent, route, turn, signal);
+        if (!next) throw error;
+        route = next;
+      }
+    }
+  }
+
+  /** The route `route` moved on to, once a reload in place and any
+   * readiness check in flight settle, when it still enables the harness for
+   * the turn's binding; else undefined, and the turn fails as the route
+   * changed. */
+  private async moved(
+    agent: AgentKey,
+    route: EligibleRoute,
+    {
+      binding,
+      settle,
+    }: Readonly<{
+      binding: GatewayBinding;
+      settle?: (signal: AbortSignal) => Promise<unknown>;
+    }>,
+    signal: AbortSignal,
+  ): Promise<EligibleRoute | undefined> {
+    const { routeForTurn } = this.routes;
+    if (!routeForTurn) return;
+    // A reload in place clears the membership's session, so its route is
+    // pending with no check in flight until the new session is fed.
+    await settle?.(signal).catch(() => undefined);
+    signal.throwIfAborted();
+    const next = await routeForTurn(
+      agent,
+      AbortSignal.any([signal, AbortSignal.timeout(TURN_READINESS_WAIT_MS)]),
+    );
+    signal.throwIfAborted();
+    const { upstream } = this.harness;
+    return next.kind === "eligible" &&
+      next.revision !== route.revision &&
+      next.harnesses.includes(upstream) &&
+      this.routes.excludes?.(upstream) !== true &&
+      bindingAdmits(next, binding).ok
+      ? next
+      : undefined;
+  }
+
+  private async openAt(
     agent: AgentKey,
     route: EligibleRoute,
     turn: Readonly<{

@@ -1,0 +1,212 @@
+// @vitest-environment jsdom
+import type { Context } from "@deepseek-ai/cordis";
+import { expect, it, vi } from "vitest";
+import { setup } from "../agents/service-setup";
+import { bot, channel, event, viewer } from "../agents/service-testing";
+import type { Delivery } from "../agents/service";
+import { workspaceCanvas } from "../solo/workspace";
+import {
+  attachedCount,
+  instructionBlocks,
+  readInstructionBlocks,
+} from "./instruction-blocks";
+
+// What the composer shows must be what the agent's turn carries: the blocks
+// are compared with the prompt the harness kit builds for the same turn.
+// Harnesses built on `section()` carry these sections as they are; Codex
+// frames the same agent and team text its own way.
+it("lists the sections the agent's next turn carries", async () => {
+  const canvas = workspaceCanvas({
+    canvas: "## Notes\n\nKeep copy short and plain.",
+    folders: ["~/Projects/example-site"],
+  });
+  const f = await setup({
+    extend: ({ session }) => {
+      // A Solo chat its owner is creating reads the Canvas it starts with.
+      Object.assign(session.channelWrites, {
+        startingCanvas: (id: string) => (id === channel ? canvas : undefined),
+      });
+      Object.assign(session, {
+        profiles: { ensure: async () => {}, snapshot: () => new Map() },
+        names: { resolve: () => undefined },
+      });
+    },
+  });
+  f.memories.set(bot, "I am Honey. The pricing page refresh ships Friday.");
+  const list = f.session.channels.list();
+  vi.spyOn(f.session.channels, "list").mockReturnValue({
+    ...list,
+    channels: list.channels.map((row) =>
+      row.id === channel ? { ...row, channelType: "solo" } : row,
+    ),
+  });
+  await f.ctx
+    .extend({
+      pluginOwner: Object.freeze({ id: "example.tasks", revision: "one" }),
+    })
+    .plugin({
+      inject: ["agents"],
+      apply: (plugin: Context) => {
+        plugin.agents.addInstructions({
+          id: "report",
+          text: "Say who acts next when you finish a step.",
+        });
+        plugin.agents.addInstructions({
+          id: "other",
+          text: "Only for Juniper.",
+          when: (agent) => agent.name === "Juniper",
+        });
+      },
+    });
+  const agent = await f.service.create({
+    type: "example/echo",
+    name: "Honey",
+    config: { reply: "Answer in plain words." },
+  });
+  await f.service.saveTeam({
+    name: "Example Tasks",
+    instructions: "Review each other's pull requests.",
+    members: [bot],
+  });
+  await f.plugin.agents.setConversationInstructions(
+    agent.key,
+    { channelId: channel },
+    "This chat tracks the pricing page refresh.",
+  );
+
+  // The prompt a plugin harness builds with the kit for a mention there.
+  let prompt = "";
+  f.run.mockImplementationOnce(async (delivery: Delivery) => {
+    const { harness } = f.service;
+    const conversation = await harness.conversation(delivery, "thread");
+    if (!conversation) throw new Error("not admitted");
+    const instructions =
+      f.type.carry?.(delivery.config as never).instructions ?? "";
+    const system = await harness.systemPrompt(delivery, {
+      scope: "thread",
+      cwd: "/work",
+      instructions,
+      conversation,
+    });
+    const turn = await harness.turnPrompt(delivery, conversation);
+    prompt = `${system}\n\n${turn.text}`;
+  });
+  f.emit({
+    events: [
+      event("1", {
+        pubkey: viewer,
+        tags: [
+          ["h", channel],
+          ["p", bot],
+        ],
+      }),
+    ],
+    channelId: channel,
+  });
+  await vi.waitFor(() => expect(prompt).not.toBe(""));
+
+  const sources = f.service.instructionSources(bot, { channelId: channel });
+  if (!sources || sources === "remote")
+    throw new Error("no sources for a local agent");
+  const read = await readInstructionBlocks(sources);
+  expect(read.blocks.map((block) => block.kind)).toEqual([
+    "canvas",
+    "agent",
+    "team",
+    "memory",
+    "plugin",
+    "conversation",
+  ]);
+  for (const block of read.blocks) expect(prompt).toContain(block.section);
+  // Every standing instruction the turn carries is one of the blocks.
+  for (const tag of [
+    "workspace-canvas",
+    "agent-instructions",
+    "team",
+    "core-memory",
+    "plugin-instructions",
+    "owner-instructions",
+  ])
+    expect(prompt.match(new RegExp(`^<${tag}[ >]`, "gm"))?.length).toBe(
+      read.blocks.filter((block) => block.section.startsWith(`<${tag}`)).length,
+    );
+  expect(read.blocks).toContainEqual(
+    expect.objectContaining({ kind: "canvas", writer: "owner" }),
+  );
+  expect(read.blocks).toContainEqual(
+    expect.objectContaining({ kind: "conversation", plugin: "example" }),
+  );
+  expect(read.blocks).toContainEqual(
+    expect.objectContaining({ kind: "plugin", plugin: "example.tasks" }),
+  );
+  expect(attachedCount(read)).toBe(6);
+  // The base instructions the reveal shows are the turn's own.
+  expect(prompt).toContain(`<base>\n${read.composeBase()}\n</base>`);
+
+  // An agent that does not run here has no blocks to list.
+  expect(
+    f.service.instructionSources("e".repeat(64), { channelId: channel }),
+  ).toBeUndefined();
+});
+
+// The base and the conversation instructions follow the session the turn
+// runs in: an assigned folder's base, and a community agent's thread.
+it("follows a conversation's folder and a community agent's thread", async () => {
+  const root = "e".repeat(64);
+  const thread = { channelId: channel, root };
+  const f = await setup({ conversationFolders: true });
+  const agent = await f.service.create({ type: "example/echo", name: "Honey" });
+  await vi.waitFor(() => expect(f.native.claim).toHaveBeenCalled());
+  f.ctx.provide("host", {
+    resolveDirectory: async (path: string) => path.replace(/^~/, "/home/me"),
+  });
+  await f.plugin.agents.assignConversationFolder(agent.key, thread, "~/site");
+  const sources = f.service.instructionSources(bot, thread);
+  if (!sources || sources === "remote") throw new Error("no sources");
+  // As harnesses do, the conversation starts in its folder and the base
+  // names the agent's workspace. Runtimes pass the workspace resolved; the
+  // reader shows the settings spelling, which is allowed to differ, so this
+  // passes that spelling to compare the rest of the text.
+  const delivery = { agent: { ...agent, promptSections: undefined } };
+  const system = await f.service.harness.systemPrompt(delivery as never, {
+    scope: "thread",
+    cwd: "/home/me/site",
+    workspace: "~/echo",
+    instructions: "",
+    conversation: { channel, root, key: `${channel}/${root}` } as never,
+  });
+  const read = await readInstructionBlocks(sources);
+  expect(read.composeBase()).toContain("~/echo");
+  expect(system).toContain(`<base>\n${read.composeBase()}\n</base>`);
+
+  // A community session keeps conversation instructions per thread.
+  const g = await setup({
+    sessionControls: {
+      state: () => "idle",
+      run: async () => {},
+      scope: () => "community",
+    } as never,
+  });
+  const member = await g.service.create({
+    type: "example/echo",
+    name: "Juniper",
+  });
+  await g.plugin.agents.setConversationInstructions(
+    member.key,
+    thread,
+    "This thread tracks the example.org launch.",
+  );
+  const inThread = g.service.instructionSources(bot, thread);
+  const topLevel = g.service.instructionSources(bot, { channelId: channel });
+  if (!inThread || inThread === "remote" || !topLevel || topLevel === "remote")
+    throw new Error("no sources");
+  expect(instructionBlocks(inThread).blocks).toContainEqual(
+    expect.objectContaining({
+      kind: "conversation",
+      text: "This thread tracks the example.org launch.",
+    }),
+  );
+  expect(
+    instructionBlocks(topLevel).blocks.some((b) => b.kind === "conversation"),
+  ).toBe(false);
+});

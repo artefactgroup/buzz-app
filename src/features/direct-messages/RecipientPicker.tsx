@@ -2,10 +2,16 @@ import { Virtualizer } from "virtua";
 import { Popover } from "@base-ui/react/popover";
 import { memo, useEffect, useId, useMemo, useRef, useState } from "react";
 import { useAgentChoices } from "../agents/use-choices";
-import { agentUnavailable, canMessageAgent } from "../agents/choices";
+import { agentUnavailable } from "../agents/choices";
 import type { RelaySession } from "../relay/session";
 import { MatchedLabel } from "../search/MatchedLabel";
-import { exactName, matchPerson, peopleSearch } from "../search/person-match";
+import {
+  exactName,
+  matchPerson,
+  matchTier,
+  normalizeName,
+  peopleSearch,
+} from "../search/person-match";
 import {
   pickerText,
   readSearchUsage,
@@ -40,7 +46,20 @@ export type RecipientChannel = Readonly<{
   id: string;
   name: string;
   private?: boolean;
+  /** A conversation that is not a channel: named by its label, without `#`. */
+  kind?: "dm" | "solo";
 }>;
+/** How a destination reads: `#name` for a channel, its label otherwise. */
+export const destinationLabel = (channel: RecipientChannel) =>
+  channel.kind ? channel.name : `#${channel.name}`;
+const destinationKind = (channel: RecipientChannel) =>
+  channel.kind === "dm"
+    ? "Group DM"
+    : channel.kind === "solo"
+      ? "Solo chat"
+      : channel.private
+        ? "Private channel"
+        : "Channel";
 const noChannels: readonly RecipientChannel[] = [];
 const noExclusions: readonly string[] = [];
 const personKey = (pubkey: string) => `person:${pubkey}`;
@@ -115,7 +134,7 @@ export function RecipientPicker({
     key: query,
     settled: !directory.loading,
   });
-  const agents = useAgentChoices(session, false, true);
+  const agents = useAgentChoices(session, true, true);
   const removal = useChipRemoval();
   const atLimit = !!selectedChannel || selected.length >= maxRecipients;
   const needle = query.trim().toLowerCase();
@@ -145,19 +164,19 @@ export function RecipientPicker({
     identities,
     keys: peopleKeys,
   } = useMemo(() => {
-    const controlled = new Set(
-      agents.selectable.filter(canMessageAgent).map((agent) => agent.pubkey),
-    );
+    const controlled = new Set(agents.selectable.map((agent) => agent.pubkey));
     const relationships = peopleRelationships(channels, controlled);
+    // Folded once per search: filtering and ranking read only the tier, so they
+    // skip the highlight positions that `matchPerson` builds for every name.
+    const queryChars = [...normalizeName(query)];
+    const needleChars = [...normalizeName(needle)];
     const inDirectory = new Map(
       people.map((person) => [person.pubkey, person]),
     );
     // An eligible agent's own name, kept for ranking and for Space.
     const agentName = new Map(
       agents.selectable.flatMap((agent) =>
-        canMessageAgent(agent) && agent.name
-          ? [[agent.pubkey, agent.name] as const]
-          : [],
+        agent.name ? [[agent.pubkey, agent.name] as const] : [],
       ),
     );
     // The names a row shows: its label, a verified handle and full name, and
@@ -185,7 +204,7 @@ export function RecipientPicker({
           identity &&
           [identity.displayName, identity.username, identity.fullName].some(
             (name) =>
-              !!name && matchPerson(name, query, peopleSearch) !== undefined,
+              !!name && matchTier(name, queryChars, peopleSearch) !== undefined,
           )
         ) {
           pageNames.set(pubkey, identity);
@@ -208,11 +227,10 @@ export function RecipientPicker({
     const localAgents = query.trim()
       ? agents.selectable.flatMap((agent): Recipient[] => {
           if (
-            !canMessageAgent(agent) ||
             !agent.name ||
             inDirectory.has(agent.pubkey) ||
             (agent.pubkey !== typedKey &&
-              matchPerson(agent.name, query, peopleSearch) === undefined)
+              matchTier(agent.name, queryChars, peopleSearch) === undefined)
           )
             return [];
           // Show the profile already seen for this key, as browsing did.
@@ -255,7 +273,7 @@ export function RecipientPicker({
         key,
         rank: Math.min(
           ...namesOf(person).map(
-            (name) => matchPerson(name, needle, peopleSearch)?.tier ?? 5,
+            (name) => matchTier(name, needleChars, peopleSearch) ?? 5,
           ),
         ),
         band: relationships.rank(person.pubkey),
@@ -268,8 +286,10 @@ export function RecipientPicker({
     ordered.current.pubkeys.push(
       ...eligible
         .filter((person) => !knownOrder.has(person.pubkey))
-        .sort((left, right) => order(left) - order(right))
-        .map((person) => person.pubkey),
+        // Rank each person once, not on every comparison; the sort is stable.
+        .map((person) => ({ person, rank: order(person) }))
+        .sort((left, right) => left.rank - right.rank)
+        .map(({ person }) => person.pubkey),
     );
     const byPubkey = new Map(eligible.map((person) => [person.pubkey, person]));
     // Rows as found, before naming: a choice keeps these facts, so its label
@@ -546,7 +566,9 @@ export function RecipientPicker({
               >
                 <XIcon size={12} aria-hidden="true" />
               </Button>
-              <span className={styles.chipName}>#{selectedChannel.name}</span>
+              <span className={styles.chipName}>
+                {destinationLabel(selectedChannel)}
+              </span>
             </span>
           )}
           {labels.map((person) => (
@@ -791,11 +813,9 @@ export function RecipientPicker({
                           selected={highlight.active === key}
                           aria-selected={highlight.active === key}
                           aria-current={false}
-                          aria-label={`${channel.name}, ${channel.private ? "private channel" : "channel"}`}
-                          label={`#${channel.name}`}
-                          trailing={
-                            channel.private ? "Private channel" : "Channel"
-                          }
+                          aria-label={`${channel.name}, ${destinationKind(channel).replace(/^\w/, (c) => c.toLowerCase())}`}
+                          label={destinationLabel(channel)}
+                          trailing={destinationKind(channel)}
                           onMouseDown={(event) => event.preventDefault()}
                         />
                       );

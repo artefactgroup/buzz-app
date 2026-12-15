@@ -4,6 +4,8 @@ import { pauseClock } from "./clock.mjs";
 import { frames, open, settle } from "./timeline.mjs";
 import { chooseDefaultSkinTone } from "./skin-tone.mjs";
 import { readJournal } from "./reading.mjs";
+import { openPage } from "./navigation.mjs";
+import { seedThreadPlacement } from "./thread-placement.mjs";
 
 test.use({
   productionBroker: true,
@@ -11,6 +13,268 @@ test.use({
   readState: true,
   threadUnread: true,
   historyCounts: { alpha: 3, beta: 1 },
+});
+
+test.describe("Share thread replies in the channel", () => {
+  const channel = "Weekend Trail Planning and Volunteer Coordination";
+  test.use({
+    channelNames: { alpha: channel },
+    viewport: { width: 1140, height: 850 },
+    agentMessageDeletion: true,
+  });
+
+  async function openChannel(page, app) {
+    await seedThreadPlacement(page);
+    await page.goto(app.origin);
+    await openPage(page, "Messages");
+    await page.getByRole("button", { name: new RegExp(`^${channel}`) }).click();
+    await expect(
+      page.getByRole("textbox", { name: `Message #${channel}` }),
+    ).toBeVisible();
+  }
+
+  test("shares from the narrow composer and the menu with visible root excerpts", async ({
+    page,
+    app,
+  }) => {
+    await openChannel(page, app);
+    const definition = '[unused]: https://example.org/path "route note"';
+    const footnote = "[^unused]: route note for later";
+    const spoiler = "Use `||` for OR. ||route note|| .";
+    const cases = [
+      [spoiler, "Use || for OR. ."],
+      [`Trail map\n\n${footnote}`, "Trail map"],
+      [footnote, undefined],
+      [`Trail map\n\n${definition}`, "Trail map"],
+      ["Trail <!-- staff note --> map", "Trail map"],
+      [definition, undefined],
+      ["<!-- staff note -->", undefined],
+    ];
+    const timeline = page.locator("[data-channel-timeline]");
+    const channelRow = ({ id }) =>
+      timeline.locator(`[data-message-id="${id}"]`);
+    const thread = page.getByRole("complementary", {
+      name: "Thread",
+      exact: true,
+    });
+    const threadRow = ({ id }) => thread.locator(`[data-message-id="${id}"]`);
+    const reply = thread.getByRole("textbox", { name: "Reply to thread" });
+    const choice = thread.getByRole("checkbox", {
+      name: "Also send to channel",
+      exact: true,
+    });
+    const send = thread.getByRole("button", {
+      name: "Send message",
+      exact: true,
+    });
+    const openThread = async (root) => {
+      const row = channelRow(root);
+      await hoverMessage(row);
+      await row.getByRole("button", { name: "Reply", exact: true }).click();
+      await expect(threadRow(root)).toBeVisible();
+    };
+    const posts = () =>
+      app.report.publications
+        .filter(({ event }) => event.kind === 9)
+        .map(({ event }) => event);
+
+    const firstRoot = app.append("primary", "alpha", cases[0][0]);
+    await openThread(firstRoot);
+    const resize = page.getByRole("separator", {
+      name: "Resize main and secondary panels",
+    });
+    await resize.press("Home");
+    await expect(resize).toHaveAttribute(
+      "aria-valuenow",
+      await resize.getAttribute("aria-valuemin"),
+    );
+    await reply.fill("The trail is open");
+    for (const mode of ["light", "dark"]) {
+      await page.emulateMedia({ colorScheme: mode });
+      await expect(page.locator("html")).toHaveAttribute(
+        "data-color-mode",
+        mode,
+      );
+      await expect(choice).not.toBeChecked();
+      await send.focus();
+      await page.keyboard.press("Shift+Tab");
+      await expect(choice).toBeFocused();
+      await page.keyboard.press("Space");
+      await expect(choice).toBeChecked();
+      await page.keyboard.press("Space");
+      await expect(choice).not.toBeChecked();
+      await choice.click({ trial: true });
+      await thread
+        .getByRole("button", { name: "Attach files", exact: true })
+        .click({ trial: true });
+    }
+    const sendBroadcast = async (root) => {
+      const start = posts().length;
+      await choice.focus();
+      await page.keyboard.press("Space");
+      await page.keyboard.press("Tab");
+      await expect(send).toBeFocused();
+      await page.keyboard.press("Enter");
+      await expect.poll(() => posts().length).toBe(start + 1);
+      const shared = posts()[start];
+      expect(shared.tags).toContainEqual(["broadcast", "1"]);
+      expect(shared.tags).toContainEqual(["e", root.id, "", "reply"]);
+      await expect(threadRow(shared)).toBeVisible();
+      await expect(
+        threadRow(shared).getByRole("link", { name: /^Thread/ }),
+      ).toHaveCount(0);
+      await expect(choice).not.toBeChecked();
+      return shared;
+    };
+    const shareFromMenu = async (root, text, excerpt) => {
+      const start = posts().length;
+      await reply.fill(text);
+      await reply.press("ControlOrMeta+Enter");
+      await expect.poll(() => posts().length).toBe(start + 1);
+      const threadOnly = posts()[start];
+      expect(threadOnly.tags).not.toContainEqual(["broadcast", "1"]);
+      expect(threadOnly.tags).toContainEqual(["e", root.id, "", "reply"]);
+      await expect(channelRow(threadOnly)).toHaveCount(0);
+      await hoverMessage(threadRow(threadOnly));
+      await threadRow(threadOnly)
+        .getByRole("button", { name: "More message actions", exact: true })
+        .click();
+      await page
+        .getByRole("menuitem", { name: "Send to channel", exact: true })
+        .click();
+      await expect.poll(() => posts().length).toBe(start + 2);
+      const copy = posts()[start + 1];
+      expect(copy.tags).toContainEqual(["buzz:copy-of", threadOnly.id]);
+      expect
+        .soft(copy.tags)
+        .toContainEqual([
+          "buzz:sent-from-thread",
+          root.id,
+          ...(excerpt ? [excerpt] : []),
+        ]);
+      return copy;
+    };
+    const expectSource = async (event, root, excerpt) => {
+      const link = channelRow(event).getByRole("link", {
+        name: excerpt ? `Thread — ${excerpt}` : "Thread",
+        exact: true,
+      });
+      await expect(channelRow(event).getByText("Sent from")).toBeVisible();
+      await expect(link).toHaveAttribute(
+        "href",
+        `buzz://message?channel=alpha&id=${root.id}&thread=${root.id}`,
+      );
+      await expect(link).toBeVisible();
+    };
+
+    for (const [index, [content, excerpt]] of cases.entries()) {
+      const root =
+        index === 0 ? firstRoot : app.append("primary", "alpha", content);
+      if (index > 0) {
+        await openThread(root);
+        await reply.fill("The trail is open");
+      }
+      const source = threadRow(root);
+      if (content === spoiler) {
+        await expect(source.locator("code")).toHaveText("||");
+        await expect(source.getByText(/for OR\./)).toBeVisible();
+        await expect(
+          source.getByRole("button", { name: "Reveal spoiler" }),
+        ).toBeVisible();
+        await expect(
+          source.getByText("route note", { exact: true }),
+        ).toBeHidden();
+      } else if (content.includes(footnote)) {
+        if (excerpt)
+          await expect(
+            source.getByText("Trail map", { exact: true }),
+          ).toBeVisible();
+        await expect(source.getByText(/route note for later/)).toHaveCount(0);
+      }
+      const broadcast = await sendBroadcast(root);
+      const copy = await shareFromMenu(root, "Bring a map", excerpt);
+      await expectSource(broadcast, root, excerpt);
+      await expectSource(copy, root, excerpt);
+    }
+  });
+
+  test("links direct and nested agent broadcasts to the signed root that arrives later", async ({
+    page,
+    app,
+  }) => {
+    await openChannel(page, app);
+    const created_at = Math.floor(Date.now() / 1000);
+    const root = app.signPeer({
+      kind: 9,
+      content: "**River crossing** ||route code||",
+      created_at,
+      tags: [["h", "alpha"]],
+    });
+    const reply = app.signOwnerAgent({
+      kind: 9,
+      content: "The bridge is open.",
+      created_at: created_at + 1,
+      tags: [
+        ["h", "alpha"],
+        ["e", root.id, "", "reply"],
+        ["broadcast", "1"],
+      ],
+    });
+    const nested = app.signOwnerAgent({
+      kind: 9,
+      content: "The crossing is clear again.",
+      created_at: created_at + 2,
+      tags: [
+        ["h", "alpha"],
+        ["e", root.id, "", "root"],
+        ["e", reply.id, "", "reply"],
+        ["broadcast", "1"],
+      ],
+    });
+    const history = app.histories.get("primary/alpha");
+    const publish = (event) => {
+      history.push(event);
+      app.relay.publish("primary", event);
+    };
+    publish(reply);
+    publish(nested);
+    const channelRow = ({ id }) =>
+      page.locator(`[data-channel-timeline] [data-message-id="${id}"]`);
+    for (const event of [reply, nested]) {
+      const row = channelRow(event);
+      await expect(row).toBeVisible();
+      await expect(
+        row.getByRole("link", { name: "Thread", exact: true }),
+      ).toBeVisible();
+    }
+    publish(root);
+    const rootUrl = `buzz://message?channel=alpha&id=${root.id}&thread=${root.id}`;
+    const sourceLink = (event) =>
+      channelRow(event).getByRole("link", {
+        name: "Thread — River crossing",
+        exact: true,
+      });
+    for (const event of [reply, nested]) {
+      await expect(channelRow(event).getByText("Sent from")).toBeVisible();
+      await expect(sourceLink(event)).toHaveAttribute("href", rootUrl);
+    }
+    await sourceLink(nested).click();
+    const thread = page.getByRole("complementary", {
+      name: "Thread",
+      exact: true,
+    });
+    await expect(
+      thread.locator(`[data-message-id="${root.id}"]`),
+    ).toBeVisible();
+    await thread.getByRole("button", { name: /^View 1 reply/ }).click();
+    for (const event of [reply, nested]) {
+      const threadReply = thread.locator(`[data-message-id="${event.id}"]`);
+      await expect(threadReply).toBeVisible();
+      await expect(
+        threadReply.getByRole("link", { name: /^Thread/ }),
+      ).toHaveCount(0);
+    }
+  });
 });
 
 // Browser-only: layout clipping can blank both the preview and expanded prose
@@ -322,7 +586,9 @@ test("message actions reveal, copy, restore focus and reply across responsive la
     row.getByRole("status").filter({ hasText: /^Copied$/ }),
   ).toHaveCount(1);
   const copiedLink = await page.evaluate(() => window.copiedMessages.at(-1));
-  expect(copiedLink).toBe(`buzz://message?channel=alpha&id=${event.id}`);
+  expect(copiedLink).toBe(
+    `https://primary.example/open/message?channel=alpha&id=${event.id}`,
+  );
   await page.clock.runFor(1500);
   await expect(copyLink.locator(".tabler-icon-link")).toBeVisible();
   // The clock a toast mounts on has run. The click dismissed the menu's
@@ -770,7 +1036,7 @@ test("keyboard Copy link keeps its focus, toolbar and check while a slow clipboa
   await page.keyboard.press("Enter");
   const writes = () =>
     page.evaluate(() => window.clipboardWrites.map((write) => write.text));
-  const link = `buzz://message?channel=alpha&id=${event.id}`;
+  const link = `https://primary.example/open/message?channel=alpha&id=${event.id}`;
   await expect.poll(writes).toEqual([link]);
   // The write is still out. The button refuses another press, yet keeps
   // focus, so its row keeps the toolbar.
@@ -923,7 +1189,7 @@ test("copied Buzz links and the desktop alias reveal their destination from a co
   );
   await hoverMessage(row);
   await row.getByRole("button", { name: "Copy link", exact: true }).click();
-  const copiedLink = `buzz://message?channel=alpha&id=${event.id}`;
+  const copiedLink = `https://primary.example/open/message?channel=alpha&id=${event.id}`;
   await expect
     .poll(() => page.evaluate(() => window.copiedMessageLink))
     .toBe(copiedLink);
@@ -939,6 +1205,20 @@ test("copied Buzz links and the desktop alias reveal their destination from a co
     sharedChannel,
     `${copiedLink}\n\n[Desktop alias](buzz://channel/alpha/${event.id})`,
   );
+  // The pasted HTTPS /open/ link renders with the message preview pill and hover card.
+  const pastedAnchor = page.locator(
+    `[data-channel-timeline] a[href="${copiedLink}"]`,
+  );
+  await expect(pastedAnchor).toContainText(/in #Alpha/);
+  await expect(
+    pastedAnchor.locator('[data-link-kind="message"]'),
+  ).toBeVisible();
+  await pastedAnchor.hover();
+  await expect(
+    page
+      .getByRole("link", { name: "Message preview" })
+      .getByText("Shared destination"),
+  ).toBeVisible();
   for (const href of [copiedLink, `buzz://channel/alpha/${event.id}`]) {
     await sharedConversation.click();
     await page.locator(`[data-channel-timeline] a[href="${href}"]`).click();

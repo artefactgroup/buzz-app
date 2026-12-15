@@ -6,12 +6,21 @@ import {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
   useSyncExternalStore,
 } from "react";
 import type { ChannelQueries } from "../relay/contracts";
 import type { ChannelChoice } from "./attention";
 import type { Agents, Models, SessionPlace, SessionState } from "./service";
+import {
+  type InstructionBlocks,
+  type InstructionSources,
+  instructionBlocks,
+  readInstructionCanvas,
+  readInstructionMemory,
+} from "../agent-harness/instruction-blocks";
+import type { OwnerCanvas } from "../agent-harness/project";
 
 const noSubscribe = () => () => {};
 const none = () => undefined;
@@ -269,4 +278,152 @@ export function useChannelChoices(
         .sort((a, b) => a.name.localeCompare(b.name)),
     [list],
   );
+}
+
+/** The host's reads of what each local agent's next turn carries, for the
+ * composer's instructions control; absent where the app does not run agents
+ * (the composer then shows no control). Not part of the plugin API. */
+export type InstructionReader = Readonly<{
+  sources(
+    pubkey: string,
+    place: SessionPlace,
+  ): InstructionSources | "remote" | undefined;
+  subscribe(listener: () => void): () => void;
+  /** A plugin's name, as Settings shows it. */
+  pluginName(id: string): string;
+}>;
+export const InstructionReaderContext = createContext<
+  InstructionReader | undefined
+>(undefined);
+
+/** Each chat's Canvas as an agent's turn last read it, by agent and place,
+ * and each agent's `core` memory, by membership (it differs by community):
+ * null for none. Kept across mounts, so the badge shows at once. */
+const canvases = new Map<string, OwnerCanvas | null>();
+const memories = new Map<string, string | null>();
+/** The reads still going, by cache and key. */
+const reading = new Set<string>();
+/** Those asked for again while still going. */
+const stale = new Set<string>();
+/** Every mounted reader, told when a read changes a cache. */
+const listeners = new Set<() => void>();
+
+/** Reads `key` into `cache` the first time, and again when `again`. A read
+ * asked for again while it runs reads once more after it settles, so the
+ * newer value wins; one that gives undefined (not read in time) keeps what
+ * the last read gave. */
+function readInto<T>(
+  cache: Map<string, T>,
+  key: string,
+  again: boolean,
+  read: () => Promise<T | undefined>,
+) {
+  if (cache.has(key) && !again) return;
+  const id = `${cache === canvases ? "canvas" : "memory"}\0${key}`;
+  if (reading.has(id)) {
+    if (again) stale.add(id);
+    return;
+  }
+  const start = () => {
+    reading.add(id);
+    void read()
+      .then((value) => {
+        if (value === undefined || cache.get(key) === value) return;
+        cache.set(key, value);
+        for (const listener of listeners) listener();
+      })
+      .finally(() => {
+        reading.delete(id);
+        if (stale.delete(id)) start();
+      });
+  };
+  start();
+}
+const placeKey = (pubkey: string, { channelId, root }: SessionPlace) =>
+  JSON.stringify([pubkey, channelId, root ?? ""]);
+
+export type AgentInstructionBlocks = Readonly<{
+  pubkey: string;
+  /** Undefined when the agent runs elsewhere, so its blocks are unknown. */
+  blocks?: InstructionBlocks;
+}>;
+type Read = Readonly<{
+  pubkey: string;
+  sources: InstructionSources | "remote";
+}>;
+
+/** The instruction blocks each of `pubkeys`' next turn in `place` carries,
+ * read at once from what this device knows, its Canvas and memory as last
+ * read. `refresh` reads everything again, those included. */
+export function useInstructionBlocks(
+  pubkeys: readonly string[],
+  place: SessionPlace,
+) {
+  const reader = useContext(InstructionReaderContext);
+  const [version, setVersion] = useState(0);
+  const bump = useCallback(() => setVersion((value) => value + 1), []);
+  useEffect(() => reader?.subscribe(bump), [reader, bump]);
+  useEffect(() => {
+    listeners.add(bump);
+    return () => void listeners.delete(bump);
+  }, [bump]);
+  const key = [...new Set(pubkeys)].join(":");
+  const { channelId, root } = place;
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `version` reads the sources again.
+  const sources = useMemo(
+    () =>
+      // Only the owner's agents: anyone else tagged carries nothing to show.
+      (key ? key.split(":") : []).flatMap((pubkey): Read[] => {
+        const read = reader?.sources(pubkey, {
+          channelId,
+          ...(root && { root }),
+        });
+        return read ? [{ pubkey, sources: read }] : [];
+      }),
+    [reader, key, channelId, root, version],
+  );
+  const [asked, setAsked] = useState(0);
+  const handled = useRef(0);
+  // Reads each Solo chat's Canvas the first time and again on `refresh`.
+  // Memory is read again each time the sources are: the host answers from
+  // its own copy, which turns keep current, and a read that finds it changed
+  // re-renders every reader.
+  useEffect(() => {
+    const again = handled.current !== asked;
+    handled.current = asked;
+    for (const entry of sources) {
+      if (entry.sources === "remote") continue;
+      const read = entry.sources;
+      readInto(memories, read.member, true, () => readInstructionMemory(read));
+      if (read.solo)
+        readInto(
+          canvases,
+          placeKey(entry.pubkey, { channelId, ...(root && { root }) }),
+          again,
+          () => readInstructionCanvas(read),
+        );
+    }
+  }, [sources, asked, channelId, root]);
+  const agents = useMemo<readonly AgentInstructionBlocks[]>(
+    () =>
+      sources.map(({ pubkey, sources: read }) => {
+        if (read === "remote") return { pubkey };
+        const cached = placeKey(pubkey, { channelId, ...(root && { root }) });
+        return {
+          pubkey,
+          blocks: instructionBlocks(
+            read,
+            canvases.get(cached),
+            memories.get(read.member),
+          ),
+        };
+      }),
+    // `sources` is read again after each Canvas or memory read.
+    [sources, channelId, root],
+  );
+  const refresh = useCallback(() => {
+    bump();
+    setAsked((value) => value + 1);
+  }, [bump]);
+  return { agents, refresh, pluginName: reader?.pluginName ?? String };
 }

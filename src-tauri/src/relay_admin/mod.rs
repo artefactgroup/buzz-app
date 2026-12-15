@@ -213,7 +213,7 @@ pub(crate) async fn sign_nip98(
             tags: vec![
                 vec!["u".into(), url.as_str().into()],
                 vec!["method".into(), method.into()],
-                vec!["payload".into(), format!("{:x}", Sha256::digest(body))],
+                vec!["payload".into(), hex::encode(Sha256::digest(body))],
                 vec!["nonce".into(), uuid::Uuid::new_v4().to_string()],
             ],
         })
@@ -347,7 +347,7 @@ async fn classify_body(
             None => Ok(Value::Null),
         };
     }
-    let envelope = shape::rejection(status, challenge, &body);
+    let envelope = shape::rejection(request, status, challenge, &body);
     let category = match status {
         404 | 405 if body.is_empty() => Category::Unsupported,
         500.. => Category::Ambiguous,

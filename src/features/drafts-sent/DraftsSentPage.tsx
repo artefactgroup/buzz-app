@@ -14,6 +14,7 @@ import type { PageNavigation } from "../navigation/service";
 import { PanelFrame } from "../panels/PanelFrame";
 import type { RelayData } from "../../features/relay/service";
 import type { RelaySession } from "../../features/relay/session";
+import type { ChannelSummary } from "../../features/relay/contracts";
 import {
   useChannelRoster,
   useRelayConnection,
@@ -23,6 +24,7 @@ import type { Navigation } from "../../features/navigation/controller";
 import { newMessageTarget } from "../channel-navigation/new-message-route";
 import { useIdentityNames } from "../../features/identity-names/react";
 import { dmNamedParticipants } from "../../features/identity-names/participant-order";
+import { dmLabel } from "../../bundled/inbox/dm-label";
 import { channelIcon } from "../channels/channel-icon";
 import { avatarMedia } from "../../shared/avatar-source";
 import { useClockFormat } from "../../shared/clock-preference";
@@ -206,6 +208,11 @@ function ScopedPage({
     draft: boolean;
     trigger: HTMLButtonElement;
     autoFocus: boolean;
+    /** Sent, the draft left the list; nothing holds its place there. */
+    sent?: true;
+    /** The receipt that retired the row. A draft written again after it
+     * leaves the list only for its own send. */
+    delivered?: string;
   };
   useClockFormat();
   const [selected, setSelected] = useState<Visit>();
@@ -213,7 +220,7 @@ function ScopedPage({
   const focusAfterClose = useRef<HTMLElement | null>(null);
   const selectedIndex = useRef(0);
   const neighborAfterClose = useRef<HTMLElement | null>(null);
-  const [announcement, setAnnouncement] = useState("");
+  const selectedRow = useRef<HTMLButtonElement>(null);
   useLayoutEffect(() => {
     if (!selected && focusAfterClose.current) {
       const target = focusAfterClose.current;
@@ -328,15 +335,25 @@ function ScopedPage({
     };
   }
 
-  // Keep an emptied editor in its last list position until it is closed.
+  // Keep an emptied editor in its last list position until it is closed. A
+  // sent draft leaves the list; its preview still shows where it went.
   const currentIndex = selected?.draft
     ? drafts.entries.findIndex((entry) => entry.id === selected.entry.id)
     : -1;
   useLayoutEffect(() => {
-    if (currentIndex >= 0) selectedIndex.current = currentIndex;
+    if (currentIndex < 0) return;
+    selectedIndex.current = currentIndex;
+    // Writing again after a send makes a new draft: like any other, it holds
+    // its place when emptied, and closing returns to its row.
+    const current = visit.current;
+    if (current?.sent) {
+      const { sent: _, ...rest } = current;
+      visit.current = { ...rest, trigger: selectedRow.current ?? rest.trigger };
+      setSelected(visit.current);
+    }
   }, [currentIndex]);
   const entries: (Entry & { placeholder?: boolean })[] = [...drafts.entries];
-  if (selected?.draft && currentIndex < 0)
+  if (selected?.draft && !selected.sent && currentIndex < 0)
     entries.splice(selectedIndex.current, 0, {
       ...selected.entry,
       text: "Empty draft",
@@ -483,6 +500,14 @@ function ScopedPage({
     for (const key of row.activity?.people.slice(0, 4) ??
       row.place.members.slice(0, 3))
       people.add(key);
+  // A selected DM thread names its people as thread tabs do: everyone's
+  // names, sorted, then three. Read them all, not only those its row shows.
+  const threadChannel = selected?.entry.threadRootId
+    ? byId.get(selected.entry.channelId)
+    : undefined;
+  const dmThread =
+    threadChannel?.channelType === "dm" ? threadChannel : undefined;
+  for (const key of dmThread?.participants ?? []) people.add(key);
   const missing = [...people]
     .sort()
     .filter((key) => !profiles.has(key))
@@ -505,7 +530,8 @@ function ScopedPage({
     (sent.status === "loading" || sent.status === "idle") &&
     !sent.events.length;
 
-  async function open(entry: Entry, draft: boolean) {
+  /** In channel, a thread opens beside its root there, as other threads' links do. */
+  async function open(entry: Entry, draft: boolean, inChannel = false) {
     setNotice(undefined);
     try {
       const result = await navigator.open(
@@ -521,6 +547,9 @@ function ScopedPage({
               channelId: entry.channelId,
               ...(entry.threadRootId
                 ? { threadRootId: entry.threadRootId }
+                : {}),
+              ...(inChannel && entry.threadRootId
+                ? { context: "channel" }
                 : {}),
               ...(draft
                 ? entry.threadRootId
@@ -538,24 +567,61 @@ function ScopedPage({
     }
   }
 
-  function closePreview(current: Visit, sent = false, restoreFocus = true) {
-    if (visit.current !== current) return;
-    const row = current.trigger.closest("li");
-    const neighbor = (
+  /** A DM's people as thread tabs name them. */
+  const dmNames = (channel: ChannelSummary) =>
+    dmLabel(channel.participants, profiles, resolveName, channel.name);
+
+  /** Names a thread's conversation as thread tabs do; its link opens it. */
+  function threadParent(channelId: string) {
+    const channel = byId.get(channelId);
+    if (channel?.channelType !== "dm")
+      return channel ? `#${channel.name}` : place(channelId).title;
+    return `DM · ${dmNames(channel)}`;
+  }
+
+  /** The row after this one, else the one before. */
+  function neighborOf(trigger: HTMLElement) {
+    const row = trigger.closest("li");
+    return (
       row?.nextElementSibling ?? row?.previousElementSibling
-    )?.querySelector<HTMLElement>("[data-preview-row]");
-    neighborAfterClose.current = restoreFocus ? (neighbor ?? null) : null;
-    focusAfterClose.current = !restoreFocus
-      ? null
-      : !sent && current.trigger.isConnected
-        ? current.trigger
-        : (neighbor ?? searchInput.current);
+    )?.querySelector<HTMLButtonElement>("[data-preview-row]");
+  }
+
+  function closePreview(current: Visit) {
+    if (visit.current !== current) return;
+    const neighbor = neighborOf(current.trigger);
+    neighborAfterClose.current = neighbor ?? null;
+    focusAfterClose.current = current.trigger.isConnected
+      ? current.trigger
+      : (neighbor ?? searchInput.current);
     visit.current = undefined;
     setSelected(undefined);
-    if (sent)
-      setAnnouncement(
-        `Sent to ${place(current.entry.channelId, current.entry.recipients).title}.`,
-      );
+  }
+
+  /** A sent draft's preview stays open on its conversation, and focus stays
+   * where the person left it: usually the emptied composer. Its row leaves the
+   * list, so closing returns to the row that takes its place. A draft still
+   * listed (written again, or not cleaned up yet) keeps its row; the preview
+   * asks again once a retried cleanup clears it. */
+  function sentFrom(current: Visit, id: string) {
+    if (
+      visit.current !== current ||
+      current.sent ||
+      current.delivered === id ||
+      drafts.entries.some((entry) => entry.id === current.entry.id)
+    )
+      return;
+    const neighbor = neighborOf(current.trigger);
+    // Focus on the leaving row, or its clear button, goes where closing would.
+    if (current.trigger.closest("li")?.contains(document.activeElement))
+      (neighbor ?? searchInput.current)?.focus();
+    visit.current = {
+      ...current,
+      sent: true,
+      delivered: id,
+      trigger: neighbor ?? current.trigger,
+    };
+    setSelected(visit.current);
   }
 
   /** Clears one draft and keeps keyboard focus in the list: the next row's clear
@@ -606,6 +672,7 @@ function ScopedPage({
         disabled={!draft && !place.available}
         selected={selected?.entry.id === entry.id}
         aria-current={selected?.entry.id === entry.id ? "true" : undefined}
+        ref={selected?.entry.id === entry.id ? selectedRow : undefined}
         data-preview-row=""
         title={
           draft || place.available
@@ -632,7 +699,6 @@ function ScopedPage({
           );
           visit.current = next;
           setSelected(next);
-          setAnnouncement("");
           setNotice(undefined);
         }}
         avatar={
@@ -727,7 +793,13 @@ function ScopedPage({
         key={selected.entry.id}
         entry={selected.entry}
         mode={selected.draft ? "draft" : "sent"}
-        title={place(selected.entry.channelId, selected.entry.recipients).title}
+        // A DM thread's header names the people its link does.
+        title={
+          dmThread
+            ? dmNames(dmThread)
+            : place(selected.entry.channelId, selected.entry.recipients).title
+        }
+        parentLabel={threadParent(selected.entry.channelId)}
         channel={byId.get(selected.entry.channelId)}
         session={session}
         host={host}
@@ -735,11 +807,12 @@ function ScopedPage({
         autoFocus={selected.autoFocus}
         onClose={() => closePreview(selected)}
         onOpen={() => void open(selected.entry, selected.draft)}
+        onOpenChannel={() => void open(selected.entry, selected.draft, true)}
         loading={
           !byId.get(selected.entry.channelId) &&
           (channelListStatus === "idle" || channelListStatus === "loading")
         }
-        onSaved={(restoreFocus) => closePreview(selected, true, restoreFocus)}
+        onSent={(id) => sentFrom(selected, id)}
       />
     ) : null;
 
@@ -803,9 +876,6 @@ function ScopedPage({
           {notice}
         </p>
       )}
-      <p role="status" className="sr-only">
-        {announcement}
-      </p>
       <div className={styles.sections}>
         <section
           role="tabpanel"

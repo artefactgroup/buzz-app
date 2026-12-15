@@ -10,6 +10,7 @@ import {
   checkCodex,
   CodexSetup,
   explainTurn,
+  managedReleases,
 } from "./setup";
 import manifest from "./manifest.json";
 
@@ -784,4 +785,24 @@ it("asks for no agent environment variables to install or use a release", async 
   await new CodexSetup(watched(spawn), request, store).run("install");
   expect(state.used).toEqual(["0.163.0"]);
   expect(asked).toEqual([]);
+});
+
+it("keeps the releases Codex servers still run from when it switches", async () => {
+  const use = vi.fn(async () => ({ previous: null, pruned: [], skipped: [] }));
+  const running = ["0.176.0"];
+  const releases = managedReleases(
+    async () => ({ os: "macos", arch: "aarch64" }),
+    {
+      install: async () => "installed",
+      current: async () => null,
+      use,
+      lock: async () => async () => {},
+    },
+    () => running,
+  );
+  await releases.use("0.177.1");
+  expect(use).toHaveBeenCalledWith("codex", "0.177.1", {
+    keep: ["0.176.0"],
+    lock: ".lock",
+  });
 });

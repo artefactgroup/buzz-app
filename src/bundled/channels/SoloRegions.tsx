@@ -720,5 +720,8 @@ const destinationUi = {
   Card: RegionCard,
   Disclosure: SoloDisclosure,
   ChannelGroup: RegionChannelGroup,
+  channelGroupExpandable: true as const,
   headerMenuActions: true as const,
+  headerCreateAction: true as const,
+  workspaceContentLabel: true as const,
 };

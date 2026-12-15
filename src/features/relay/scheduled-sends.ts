@@ -91,7 +91,7 @@ export type ScheduledSend = Readonly<{
   byRelay?: boolean;
   /** A change was sent but the relay's answer was lost; it is being checked. */
   unconfirmed?: true;
-  /** Scheduled again or sent from here already; it offers that once. */
+  /** Scheduled again, sent or dismissed from here already: it is handled. */
   recovered?: true;
 }>;
 
@@ -128,6 +128,10 @@ export type ScheduledSends = Readonly<{
   cancel(id: string): Promise<void>;
   /** A failed, missed or unknown message, scheduled again under a new id. */
   scheduleAgain(id: string, at: number): Promise<string>;
+  /** Stop listing a failed, missed or unknown message on this device, as
+   * scheduling it again does; `restore` lists it again. */
+  dismiss(id: string): void;
+  restore(id: string): void;
 }>;
 
 /** Reason codes a relay may report; an unknown code is no reason (NIP-SL §Status). */
@@ -228,6 +232,9 @@ type Status = Readonly<{
 
 /** The most records, and marks, kept on the device; read and written alike. */
 const SAVED_CAP = 500;
+/** The longest a dismissal is kept, whatever status retention a relay
+ * advertises, so marks can't pile up for good. */
+const DISMISS_MAX_SECS = 400 * 86_400;
 /** Minimum interval between NIP-11 re-reads triggered by unrecognized status signers. */
 const UNKNOWN_SIGNER_REFRESH_COOLDOWN_MS = 30_000;
 const FOLLOW_DEADLINE_MS = 20_000;
@@ -349,6 +356,9 @@ export function createScheduledSends(options: {
   const lost = new Set<string>();
   /** Ended sends already scheduled again from here, until their text expires. */
   const recovered = new Map<string, number>();
+  /** Recovery marks this window set by dismissing, and their expiry: only
+   * these it may lift. */
+  const dismissed = new Map<string, number>();
   const listeners = new Set<() => void>();
   let state: ScheduledSendsState = Object.freeze({
     status: "loading",
@@ -1342,6 +1352,44 @@ export function createScheduledSends(options: {
         return;
       }
       void completeRead();
+    },
+    dismiss(id) {
+      const current = project(id);
+      if (!current || !RECOVERABLE_STATES.includes(current.state))
+        throw new ScheduleEnded("This message can't be dismissed now.");
+      const untracked = () =>
+        new Error("This device couldn't keep track of it. Try again.");
+      // Read every window's marks first: one scheduled again elsewhere is
+      // already handled, and its mark is not this window's to lift.
+      publishChange();
+      if (!marked) throw untracked();
+      if (recovered.has(id))
+        throw new ScheduleEnded("This message was already handled.");
+      // As long as the relay may still hold its status, so it doesn't come
+      // back once the text expires. Counted from now: one counted from the
+      // send time may already be over, and would be pruned unsaved.
+      const until =
+        now() + Math.min(currentLimits.statusRetention, DISMISS_MAX_SECS);
+      marking.set(id, until);
+      publishChange();
+      if (!marked) {
+        marking.delete(id);
+        publishChange();
+        throw untracked();
+      }
+      dismissed.set(id, until);
+    },
+    restore(id) {
+      const until = dismissed.get(id);
+      if (until === undefined) return;
+      dismissed.delete(id);
+      // Only this window's own dismissal, still as it left it: any other
+      // mark stops a second copy.
+      publishChange();
+      // Unreadable storage leaves `recovered` stale: lift nothing then.
+      if (!marked || recovered.get(id) !== until) return;
+      marking.set(id, null);
+      publishChange();
     },
     async scheduleAgain(id, at) {
       requireAccepting();

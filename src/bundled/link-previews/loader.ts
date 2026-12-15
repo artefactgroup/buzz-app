@@ -18,8 +18,9 @@ const KEEP_FAILURES = 200;
 const FAILURE_COOLDOWN_MS = 5 * 60_000;
 const KEEP_IMAGES = 60;
 const MAX_IMAGE_BYTES = 4_000_000;
-/** The thumbnail's side on the card. Images are resampled to it, at the
- * screen's density, so a kept image costs the same whatever the page served. */
+/** The side of the card's tile, as `SmallCard` draws it. Images are
+ * resampled to it, at the screen's density, so a kept image costs the same
+ * whatever the page served. */
 export const THUMBNAIL_REM = 2.5;
 const IMAGE_TYPES = new Set([
   "image/png",

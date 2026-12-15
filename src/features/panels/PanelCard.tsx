@@ -17,11 +17,13 @@ export function PanelCard({
   ref,
   panel,
   contentKey,
+  opening,
   ...props
 }: PanelProps & {
   ref?: Ref<HTMLElement>;
   panel: RegisteredPanel;
   contentKey?: string;
+  opening?: unknown;
 }) {
   const tabbed = !!usePanelTabHost();
   return (
@@ -63,7 +65,12 @@ export function PanelCard({
               />
             )}
             <div className={styles.content}>
-              <PanelView panel={panel} contentKey={contentKey} {...props} />
+              <PanelView
+                panel={panel}
+                contentKey={contentKey}
+                opening={opening}
+                {...props}
+              />
             </div>
           </div>
         </PanelSubviewHost>

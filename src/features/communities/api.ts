@@ -1,6 +1,11 @@
 import { nativeIdentityEnabled } from "../identity/service";
 import { retryRead } from "../relay/read-retry";
-import { ReadError, transientStatus } from "../relay/errors";
+import {
+  ReadError,
+  RefusalError,
+  refusalStatus,
+  transientStatus,
+} from "../relay/errors";
 import { nativeCommunityRequest } from "./native-api";
 import { connectCommunityTransport, registerCommunity } from "./connection";
 import { settledRefusal, type SettledRefusal } from "./leave-protocol";
@@ -50,9 +55,14 @@ export async function communityRequest<T>(
       result.error ?? `Community request failed (${response.status})`;
     // Preserve retryable HTTP failures across the broker boundary without
     // reclassifying validation or admission refusals as network outages.
-    if (transientStatus(response.status))
+    // A profile write is final only when the event itself is refused: auth
+    // and rate limits may pass on a later try.
+    if (
+      transientStatus(response.status) ||
+      (route === "profile" && !refusalStatus(response.status))
+    )
       throw new ReadError("unavailable", message, response.status);
-    throw new Error(message);
+    throw new RefusalError(message);
   }
   return result as T;
 }
@@ -92,7 +102,7 @@ export async function inspectProfile(id: string, session?: RelaySession) {
 
 /** Parse a verified profile head consistently for fresh reads and same-session display. */
 export function profileFromEvent(
-  event: Pick<EventData, "content"> | undefined,
+  event: (Pick<EventData, "content"> & Partial<EventData>) | undefined,
 ) {
   const parsed: unknown = event ? JSON.parse(event.content) : {};
   const existing: Record<string, unknown> =
@@ -104,20 +114,45 @@ export function profileFromEvent(
     picture: typeof existing.picture === "string" ? existing.picture : "",
     about: typeof existing.about === "string" ? existing.about : "",
   };
-  return { existing, profile, exists: !!event };
+  const read: {
+    existing: Record<string, unknown>;
+    profile: PersonalProfile;
+    exists: boolean;
+    /** When it was signed: a replacement signs later, so it never ties. */
+    signedAt?: number;
+    /** It carries NIP-70's `["-"]`, so only its author may republish it. */
+    protected?: true;
+  } = { existing, profile, exists: !!event };
+  if (event?.created_at !== undefined) read.signedAt = event.created_at;
+  if (event?.tags?.some(([name]) => name === "-")) read.protected = true;
+  return read;
 }
 export async function publishProfile(
   id: string,
   profile: PersonalProfile,
   existing: Record<string, unknown>,
+  /** kind:0 `name` when it differs from the display name: a verified username. */
+  handle?: string,
+  /** When the kind:0 this replaces was signed. */
+  after?: number,
+  /** Sign it NIP-70 protected, so it stays in this community. */
+  protect?: boolean,
 ) {
   const receipt = await communityRequest<{
     accepted: boolean;
     event_id: string;
     message?: string;
-  }>(id, "profile", { ...profile, existing });
+  }>(id, "profile", {
+    ...profile,
+    existing,
+    ...(handle === undefined ? {} : { handle }),
+    ...(after === undefined ? {} : { after }),
+    ...(protect ? { protected: true } : {}),
+  });
   if (!receipt.accepted || !receipt.event_id)
-    throw new Error(receipt.message ?? "Profile publication was not confirmed");
+    throw new RefusalError(
+      receipt.message ?? "Profile publication was not confirmed",
+    );
 }
 export type LeaveOutcome = "left" | SettledRefusal;
 /** Publishes a NIP-43 leave request to the community's relay by origin, without
