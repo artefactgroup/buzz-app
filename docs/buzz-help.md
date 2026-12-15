@@ -355,6 +355,10 @@ if that desktop app is up and running.
   draft** or **Load saved draft**.
   A new direct message keeps a draft for each set of recipients, listed in
   **Drafts & sent** until you send it. **New DM** starts an empty one.
+- **Custom views and panels.** On pages that offer a custom view, you can
+  switch between that view and chat without losing your draft. If you open
+  another conversation in a panel, it has its own draft. Replies you send
+  from the panel go to that conversation.
 - **Message media.** Point at a message or Tab to the **Hide** button on or next
   to its media. Select it to collapse the group, and select the label to show it
   again. In a crowded forwarded gallery, the button has its own row above the
