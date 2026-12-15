@@ -173,7 +173,7 @@ import {
   browserOutboxStorage,
   createOutbox,
   PublishDeferred,
-  type MentionedGroup,
+  type KeptGroup,
   type OutboxStorage,
   type OutgoingEvent,
 } from "./outbox";
@@ -2288,7 +2288,7 @@ export function createRelaySession(
     event: RelayEvent,
     signal: AbortSignal,
     waits: boolean,
-    groups: readonly MentionedGroup[] | undefined,
+    groups: readonly KeptGroup[] | undefined,
   ) {
     if (
       event.kind !== 9 ||
@@ -2334,7 +2334,7 @@ export function createRelaySession(
    * background lane, where it never delays what a person is waiting for. */
   async function preflightMentions(
     event: EventData,
-    groups: readonly MentionedGroup[] | undefined,
+    groups: readonly KeptGroup[] | undefined,
     signal?: AbortSignal,
     waits = false,
   ) {
@@ -2350,7 +2350,7 @@ export function createRelaySession(
    * `g` tag was sent under, so it is refused. */
   async function preflightGroups(
     event: EventData,
-    groups: readonly MentionedGroup[] | undefined,
+    groups: readonly KeptGroup[] | undefined,
     signal?: AbortSignal,
     waits = false,
   ) {
