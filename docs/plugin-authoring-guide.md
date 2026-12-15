@@ -152,6 +152,45 @@ resolves `{ status: "delivered" }`, which means handed to the agent, not
 finished, or `{ status: "dropped", reason }`. Older hosts omit the marker and
 deliver the wake without the guard; never send a wake to probe for support.
 
+### Agent controllers
+
+A controller decides, for each agent set to it, what happens to a wake
+before it queues: a mention, a watch match, a catch-up or a source result.
+Check `typeof ctx.agents.registerController === "function"`; older hosts omit
+it. Register with `registerController({ id, title, description?, route })`.
+The host lists what is registered with `ctx.agents.controllers()`. The owner
+chooses an agent's controller on its Attention tab, which stores
+`<plugin id>/<id>`; a plugin can't choose for them, since the controller
+calls tools as the agent. An agent with no controller, one whose controller
+isn't registered now, or one whose Attention is off gets built-in delivery.
+
+`route({ agent, trigger, signal, tools })` answers one of:
+
+- `{ type: "default" }`: go on as without a controller.
+- `{ type: "turn", note? }`: start the turn now, skipping the watch's
+  classifier.
+- `{ type: "drop", reason? }`: wake nothing.
+- `{ type: "handled", summary? }`: the controller did the work; no turn.
+
+A throw, an invalid answer or no answer within 30 seconds counts as
+`default`. If the controller already called a tool that doesn't only read,
+it counts as a turn instead, with a note saying which tools it called, so
+the agent neither misses the wake nor repeats the work. `signal` aborts at
+that deadline, when the wake is no longer wanted, when the plugin stops and
+once the controller answers; don't act after it aborts. The host asks about
+several wakes of one agent at once and applies the answers in the order the
+wakes arrived, so a controller that keeps state must not assume it sees them
+one at a time. When the owner chooses a controller again mid-decision, even
+the same one, the decision's answer is ignored and the wake goes on as
+`default`, unless the controller had already called a tool: then the host's
+turn with its note still starts. The host still owns lanes, budgets and
+delivery, so a controller cannot start more turns than the agent's settings
+allow. While deciding, `tools.callTool(name, args?, { channel?, root? })`
+calls a Buzz tool as the agent and resolves `{ text, isError }`.
+Plugin-added tools and the settings and Bestie tools are unavailable, as is
+every tool for an agent with tool protection. Calls reject once `signal`
+aborts, or once the agent no longer uses this controller.
+
 ### Queued agent messages
 
 For a quiet stream or forum post from an added tool, check both

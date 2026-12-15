@@ -40,8 +40,9 @@ export type ControllerInput = Readonly<{
     relay: string;
   }>;
   trigger: RoutedTrigger;
-  /** Aborts when the wake is no longer wanted, its time is up or the
-   * controller is removed. A controller must not act after it aborts. */
+  /** Aborts when the wake is no longer wanted, its time is up, the
+   * controller is removed or it has answered. A controller must not act after
+   * it aborts. */
   signal: AbortSignal;
   /** Host only: the controller did something the agent would see, such as
    * calling tool `name`, so a failure can't count as `default`. */
@@ -75,6 +76,34 @@ export type AgentController = Readonly<{
   ): Promise<ControllerDecision> | ControllerDecision;
 }>;
 
+/** A Buzz tool's answer to a controller: its text, and whether it failed. */
+export type ControllerToolResult = Readonly<{ text: string; isError: boolean }>;
+
+/** Buzz tools a plugin's controller calls as the agent, while it decides. */
+export type ControllerTools = Readonly<{
+  /** Calls Buzz tool `name` as the agent, as the agent's own session would,
+   * in `where`'s conversation when given. Plugin-added tools and tools that
+   * change the owner's settings or the Bestie are not available. Rejects
+   * once the decision's signal aborts. */
+  callTool(
+    name: string,
+    args?: Readonly<Record<string, unknown>>,
+    where?: Readonly<{ channel?: string; root?: string }>,
+  ): Promise<ControllerToolResult>;
+}>;
+
+/** A controller as a plugin registers it, with `ctx.agents.registerController`.
+ * Its `id` is local to the plugin: the host stores `<plugin id>/<id>`. */
+export type PluginController = Readonly<{
+  id: string;
+  title: string;
+  description?: string;
+  route(
+    input: Omit<ControllerInput, "acted"> &
+      Readonly<{ tools: ControllerTools }>,
+  ): Promise<ControllerDecision> | ControllerDecision;
+}>;
+
 /** How long a controller may take to decide one wake. */
 export const CONTROLLER_DECISION_MS = 30_000;
 
@@ -98,7 +127,10 @@ export async function decide(
 ): Promise<Decided> {
   const deadline = new AbortController();
   const timer = setTimeout(() => deadline.abort(), timeoutMs);
-  const both = AbortSignal.any([signal, deadline.signal]);
+  // Aborted however the decision ends, so nothing it was given (its tools)
+  // works once it has answered.
+  const ended = new AbortController();
+  const both = AbortSignal.any([signal, deadline.signal, ended.signal]);
   const acted = new Set<string>();
   const turn = (why: string): FallbackTurn => ({
     type: "turn",
@@ -139,6 +171,7 @@ export async function decide(
     return fallback("failed");
   } finally {
     clearTimeout(timer);
+    ended.abort();
   }
 }
 
