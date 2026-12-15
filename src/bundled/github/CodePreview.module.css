@@ -130,15 +130,32 @@
   overflow: hidden;
   pointer-events: none;
 }
-/* A small card's repository beside its title, when the line takes the
-   caption. */
-.smallWhere {
-  color: var(--text-subtle);
-  font-weight: var(--type-weight-normal);
+/* Up to three lines in the small slot, 3.5rem inside its edge: the bar and
+   the lines share it, centred, with no rule between them. */
+.railCard[data-size="small"] {
+  --small-line: 1rem;
 }
-.smallLine {
-  font-family: var(--font-mono);
-  color: var(--text-standard);
+.railCard[data-size="small"][data-lines="3"] {
+  --small-line: 0.875rem;
+}
+.railCard[data-size="small"] .railLink {
+  justify-content: center;
+}
+.railCard[data-size="small"] .railBar {
+  padding-block: 0;
+  border-bottom: none;
+  line-height: var(--small-line);
+}
+.railCard[data-size="small"] .railBar svg {
+  width: var(--small-line);
+  height: var(--small-line);
+}
+.railCard[data-size="small"] .railCode {
+  flex: none;
+  --diffs-font-size: var(--text-caption);
+  --diffs-line-height: var(--small-line);
+  --diffs-gap-block: 0px;
+  line-height: var(--small-line);
 }
 .railRemove {
   position: absolute;

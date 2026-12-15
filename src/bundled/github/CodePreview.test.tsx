@@ -116,28 +116,19 @@ it("shows a range's first lines with their own numbers in a large card, and open
   expect(await drawnLines(blank.container)).toEqual(["1", "2"]);
 });
 
-it("names the file, lines and branch in a small card", async () => {
-  card(`${base}/blob/main/src/a.ts#L12-L14`, reader(), "small");
-  expect(await screen.findByText("example-org/sample · main")).toBeTruthy();
-  expect(screen.getByText("a.ts:12–14")).toBeTruthy();
-});
-
-it("prefers the small card for a line that fits its caption, and shows the line there", async () => {
-  expect(codeCardSizes(`${base}/blob/main/src/a.ts#L12`)).toEqual({
-    small: true,
-    large: { aspect: 1.6 },
-    prefer: "small",
-  });
-  expect(codeCardSizes(`${base}/blob/main/src/a.ts#L12-L13`).prefer).toBe(
-    "large",
-  );
-  card(
-    `${base}/blob/main/src/a.ts#L2`,
-    reader({ ref: "main", path: "src/a.ts", text: "a\n    const x = 1;\n" }),
-    "small",
-  );
-  expect(await screen.findByText("const x = 1;")).toBeTruthy();
+it("prefers the small card for up to three lines, and shows at most three in it", async () => {
+  const prefer = (hash: string) =>
+    codeCardSizes(`${base}/blob/main/src/a.ts${hash}`).prefer;
+  expect(prefer("#L12")).toBe("small");
+  expect(prefer("#L12-L14")).toBe("small");
+  expect(prefer("#L12-L15")).toBe("large");
+  const one = card(`${base}/blob/main/src/a.ts#L12`, reader(), "small");
+  expect(await drawnLines(one.container)).toEqual(["12"]);
+  expect(screen.getByText("a.ts:12")).toBeTruthy();
   expect(screen.getByText("example-org/sample · main")).toBeTruthy();
+  cleanup();
+  const many = card(`${base}/blob/main/src/a.ts#L12-L20`, reader(), "small");
+  expect(await drawnLines(many.container)).toEqual(["12", "13", "14"]);
 });
 
 it("shows the whole file in the panel with the linked lines marked", async () => {
