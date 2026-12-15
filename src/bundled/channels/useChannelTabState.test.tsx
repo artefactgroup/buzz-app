@@ -16,7 +16,7 @@ import type {
   PanelOpening,
   RegisteredPanel,
 } from "../../features/panels/service";
-import { readView, writeView } from "../../shared/view-state";
+import { clearViewScope, readView, writeView } from "../../shared/view-state";
 import {
   channelTabs,
   choseSince,
@@ -1278,50 +1278,153 @@ test.each(["agent", "page"] as const)(
   "a thread tab renamed by the %s keeps its name across a restart until cleared",
   (by) => {
     const scope = crypto.randomUUID();
+    const [one, two] = ["1".repeat(64), "2".repeat(64)];
     const first = launch(scope, by);
     act(() => {
-      first.tabs.open("alpha", "r1");
-      first.tabs.open("alpha", "r2");
+      first.tabs.open("alpha", one);
+      first.page.result.current.openThreadTab("alpha", two, two, "reply");
     });
-    first.rename("thread:alpha:r1", "Launch plan");
-    first.rename("thread:alpha:r2", "Retro");
+    first.rename(`thread:alpha:${one}`, "Launch plan");
+    first.rename(`thread:alpha:${two}`, "Retro");
     first.page.unmount();
-    // A restart starts with an empty tab store; reopened threads take their names.
+    // Restoring references takes the separate names, not old reply requests.
     const second = launch(scope, by);
-    expect(second.tabs.list("alpha")).toEqual([]);
-    act(() => {
-      second.tabs.open("alpha", "r1");
-      second.page.result.current.openThreadTab("alpha", "r2", "r2");
-    });
     expect(second.page.result.current.tabs).toMatchObject([
-      { id: "thread:alpha:r1", name: "Launch plan" },
-      { id: "thread:alpha:r2", name: "Retro" },
+      { id: `thread:alpha:${one}`, name: "Launch plan" },
+      { id: `thread:alpha:${two}`, name: "Retro" },
     ]);
-    second.rename("thread:alpha:r1", "  ");
-    expect(second.page.result.current.tabs[0]).toMatchObject({
-      name: undefined,
-    });
+    expect(second.page.result.current.tabs[1]).not.toHaveProperty(
+      "replyRequest",
+    );
+    second.rename(`thread:alpha:${one}`, "  ");
     second.page.unmount();
     const third = launch(scope, by);
-    act(() => {
-      third.tabs.open("alpha", "r1");
-      third.tabs.open("alpha", "r2");
-    });
     expect(third.tabs.list("alpha")).toMatchObject([
-      { root: "r1", name: undefined },
-      { root: "r2", name: "Retro" },
+      { root: one, name: undefined },
+      { root: two, name: "Retro" },
     ]);
-    // Another account or community never sees these names.
+    // Another partition never sees these tabs or names.
     third.page.unmount();
     const other = launch(crypto.randomUUID(), by);
-    act(() => {
-      other.tabs.open("alpha", "r2");
-    });
+    expect(other.tabs.list("alpha")).toEqual([]);
+    act(() => other.tabs.open("alpha", two));
     expect(other.tabs.list("alpha")).toMatchObject([
-      { root: "r2", name: undefined },
+      { root: two, name: undefined },
     ]);
   },
 );
+
+test("a routed restart reuses each saved tab in its pane and an old session cannot undo a close", () => {
+  const scope = crypto.randomUUID();
+  const [one, two, three] = ["1".repeat(64), "2".repeat(64), "3".repeat(64)];
+  const first = launch(scope);
+  act(() => {
+    first.page.result.current.openThreadTab("alpha", one, one);
+    first.page.result.current.openThreadTab("alpha", two, two);
+    first.page.result.current.openThreadTab("alpha", three, three);
+    first.page.result.current.moveTab(`thread:alpha:${three}`, "main", 0);
+    first.page.result.current.setPaneOpen(false);
+  });
+  first.rename(`thread:alpha:${three}`, "Main follow-up");
+  const old = first.page.result.current;
+  first.page.unmount();
+  const reopened = launch(scope);
+  const open = reopened.tabs.list("alpha");
+  expect(open).toMatchObject([
+    { root: one, pane: "side", shown: false },
+    { root: two, pane: "side", shown: false },
+    { root: three, pane: "main", name: "Main follow-up", shown: false },
+  ]);
+  act(() =>
+    reopened.page.result.current.enterVisit("main:thread", {
+      channelId: "alpha",
+      messageId: three,
+      rootId: three,
+      pane: "side",
+    }),
+  );
+  expect(reopened.page.result.current).toMatchObject({
+    mainSelected: `thread:alpha:${three}`,
+    paneOpen: false,
+  });
+  expect(reopened.tabs.list("alpha")).toEqual([
+    ...open.slice(0, 2),
+    { ...open[2], shown: true },
+  ]);
+  act(() =>
+    reopened.page.result.current.enterVisit("side:thread", {
+      channelId: "alpha",
+      messageId: one,
+      rootId: one,
+    }),
+  );
+  expect(reopened.page.result.current).toMatchObject({
+    paneOpen: true,
+    selected: `thread:alpha:${one}`,
+  });
+  act(() => {
+    expect(reopened.tabs.close("alpha", two)).toBe("closed");
+  });
+  act(() => old.select(`thread:alpha:${two}`));
+  const successor = launch(scope);
+  expect(successor.tabs.list("alpha")).toMatchObject([
+    { root: one, pane: "side" },
+    { root: three, pane: "main", shown: false },
+  ]);
+  // The last side tab can move to main without losing the main-only layout.
+  act(() =>
+    successor.page.result.current.moveTab(`thread:alpha:${one}`, "main", 0),
+  );
+  expect(launch(scope).tabs.list("alpha")).toMatchObject([
+    { root: one, pane: "main", shown: false },
+    { root: three, pane: "main", shown: false },
+  ]);
+});
+
+test("restoration ignores malformed coordinates and never uses an unidentified scope", () => {
+  const scope = crypto.randomUUID();
+  const root = "1".repeat(64);
+  writeView(scope, "thread-tab-layout.v1", [
+    [
+      "alpha",
+      {
+        side: [
+          ["alpha", "not an event ID"],
+          ["alpha", root],
+        ],
+        main: [
+          ["alpha", root],
+          ["alpha", "not an event ID"],
+        ],
+        sideSelected: "unknown-tab",
+        sideOpen: false,
+      },
+    ],
+  ]);
+  const noViewer = { scope } as RelaySession;
+  expect(
+    renderHook(() => useChannelTabState(noViewer, "alpha")).result.current.tabs,
+  ).toEqual([]);
+  const restored = launch(scope);
+  expect(restored.page.result.current).toMatchObject({
+    selected: `thread:alpha:${root}`,
+    paneOpen: false,
+  });
+  expect(restored.tabs.list("alpha")).toEqual([
+    { root, pane: "side", name: undefined, shown: false },
+  ]);
+});
+
+test("a window predating a scoped storage purge cannot save its tabs again", () => {
+  const scope = crypto.randomUUID();
+  const root = "1".repeat(64);
+  const old = launch(scope);
+  act(() => old.page.result.current.openThreadTab("alpha", root, root));
+  // Another window clears the persistent scope but not this window's owner map.
+  clearViewScope(scope);
+  act(() => old.page.result.current.setPaneOpen(false));
+  expect(launch(scope).page.result.current.tabs).toEqual([]);
+});
 
 test("a provisional tab's saved name moves to its verified root", () => {
   const scope = crypto.randomUUID();

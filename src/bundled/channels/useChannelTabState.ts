@@ -8,7 +8,11 @@ import {
   useSyncExternalStore,
 } from "react";
 import type { RelaySession } from "../../features/relay/session";
-import { readView, writeView } from "../../shared/view-state";
+import {
+  readView,
+  viewScopePurgeToken,
+  writeView,
+} from "../../shared/view-state";
 import type { PanelOpening } from "../../features/panels/service";
 import type { ChannelDrawerOpening } from "./useChannelPanels";
 import {
@@ -51,6 +55,8 @@ export type ConversationTab =
       rootId?: string | undefined;
       /** A name given to the tab, shown instead of its root's text. */
       name?: string | undefined;
+      /** A saved coordinate, not evidence that the viewer can read its channel. */
+      fromLayout?: true | undefined;
     };
 export type TabPane = "main" | "side";
 export const tabPane = (tab: ConversationTab): TabPane =>
@@ -272,6 +278,7 @@ function withThread(
     pane: prior && !relocate ? tabPane(prior) : pane,
     rootId: prior?.rootId,
     name: prior?.name,
+    fromLayout: prior?.fromLayout,
     unreadRequest:
       unreadSince === undefined ? undefined : { readThrough: unreadSince },
   };
@@ -286,16 +293,15 @@ function withThread(
 // Pages mount and unmount during navigation; their tab descriptors belong to
 // the community session. Weak ownership retires them with that session.
 const sessions = new WeakMap<RelaySession, ReturnType<typeof createTabStore>>();
-// History outlives a relay session. Retain only dismissal identities per
-// account/community, never layout, panel objects, editors or callbacks.
+// History outlives a relay session. Keep its dismissal identities separate
+// from the durable thread-tab layout; neither retains live view objects.
 type Retirement = Pick<State, "routedVisits" | "detailVisits">;
 const visitOwners = new Map<string, { channels: Record<string, Retirement> }>();
 const forgetVisits = (scope: string) => {
   visitOwners.delete(scope);
 };
 // A thread tab's name lasts until the tab is closed, across channel switches
-// and restarts, unlike the layout: a thread's tab takes its name again when
-// it reopens. One record per account/community keeps the 256 newest names,
+// and restarts. One record per account/community keeps the 256 newest names,
 // keyed `<channel>:<root>`, "" for a cleared one, oldest first. Leaving the
 // community clears it with its other view state.
 type ThreadTab = Extract<ConversationTab, { kind: "thread" }>;
@@ -387,8 +393,143 @@ function withSavedNames(
   }
   return restored ? { ...next, tabs } : next;
 }
+// Only Messages thread-tab coordinates are saved. The main pane starts on
+// the conversation unless a visit addresses a tab. No opening's focus, reveal
+// or reply requests are saved. Older readers ignore this separate view key.
+const THREAD_LAYOUTS = "thread-tab-layout.v1";
+const MAX_LAYOUTS = 32;
+const MAX_PANE_THREADS = 32;
+const validChannelId = (id: unknown): id is string =>
+  typeof id === "string" && /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,255}$/.test(id);
+const validEventId = (id: unknown): id is string =>
+  typeof id === "string" && /^[0-9a-f]{64}$/.test(id);
+type ThreadRef = [channelId: string, rootId: string, anchor?: string];
+type ThreadLayout = {
+  main: ThreadRef[];
+  side: ThreadRef[];
+  sideSelected: string;
+  sideOpen: boolean;
+};
+const validRef = (ref: unknown): ref is ThreadRef =>
+  Array.isArray(ref) &&
+  (ref.length === 2 || (ref.length === 3 && validEventId(ref[2]))) &&
+  validChannelId(ref[0]) &&
+  validEventId(ref[1]);
+const threadId = (channelId: string, rootId: string) =>
+  `thread:${channelId}:${rootId}`;
+const readRefs = (refs: unknown): ThreadRef[] =>
+  Array.isArray(refs) ? refs.slice(0, MAX_PANE_THREADS).filter(validRef) : [];
+function readLayouts(scope: string) {
+  const stored = readView<unknown>(scope, THREAD_LAYOUTS, undefined);
+  const layouts = new Map<string, ThreadLayout>();
+  if (Array.isArray(stored))
+    for (const entry of stored.slice(-MAX_LAYOUTS)) {
+      if (!Array.isArray(entry) || !validChannelId(entry[0])) continue;
+      const layout = entry[1] as Partial<ThreadLayout> | undefined;
+      if (typeof layout?.sideOpen !== "boolean") continue;
+      const main = readRefs(layout.main);
+      const side = readRefs(layout.side);
+      if (main.length || side.length)
+        layouts.set(entry[0], {
+          main,
+          side,
+          sideSelected:
+            typeof layout.sideSelected === "string" ? layout.sideSelected : "",
+          sideOpen: side.length ? layout.sideOpen : empty.paneOpen,
+        });
+    }
+  return layouts;
+}
+function threadLayout(state: State): ThreadLayout | undefined {
+  const refs = {
+    main: new Map<string, ThreadRef>(),
+    side: new Map<string, ThreadRef>(),
+  };
+  let selected = "";
+  for (const tab of state.tabs) {
+    if (tab.kind !== "thread") continue;
+    const rootId = rootOfTab(tab);
+    if (!validChannelId(tab.channelId) || !validEventId(rootId)) continue;
+    const id = threadId(tab.channelId, rootId);
+    const pane = tabPane(tab);
+    // Prefer a side copy if provisional coordinates coincide; a thread is
+    // saved only once. The normal reader still verifies provisional roots.
+    if (pane === "main" && refs.side.has(id)) continue;
+    if (pane === "side") refs.main.delete(id);
+    const ref: ThreadRef = [tab.channelId, rootId];
+    // Without a verified root, keep the original message for the normal
+    // reader to resolve. A verified thread reopens at its root instead.
+    if (!tab.rootId && tab.messageId !== rootId && validEventId(tab.messageId))
+      ref.push(tab.messageId);
+    refs[pane].set(id, ref);
+    if (pane === "side" && tab.id === state.selected) selected = id;
+  }
+  if (!refs.main.size && !refs.side.size) return undefined;
+  const kept = [...refs.side.keys()].slice(0, MAX_PANE_THREADS);
+  if (selected && !kept.includes(selected))
+    kept[MAX_PANE_THREADS - 1] = selected;
+  return {
+    main: [...refs.main.values()].slice(0, MAX_PANE_THREADS),
+    side: kept.map((id) => refs.side.get(id) as ThreadRef),
+    sideSelected: selectedTabId(selected, kept),
+    sideOpen: kept.length ? state.paneOpen : empty.paneOpen,
+  };
+}
+function restoreLayouts(scope: string, channels: Record<string, State>) {
+  const layouts = readLayouts(scope);
+  if (!layouts.size) return;
+  const names = savedNames(scope);
+  for (const [channelId, layout] of layouts) {
+    const key = keyOf("messages", channelId);
+    const unique = new Map<string, ThreadTab>();
+    for (const pane of ["side", "main"] as const)
+      for (const [target, root, anchor] of layout[pane]) {
+        const id = threadId(target, root);
+        if (unique.has(id)) continue;
+        const name = names.get(`${target}:${root}`);
+        unique.set(id, {
+          id,
+          kind: "thread",
+          channelId: target,
+          messageId: anchor ?? root,
+          pane,
+          fromLayout: true,
+          name: typeof name === "string" && name ? name : undefined,
+        });
+      }
+    const tabs = [...unique.values()];
+    const sideIds = tabs
+      .filter((tab) => tab.pane === "side")
+      .map(({ id }) => id);
+    channels[key] = {
+      ...(channels[key] ?? empty),
+      tabs,
+      selected: sideIds.length
+        ? selectedTabId(layout.sideSelected, sideIds)
+        : empty.selected,
+      paneOpen: layout.sideOpen,
+    };
+  }
+}
+function saveLayout(scope: string, key: string, previous: State, next: State) {
+  if (
+    previous.tabs === next.tabs &&
+    previous.selected === next.selected &&
+    previous.paneOpen === next.paneOpen
+  )
+    return;
+  const [page, channelId] = JSON.parse(key) as [string, string];
+  if (page !== "messages" || !validChannelId(channelId)) return;
+  const layout = threadLayout(next);
+  if (JSON.stringify(layout) === JSON.stringify(threadLayout(previous))) return;
+  const layouts = readLayouts(scope);
+  layouts.delete(channelId);
+  if (layout) layouts.set(channelId, layout);
+  writeView(scope, THREAD_LAYOUTS, [...layouts].slice(-MAX_LAYOUTS));
+}
 function createTabStore(scope?: string) {
   const owner = { channels: (scope && visitOwners.get(scope)?.channels) || {} };
+  const purge = scope ? viewScopePurgeToken(scope) : undefined;
   let channels: Record<string, State> = Object.fromEntries(
     Object.entries(owner.channels).map(([key, visits]) => [
       key,
@@ -396,6 +537,9 @@ function createTabStore(scope?: string) {
     ]),
   );
   if (scope) {
+    // Restore before the page applies its first visit. A routed or later
+    // deliberate selection always wins over a saved one.
+    if (purge !== undefined) restoreLayouts(scope, channels);
     visitOwners.set(scope, owner);
     retainTabVisits(scope, forgetVisits);
   }
@@ -456,17 +600,26 @@ function createTabStore(scope?: string) {
       const previous = channels[key] ?? empty;
       const changed = change(previous);
       if (changed === previous) return;
-      const next = scope
-        ? withSavedNames(scope, previous, changed, () =>
+      // A replaced session may still change its own in-memory store. It
+      // cannot write view state after replacement or a scope purge, including
+      // a leave in another window that cannot reach this window's owner map.
+      const currentScope =
+        scope && visitOwners.get(scope) === owner ? scope : undefined;
+      const durableScope =
+        currentScope &&
+        purge !== undefined &&
+        viewScopePurgeToken(currentScope) === purge
+          ? currentScope
+          : undefined;
+      const next = durableScope
+        ? withSavedNames(durableScope, previous, changed, () =>
             Object.entries(channels).flatMap(([other, state]) =>
               other === key ? [] : state.tabs,
             ),
           )
         : changed;
       channels = { ...channels, [key]: next };
-      // A stale session may still update its own store, but cannot overwrite
-      // the successor's retirement metadata. Records are copy-on-write.
-      if (scope && visitOwners.get(scope) === owner)
+      if (currentScope)
         owner.channels = {
           ...owner.channels,
           [key]: {
@@ -474,6 +627,7 @@ function createTabStore(scope?: string) {
             detailVisits: next.detailVisits,
           },
         };
+      if (durableScope) saveLayout(durableScope, key, previous, next);
       for (const listener of listeners) listener();
     },
   };
@@ -508,8 +662,19 @@ export function channelTabs(session: RelaySession, navigation?: Navigation) {
   const threads = (channelId: string) => {
     const state = stateOf(channelId);
     const visible = store.visible(keyOf("messages", channelId));
-    const selected = sideSelection(state);
-    return state.tabs.flatMap((tab) =>
+    const tabs = state.tabs.filter(
+      (tab) =>
+        tab.kind !== "thread" ||
+        !tab.fromLayout ||
+        (!session.channels.revoked?.(tab.channelId) &&
+          session.channels
+            .list()
+            .channels.some(
+              (channel) => channel.id === tab.channelId && !channel.cached,
+            )),
+    );
+    const selected = sideSelection({ ...state, tabs });
+    return tabs.flatMap((tab) =>
       tab.kind === "thread" && tab.channelId === channelId
         ? [
             {

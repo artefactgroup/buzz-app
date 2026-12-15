@@ -1,6 +1,8 @@
-import { test, expect } from "./fixture.mjs";
+import { expect } from "./fixture.mjs";
+import { diskTest as test } from "./disk-profile.mjs";
 import { activate, open } from "./timeline.mjs";
 import { openChannelDetails } from "./channel-details.mjs";
+import { hoverMessage } from "./message-actions.mjs";
 
 test.use({
   video: "on",
@@ -338,6 +340,138 @@ test("X on an inactive thread skips its visits through native history while pres
       .getByRole("complementary", { name: "Thread", exact: true })
       .getByText("Thread root 1", { exact: true }),
   ).toBeVisible();
+});
+
+test("both panes restore after a full browser restart", async ({
+  app,
+  disk,
+}) => {
+  const page = await disk.open();
+  const { tabs, openThread, address } = await start(page, app);
+  const replyToNew = async (title) => {
+    const root = app.append("primary", "alpha", title);
+    const row = page.locator(
+      `[data-channel-timeline="alpha"] [data-message-id="${root.id}"]`,
+    );
+    await hoverMessage(row);
+    await row.getByRole("button", { name: "Reply", exact: true }).click();
+    return root;
+  };
+  const mainStrip = (page) =>
+    page.getByRole("tablist", { name: "Channel tabs" });
+  const mainThreads = (page) =>
+    mainStrip(page).locator('[role="tab"][data-tab-value^="thread:"]');
+  const conversation = (page) =>
+    mainStrip(page).getByRole("tab", { name: "Alpha", exact: true });
+
+  await openThread(0);
+  await openThread(1);
+  await replyToNew("Planning thread");
+  await expect(tabs).toHaveText([
+    "Thread root 0",
+    "Thread root 1",
+    "Planning thread",
+  ]);
+  // Save a non-chronological order and a selection other than the first tab.
+  await tabs.last().press("Alt+Shift+ArrowLeft");
+  const arranged = ["Thread root 0", "Planning thread", "Thread root 1"];
+  await expect(tabs).toHaveText(arranged);
+
+  await page.evaluate(() => {
+    localStorage.setItem("buzz-thread-placement.v1", "main");
+    window.dispatchEvent(new Event("buzz-thread-placement-changed"));
+  });
+  await replyToNew("Design thread");
+  await expect(mainThreads(page)).toHaveText(["Design thread"]);
+  await conversation(page).click();
+  const reviewRoot = await replyToNew("Review thread");
+  await expect(mainThreads(page)).toHaveText([
+    "Design thread",
+    "Review thread",
+  ]);
+  await expect.poll(address).toMatchObject({
+    status: "opened",
+    entry: { target: { threadRootId: reviewRoot.id } },
+  });
+  const reviewUrl = page.url();
+  await mainThreads(page).last().press("Alt+Shift+ArrowLeft");
+  const mainOrder = ["Review thread", "Design thread"];
+  await expect(mainThreads(page)).toHaveText(mainOrder);
+  await expect(tabs).toHaveText(arranged);
+  await tabs.last().click();
+  await expect(tabs.last()).toHaveAttribute("aria-selected", "true");
+  await expect(mainThreads(page).first()).toHaveAttribute(
+    "aria-selected",
+    "true",
+  );
+
+  // Unopened tabs can have fallback names until their roots are read. Check
+  // the exact visible tab identities and order, then check the selected reader.
+  const tabIds = (strip) =>
+    strip.evaluateAll((tabs) => tabs.map((tab) => tab.dataset.tabValue));
+  const expectedMain = await tabIds(mainThreads(page));
+  const expectedSide = await tabIds(tabs);
+
+  // Stop the browser and start a fresh process on the same disposable profile.
+  const reopened = await disk.open();
+  await reopened.goto(app.origin);
+  const side = reopened.getByRole("tablist", { name: "Panel tabs" });
+  const restored = side.getByRole("tab");
+  await expect.poll(() => tabIds(restored)).toEqual(expectedSide);
+  await expect(restored.last()).toHaveAttribute("aria-selected", "true");
+  await expect.poll(() => tabIds(mainThreads(reopened))).toEqual(expectedMain);
+  await expect(conversation(reopened)).toHaveAttribute("aria-selected", "true");
+  await expect(
+    reopened
+      .getByRole("complementary", { name: "Thread", exact: true })
+      .getByText("Thread root 1", { exact: true }),
+  ).toBeVisible();
+  // A fresh start at the thread's address reuses its main tab even when
+  // new openings default to inline. Open a document, not a hash jump.
+  await reopened.evaluate(() => {
+    localStorage.setItem("buzz-thread-placement.v1", "inline");
+  });
+  const routed = new URL(reviewUrl);
+  routed.searchParams.set("restart", "thread");
+  await reopened.goto(routed.href);
+  await expect.poll(() => tabIds(mainThreads(reopened))).toEqual(expectedMain);
+  await expect(mainThreads(reopened).first()).toHaveAttribute(
+    "aria-selected",
+    "true",
+  );
+  await expect.poll(() => tabIds(restored)).toEqual(expectedSide);
+  await expect(
+    reopened
+      .locator("[data-main-workspace]")
+      .getByRole("textbox", { name: "Reply to thread", exact: true }),
+  ).toBeVisible();
+  const close = (tab) =>
+    tab.locator("xpath=..").getByRole("button", { name: /^Close / });
+  await close(mainThreads(reopened).first()).click();
+  await expect
+    .poll(() => tabIds(mainThreads(reopened)))
+    .toEqual(expectedMain.slice(1));
+  await close(restored.first()).click();
+  await expect.poll(() => tabIds(restored)).toEqual(expectedSide.slice(1));
+  const toggle = reopened.getByRole("button", { name: "Toggle tab pane" });
+  await toggle.click();
+  // Hide is the last change. Reopen immediately with no storage poll or wait.
+  const again = await disk.open();
+  await again.goto(app.origin);
+  await expect
+    .poll(() => tabIds(mainThreads(again)))
+    .toEqual(expectedMain.slice(1));
+  await expect(conversation(again)).toHaveAttribute("aria-selected", "true");
+  const restoredToggle = again.getByRole("button", {
+    name: "Toggle tab pane",
+  });
+  await expect(restoredToggle).toHaveAttribute("aria-expanded", "false");
+  const againSide = again.getByRole("tablist", { name: "Panel tabs" });
+  await expect(againSide).toBeHidden();
+  await restoredToggle.click();
+  const againTabs = againSide.getByRole("tab");
+  await expect.poll(() => tabIds(againTabs)).toEqual(expectedSide.slice(1));
+  await expect(againTabs.last()).toHaveAttribute("aria-selected", "true");
 });
 
 test("a cold thread closes to its own channel in place", async ({

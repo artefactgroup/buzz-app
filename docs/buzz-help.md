@@ -135,8 +135,12 @@ if that desktop app is up and running.
   a plugin's link to a message, returns you to that page when you close it.
   The channel's name at the top of a thread shown
   outside its channel goes to that channel at the thread's first message,
-  with the thread closed. Calls and apps always open as tabs on the
-  right.
+  with the thread closed. In Messages, open thread tabs return in the same
+  pane and order on this device after a restart, once their conversations are
+  available. The side pane keeps its selection and whether it was shown or
+  hidden. The main pane starts on the conversation unless you open a thread
+  link. Closed tabs stay closed; inline sheets do not reopen. Calls and apps
+  always open as tabs on the right.
 - **Canvas**: a channel with Canvas content shows **View canvas** in its
   header. Use **Channel actions → View canvas** to start one. Choose **Editing**
   for formatting tools. In Editing, toggle **Markdown source** to edit the

@@ -14,6 +14,7 @@ import userEvent from "@testing-library/user-event";
 import { StrictMode } from "react";
 import { PanelWorkspace } from "../../features/panels/PanelWorkspace";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
+import type { ChannelSummary } from "../../features/relay/contracts";
 import type { RelaySession } from "../../features/relay/session";
 import type { RelayData } from "../../features/relay/service";
 import type {
@@ -24,6 +25,7 @@ import type {
   RegisteredPanel,
 } from "../../features/panels/service";
 import { createAgentLibrary } from "../../features/agents/library";
+import { clearViewScope } from "../../shared/view-state";
 import { setThreadPlacementPreference } from "../../features/messages/thread-preferences";
 import {
   channelTabs,
@@ -828,6 +830,112 @@ it("the current verified read-only preview owns its thread host, but unrelated p
   expect(h.result.current.workspace.hosts).toHaveLength(1);
   h.rerender({ cached: true });
   expect(h.result.current.workspace.hosts).toHaveLength(0);
+});
+
+it("a restored strip waits for channel proof without losing tabs or taking selection back", () => {
+  const alpha = { id: "alpha", name: "Alpha" };
+  const beta = { id: "beta", name: "Beta" };
+  const root = "1".repeat(64);
+  const other = "2".repeat(64);
+  const second = "3".repeat(64);
+  const mainRoot = "4".repeat(64);
+  const scope = `https://example.org:${crypto.randomUUID()}`;
+  onTestFinished(() => clearViewScope(scope));
+  const emptyPanels: RegisteredPanel[] = [];
+  const panels = {
+    snapshot: () => emptyPanels,
+    subscribe: () => () => {},
+  } as unknown as Panels;
+  let roster: readonly ChannelSummary[] = [alpha, { ...beta, cached: true }];
+  let revoked = false;
+  const session = () =>
+    ({
+      scope,
+      viewer: "viewer",
+      channels: {
+        list: () => ({ status: "ready", channels: roster }),
+        revoked: (id: string) => revoked && id === beta.id,
+        window: () => ({ rows: [] }),
+      },
+    }) as unknown as RelaySession;
+  const first = session();
+  const opened = renderHook(() => useChannelTabState(first, alpha.id));
+  act(() => {
+    opened.result.current.openThreadTab(beta.id, other, other);
+    opened.result.current.openThreadTab(alpha.id, root, root);
+    opened.result.current.openThreadTab(alpha.id, second, second);
+    opened.result.current.openThreadTab(
+      alpha.id,
+      mainRoot,
+      mainRoot,
+      undefined,
+      "main",
+    );
+    opened.result.current.selectThread(beta.id, other);
+    opened.result.current.renameTab(`thread:beta:${other}`, "Private tab name");
+  });
+  opened.unmount();
+
+  const live = session();
+  const relay = {
+    snapshot: () => ({ status: "ready", session: live }),
+  } as unknown as RelayData;
+  const h = renderHook(() => {
+    const state = useChannelTabState(live, alpha.id);
+    return {
+      state,
+      workspace: useConversationTabs({
+        state,
+        relay,
+        session: live,
+        panels,
+        current: alpha,
+        channels: roster,
+        scope,
+        profiles: new Map(),
+        conversationIcon: () => null,
+        leadingIds: [],
+        continuingVisit: true,
+        isLive: () => true,
+        openLink: () => false,
+        mainPane: true,
+      }),
+    };
+  });
+  const ids = () => h.result.current.workspace.items.map(({ id }) => id);
+  const one = `thread:alpha:${root}`;
+  const two = `thread:alpha:${second}`;
+  const mainId = `thread:alpha:${mainRoot}`;
+  expect(ids()).toEqual([one, two]);
+  expect(h.result.current.workspace.mainItems.map(({ id }) => id)).toEqual([
+    mainId,
+  ]);
+  expect(h.result.current.workspace.selectedMain).toBe("conversation");
+  const moving = h.result.current.workspace.items[0];
+  if (!moving || !("move" in moving)) throw new Error("Missing movable tab");
+  act(() => moving.move?.(1));
+  expect(ids()).toEqual([two, one]);
+  // An omission from a partial list doesn't retire the saved tab either.
+  roster = [alpha];
+  h.rerender();
+  expect(ids()).toEqual([two, one]);
+  roster = [alpha, beta];
+  h.rerender();
+  expect(ids()).toEqual([`thread:beta:${other}`, two, one]);
+  expect(h.result.current.workspace.selectedTab).toBe(one);
+  // The unselected main tab starts no reader, even after channel confirmation.
+  expect(h.result.current.workspace.hosts).toHaveLength(1);
+  act(() => h.result.current.state.selectMain(mainId));
+  expect(h.result.current.workspace.hosts).toHaveLength(2);
+  revoked = true;
+  h.rerender();
+  expect(ids()).toEqual([two, one]);
+  const successor = session();
+  expect(
+    renderHook(() =>
+      useChannelTabState(successor, alpha.id),
+    ).result.current.tabs.map(({ id }) => id),
+  ).toEqual([two, one, mainId]);
 });
 
 it.each(["member", "guest"] as const)(
