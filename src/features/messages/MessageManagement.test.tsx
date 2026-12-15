@@ -15,7 +15,7 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
-import { useEffect, useSyncExternalStore } from "react";
+import { useSyncExternalStore } from "react";
 import { ConversationPresentation } from "../conversation/ConversationPresentation";
 import {
   MenuRoot,
@@ -28,8 +28,9 @@ import {
   MessageManagementStatus,
   MessageReadStateItem,
   useMessageKeyActions,
-  useMessageVisit,
 } from "./MessageManagement";
+import { ChannelTimeline } from "./ChannelTimeline";
+import { PaneShownScope } from "../panels/pane-shown";
 import { createRelaySession } from "../relay/session";
 import { followUpRecovery } from "./follow-up-storage";
 import { readJournal, type ReadJournal } from "../relay/read-state-storage";
@@ -2144,16 +2145,25 @@ it("row visits wait for the timeline's loaded messages, then follow document foc
       ...h.owner.session,
       unread: { ...h.owner.session.unread, setChannelActive: setActive },
     };
-    function Timeline({ loaded }: { loaded: boolean }) {
-      const visit = useMessageVisit(session, "room");
-      useEffect(() => {
-        if (loaded) visit?.show();
-      }, [loaded, visit]);
-      return null;
-    }
-    const tree = (loaded: boolean) => (
+    const tree = (loaded: boolean, shown = true) => (
       <MessageManagement session={session} channelId="room">
-        <Timeline loaded={loaded} />
+        <PaneShownScope shown={shown}>
+          <ChannelTimeline
+            channelId="room"
+            scope="row-visit"
+            queries={session}
+            window={{
+              channelId: "room",
+              status: loaded ? "ready" : "loading",
+              freshness: loaded ? "verified" : "cached",
+              error: undefined,
+              hasMore: false,
+              loadingOlder: false,
+              rows: [],
+            }}
+            onOpenLink={() => false}
+          />
+        </PaneShownScope>
       </MessageManagement>
     );
     const view = render(tree(false));
@@ -2165,6 +2175,10 @@ it("row visits wait for the timeline's loaded messages, then follow document foc
     focus.mockReturnValue(true);
     act(() => window.dispatchEvent(new Event("focus")));
     // Still loading, or offline: the row keeps its unread message.
+    expect(snapshot().row?.observedCount).toBe(1);
+    // Loaded behind another tab is not shown either.
+    view.rerender(tree(true, false));
+    await act(async () => {});
     expect(snapshot().row?.observedCount).toBe(1);
     view.rerender(tree(true));
     expect(snapshot().row?.observedCount).toBe(0);

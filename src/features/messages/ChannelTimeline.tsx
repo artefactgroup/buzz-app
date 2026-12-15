@@ -101,6 +101,7 @@ import {
 } from "./history-prefetch";
 import { useMessageSelection } from "./use-message-selection";
 import { useMessageVisit } from "./MessageManagement";
+import { usePanelShown } from "../panels/pane-shown";
 import { useReplyHold } from "./reply-hold";
 
 // Native upward scrolling can start on a focused message link or button.
@@ -576,10 +577,12 @@ function Timeline({
     window.status === "ready" &&
     window.freshness === "verified" &&
     !awaitingHead;
-  // The channel's row is seen once its loaded messages are shown, not on entry.
+  // The channel's row is seen once its loaded messages are shown, not on entry
+  // or behind another tab.
+  const panelShown = usePanelShown();
   useEffect(() => {
-    if (pageVerified && messageVisit?.ready) messageVisit.show();
-  }, [pageVerified, messageVisit]);
+    if (pageVerified && panelShown && messageVisit?.ready) messageVisit.show();
+  }, [pageVerified, panelShown, messageVisit]);
   const boundaryBaseline = useRef<NewMessageBoundaryBaseline | undefined>(
     retainedVisit?.baseline,
   );
