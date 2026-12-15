@@ -2626,10 +2626,8 @@ it("follows and unfollows a row's thread from its menu", async () => {
   await waitFor(() => expect(rows()).toHaveLength(2));
   if (!next) throw new Error("Missing the row after A thread update");
   await waitFor(() =>
-      expect(
-        within(next).getByRole("button", { name: /^Open / }),
-      ).toHaveFocus(),
-    );
+    expect(within(next).getByRole("button", { name: /^Open / })).toHaveFocus(),
+  );
   // A channel message offers to follow the thread it would start.
   await choose("Please review", "Follow thread");
   await waitFor(() =>
