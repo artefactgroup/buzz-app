@@ -1531,6 +1531,40 @@ function attachable(t: ReturnType<typeof setup>) {
   };
 }
 
+it("keeps a too-old send's photo when Discard unlocks its draft", async () => {
+  const t = setup();
+  t.publish.mockRejectedValueOnce(new Error("Receipt lost"));
+  const first = attachable(t);
+  await t.user.click(await screen.findByRole("option", { name: "Avery" }));
+  // The photo is never saved, so the outbox holds its only copy.
+  const write = vi
+    .spyOn(Storage.prototype, "setItem")
+    .mockImplementation(() => {
+      throw new Error("Quota exceeded");
+    });
+  await first.attach();
+  await waitFor(() => expect(first.files.snapshot()[0]?.status).toBe("ready"));
+  await t.user.click(send());
+  await screen.findByRole("alert");
+  await waitFor(() =>
+    expect(t.records().find((item) => item.recovery)?.delivery).toBe("unknown"),
+  );
+  first.view.unmount();
+  first.owner.dispose();
+  write.mockRestore();
+  t.publish.mockRejectedValue(new PublishRejected(OLD_EVENT_NOT_FOUND));
+  attachable(t);
+  await t.user.click(await screen.findByRole("button", { name: "Retry send" }));
+  await t.user.click(await screen.findByRole("button", { name: "Discard" }));
+  await waitFor(() =>
+    expect(t.records().some((item) => item.recovery)).toBe(false),
+  );
+  expect(
+    await screen.findByRole("button", { name: "Remove photo.png" }),
+  ).toBeInTheDocument();
+  expect(send()).toBeEnabled();
+});
+
 it.each(["", "See attached"])(
   "sends a photo with caption %j and clears files on delivery",
   async (caption) => {

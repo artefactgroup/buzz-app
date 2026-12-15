@@ -22,7 +22,7 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
-import { attachmentMessage } from "../relay/attachments";
+import { attachmentMessage, imetaAttachments } from "../relay/attachments";
 import type { OutgoingEvent } from "../relay/outbox";
 import type { RelaySession } from "../relay/session";
 import type { ConversationExtensions } from "../conversation/contracts";
@@ -698,11 +698,15 @@ export function NewMessage({
   }
   async function discard() {
     if (!pending || !record?.recovery) return;
-    // Only the send goes, never the only copy of its text: it becomes the
-    // draft to these people, and a different saved draft replaces it only
+    // Only the send goes, never the only copy of its text or files: they
+    // become the draft to these people, and a different saved draft replaces it only
     // once asked again.
     const own = draftKeyFor(pending.people);
     const saved = mentionDraft(readView<unknown>(scope, own, null) ?? "");
+    const files = keptFiles(keeping, own);
+    if (!files.snapshot().length)
+      for (const upload of imetaAttachments(pending.attachments))
+        files.addUploaded(upload);
     if (!hasDraftContent(saved)) {
       if (!writeView(scope, own, pending.draft)) {
         setError("Your draft couldn’t be kept. Try again.");
