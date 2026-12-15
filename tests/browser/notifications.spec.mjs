@@ -1,3 +1,4 @@
+import { openPluginView } from "./plugin-settings.mjs";
 import { pauseClock } from "./clock.mjs";
 import { communitySwitcher, selectCommunity } from "./navigation.mjs";
 import { pluginAction } from "./plugin-settings.mjs";
@@ -800,6 +801,7 @@ test("an installed producer shares policy and OS click navigation, including aft
       section: "plugins",
     }),
   );
+  await openPluginView(page, "Installed plugins");
   await pluginAction(page, "Notification fixture").click();
   expect(
     await page.evaluate((input) => window.fixtureNotify(input), {

@@ -1,7 +1,14 @@
 import type { Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { motion, useReducedMotion } from "motion/react";
-import { useId, useLayoutEffect, useRef, useState } from "react";
+import {
+  type ReactNode,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import { Button } from "../shared/design-system/ui/Button";
 import { safeLinkUrl } from "../features/relay/message-content";
 import {
@@ -19,6 +26,15 @@ const PROFILE: MarkdownProfile = {
   urlTransform: (url) => safeLinkUrl(url) ?? null,
 };
 const CAPABILITIES = { copy: true };
+// Matches the short-sheet layout in Settings.module.css.
+const SHORT_VIEWPORT = "(max-height: 44rem)";
+const isShortViewport = () =>
+  window.matchMedia?.(SHORT_VIEWPORT).matches ?? false;
+function subscribeToViewport(listener: () => void) {
+  const query = window.matchMedia?.(SHORT_VIEWPORT);
+  query?.addEventListener("change", listener);
+  return () => query?.removeEventListener("change", listener);
+}
 // The pane already titles the plugin (h2); README sections nest beneath it.
 const MARKDOWN: Components = {
   ...sharedComponents,
@@ -30,12 +46,24 @@ const MARKDOWN: Components = {
   h6: ({ children }) => <h6>{children}</h6>,
 };
 
-export function PluginReadme({ text }: { text: string }) {
+export function PluginReadme({
+  text,
+  previewRem = 20,
+  details,
+}: {
+  text: string;
+  previewRem?: number;
+  details?: ReactNode;
+}) {
   const id = useId();
   const content = useRef<HTMLDivElement>(null);
   // Null means no disclosure action yet: apply measurements without animation.
   const [expanded, setExpanded] = useState<boolean | null>(null);
-  const [size, setSize] = useState({ height: 0, limit: 320 });
+  const [size, setSize] = useState({ height: 0, limit: previewRem * 16 });
+  const shortViewport = useSyncExternalStore(
+    subscribeToViewport,
+    isShortViewport,
+  );
   const reducedMotion = useReducedMotion();
   useLayoutEffect(() => {
     const element = content.current;
@@ -44,7 +72,7 @@ export function PluginReadme({ text }: { text: string }) {
       setSize({
         height: element.scrollHeight,
         limit:
-          20 *
+          previewRem *
           (Number.parseFloat(
             getComputedStyle(document.documentElement).fontSize,
           ) || 16),
@@ -56,8 +84,9 @@ export function PluginReadme({ text }: { text: string }) {
         : new ResizeObserver(measure);
     observer?.observe(element);
     return () => observer?.disconnect();
-  }, []);
-  const overflow = size.height > size.limit;
+  }, [previewRem]);
+  const clipped = !shortViewport && size.height > size.limit;
+  const showToggle = !shortViewport && (clipped || !!details);
   const instant =
     reducedMotion ||
     document.documentElement.hasAttribute("data-keyboard-navigation");
@@ -66,16 +95,20 @@ export function PluginReadme({ text }: { text: string }) {
       <motion.div
         id={id}
         className={styles.clip}
-        data-collapsed={(overflow && !expanded) || undefined}
+        data-collapsed={(clipped && !expanded) || undefined}
         initial={false}
-        style={expanded === null ? { maxHeight: "20rem" } : {}}
-        animate={{ height: overflow && !expanded ? size.limit : "auto" }}
+        style={
+          expanded === null && !shortViewport
+            ? { maxHeight: `${previewRem}rem` }
+            : {}
+        }
+        animate={{ height: clipped && !expanded ? size.limit : "auto" }}
         transition={{
-          duration: instant || expanded === null ? 0 : 0.2,
+          duration: instant || shortViewport || expanded === null ? 0 : 0.2,
           ease: [0.2, 0.8, 0.2, 1],
         }}
         onFocusCapture={() => {
-          if (overflow) setExpanded(true);
+          if (clipped) setExpanded(true);
         }}
       >
         <div ref={content}>
@@ -88,9 +121,16 @@ export function PluginReadme({ text }: { text: string }) {
             className={styles.readme}
           />
         </div>
+        {(expanded || shortViewport) && details && (
+          <div className={text ? styles.details : undefined}>{details}</div>
+        )}
       </motion.div>
-      {overflow && (
-        <div className={styles.more} data-collapsed={!expanded || undefined}>
+      {showToggle && (
+        <div
+          className={styles.more}
+          data-collapsed={!expanded || undefined}
+          data-overlay={(clipped && !expanded) || undefined}
+        >
           <Button
             variant="subtle"
             size="sm"

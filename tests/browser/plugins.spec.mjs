@@ -1,4 +1,4 @@
-import { pluginAction } from "./plugin-settings.mjs";
+import { setPluginEnabled } from "./plugin-settings.mjs";
 import {
   closeSettings,
   newChat,
@@ -48,14 +48,14 @@ test("a second plugin uses the same launcher slot without remounting a legacy pa
   await button(page, "Notes").click();
   await openSettings(page);
   await selectSettingsSection(page, "Manage plugins");
-  await pluginAction(page, "Notes fixture").click();
+  await setPluginEnabled(page, "Notes fixture", false);
   // The workspace behind Settings is hidden; inspect it after closing.
   await closeSettings(page);
   await expect(button(page, "Notes")).toHaveCount(0);
   await expect(card(page, "Notes")).toHaveCount(0);
   await openSettings(page);
   await selectSettingsSection(page, "Manage plugins");
-  await pluginAction(page, "Notes fixture").click();
+  await setPluginEnabled(page, "Notes fixture", true);
   await closeSettings(page);
   await expect(button(page, "Notes")).toBeVisible();
   await expect(card(page, "Notes")).toHaveCount(0);
@@ -180,7 +180,7 @@ test("A new Solo chat places companion plugins in its draft state and removes di
   await button(page, "Notes").click();
   await openSettings(page);
   await selectSettingsSection(page, "Manage plugins");
-  await pluginAction(page, "Notes fixture").click();
+  await setPluginEnabled(page, "Notes fixture", false);
   await closeSettings(page);
   await newChat(page);
   await expect(card(page, "Notes")).toHaveCount(0);

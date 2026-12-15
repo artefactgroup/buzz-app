@@ -7,8 +7,8 @@ export function SettingsGroup({
   layout = "rows",
 }: {
   children: ReactNode;
-  /** `cards` gives each child its own bordered card instead of dividers. */
-  layout?: "rows" | "form" | "cards";
+  /** `plain` keeps the row inset with no boundary or dividers. */
+  layout?: "rows" | "form" | "cards" | "plain";
 }) {
   return (
     <div data-buzz-ui="" className="buzz-settings-group" data-layout={layout}>

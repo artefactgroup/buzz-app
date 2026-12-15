@@ -1,0 +1,235 @@
+.row {
+  position: relative;
+  isolation: isolate;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  container-type: inline-size;
+}
+
+/* Extend the details button through the row gutter while keeping the
+   separate action above its hit area. */
+.row::before,
+.open::after {
+  content: "";
+  position: absolute;
+  inset: 0 calc(-1 * var(--settings-group-inset, 0px));
+}
+
+.row::before {
+  z-index: -1;
+  pointer-events: none;
+  transition: background-color var(--duration-state) var(--easing-state);
+}
+
+.row:first-child::before {
+  border-start-start-radius: calc(var(--radius-container) - 1px);
+  border-start-end-radius: calc(var(--radius-container) - 1px);
+}
+
+.row:last-child::before {
+  border-end-start-radius: calc(var(--radius-container) - 1px);
+  border-end-end-radius: calc(var(--radius-container) - 1px);
+}
+
+[data-layout="plain"] .row::before {
+  border-radius: var(--radius-panel);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .row:hover::before {
+    background-color: var(--affordance-panel-hover);
+  }
+
+  [data-layout="plain"] .row:hover .icon {
+    --plugin-thumbnail-fill: var(--affordance-subtle-hover);
+  }
+}
+
+.row:has(> .open[aria-expanded="true"])::before {
+  background: color-mix(in srgb, var(--surface-control) 30%, transparent);
+}
+
+.open[data-enabled="false"] {
+  color: var(--text-secondary);
+}
+
+.row:has(> .open:active)::before {
+  background-color: var(--affordance-subtle-pressed);
+}
+
+.icon {
+  position: relative;
+  display: grid;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  place-items: center;
+  border-radius: 24%;
+  background: var(--plugin-thumbnail-fill, var(--surface-control));
+  color: var(--text-secondary);
+}
+
+.icon:has(> svg:only-child) {
+  box-shadow: inset 0 0 0 1px var(--border-standard);
+}
+
+.icon > span {
+  width: 100%;
+  height: 100%;
+}
+
+.icon > img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  background: var(--plugin-thumbnail-fill, var(--surface-control));
+  object-fit: contain;
+}
+
+.open {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  padding-block: var(--space-3);
+  color: var(--text-standard);
+  text-align: start;
+  cursor: pointer;
+}
+
+.open:focus-visible {
+  outline: 2px solid var(--border-focus);
+  outline-offset: -2px;
+}
+
+.leading {
+  display: grid;
+  width: var(--space-16);
+  aspect-ratio: 1;
+  margin-inline-end: var(--space-1);
+}
+
+.preview {
+  --stack-depth: 0px;
+  position: relative;
+  display: grid;
+  place-items: center end;
+  isolation: isolate;
+  pointer-events: none;
+}
+
+/* Center the entire stack, including the edges below the front image. */
+.preview:has(> img:nth-child(2)) {
+  --stack-depth: var(--space-1h);
+  place-self: center end;
+  margin-block-end: var(--stack-depth);
+}
+
+.preview:has(> img:nth-child(3)) {
+  --stack-depth: var(--space-3);
+}
+
+.preview > :is(img, video) {
+  display: block;
+  max-inline-size: var(--space-16);
+  max-block-size: calc(var(--space-16) - var(--stack-depth));
+  border-radius: calc(var(--radius-chip) - var(--space-1));
+  box-shadow: 0 0 0 1px var(--border-standard);
+}
+
+.preview > :not(:only-child) {
+  box-shadow: var(--shadow-xs);
+}
+
+.preview > img:not(:first-child) {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  opacity: 0.65;
+  transform-origin: bottom;
+  transform: translateY(var(--space-1h)) scale(0.88);
+}
+
+.preview > img:nth-child(3) {
+  z-index: -2;
+  opacity: 0.35;
+  transform: translateY(var(--space-3)) scale(0.76);
+}
+
+.title {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1);
+}
+
+.title svg {
+  flex: none;
+  color: var(--text-secondary);
+}
+
+.open [class~="buzz-choice-row-content"] {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.action {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+  padding-block: var(--space-2);
+  padding-inline-start: var(--space-3);
+  pointer-events: none;
+}
+
+.action > * {
+  pointer-events: auto;
+}
+
+@container (max-width: 25rem) {
+  .open [class~="buzz-choice-row"] {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    row-gap: var(--space-1);
+  }
+
+  .open [class~="buzz-choice-row-trailing"] {
+    grid-column: 2 / -1;
+  }
+}
+
+@container (max-width: 32rem) {
+  .action:has(> :nth-child(2)) {
+    grid-column: 1 / -1;
+    padding: 0 0 var(--space-3);
+  }
+}
+
+@container (max-width: 20rem) {
+  .action {
+    grid-column: 1 / -1;
+    padding: 0 0 var(--space-3);
+  }
+}
+
+.largePreview {
+  container-type: inline-size;
+  display: grid;
+  place-items: center;
+  background: var(--surface-inset);
+}
+
+.largePreview > :is(img, video):not([hidden]) {
+  grid-area: 1 / 1;
+  width: 100%;
+  max-height: 62.5cqw;
+  object-fit: contain;
+  background: var(--surface-inset);
+}

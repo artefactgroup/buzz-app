@@ -405,9 +405,9 @@ export function createViews(
     cancelled:
       "The review closed before anything was installed. Nothing changed.",
     unavailable:
-      "Buzz couldn't open its install review. Close any other plugin review in Settings, wait a moment, then try again.",
+      "Buzz couldn't open its install review. Close any other plugin review, wait a moment, then try again.",
     failed:
-      "Buzz couldn't use this listing's source. Check its repository, or add it from Settings.",
+      "Buzz couldn't use this listing's source. Check its repository, or add it from Manage plugins.",
   };
 
   function Progress({ listing }: { listing: Listing }) {
@@ -448,7 +448,7 @@ export function createViews(
               ? `${listing.name} was ${phase === "updated" ? "updated" : "added"}. ${
                   on
                     ? "It is turned on."
-                    : "Check Settings → Plugins to see whether it is turned on."
+                    : "Check Manage plugins to see whether it is turned on."
                 }`
               : null}
           </Step>
@@ -459,7 +459,7 @@ export function createViews(
           >
             {done
               ? !on
-                ? "Once it is turned on in Settings → Plugins."
+                ? "Once it is turned on in Manage plugins."
                 : listing.setup?.length
                   ? "Once the steps above are done."
                   : "Nothing else to set up."
@@ -492,7 +492,7 @@ export function createViews(
                 })
               }
             >
-              Manage in Settings
+              Manage plugins
             </button>
           </div>
         ) : null}
@@ -597,14 +597,14 @@ export function createViews(
                 onClose();
               }}
             >
-              Open plugin settings
+              Open Manage plugins
             </button>
           </div>
         }
       >
         <ol>
           <li>
-            Open <strong>Settings → Plugins → Manage plugins</strong> and choose{" "}
+            Open <strong>Plugins → Manage plugins</strong> and choose{" "}
             <strong>Git repository</strong>.
           </li>
           <li>

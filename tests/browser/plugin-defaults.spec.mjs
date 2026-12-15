@@ -1,4 +1,9 @@
-import { pluginAction } from "./plugin-settings.mjs";
+import {
+  pluginAction,
+  searchBrowsePlugins,
+  openPluginView,
+  setPluginEnabled,
+} from "./plugin-settings.mjs";
 import { openCommunityPicker } from "./navigation.mjs";
 import {
   closeSettings,
@@ -13,6 +18,7 @@ const button = (page, name) => page.getByRole("button", { name, exact: true });
 async function plugins(page) {
   await openSettings(page);
   await selectSettingsSection(page, "Manage plugins");
+  await openPluginView(page, "Installed plugins");
 }
 
 // An unseeded page exercises startup ordering: plugin storage must mark the
@@ -93,6 +99,7 @@ test("an untouched client profile keeps its defaults and can opt in to Docs", as
       await expect(pluginAction(upgraded, name)).toHaveAccessibleName(
         /^Disable /,
       );
+    await searchBrowsePlugins(upgraded, "Bestie");
     await expect(pluginAction(upgraded, "Bestie")).toHaveAccessibleName(
       /^Enable /,
     );
@@ -112,11 +119,13 @@ test("an untouched client profile keeps its defaults and can opt in to Docs", as
     .getByRole("button", { name: "Docs", exact: true });
   await expect(docs).toHaveCount(0);
   await plugins(upgraded);
+  await searchBrowsePlugins(upgraded, "Docs");
   const action = pluginAction(upgraded, "Docs");
   await expect(action).toHaveAccessibleName("Enable Docs");
-  await action.click();
+  await setPluginEnabled(upgraded, "Docs", true);
   await expect(action).toHaveAccessibleName("Disable Docs");
   await upgraded.reload();
+  await openPluginView(upgraded, "Installed plugins");
   await expect(action).toHaveAccessibleName("Disable Docs");
   await closeSettings(upgraded);
   await docs.click();
@@ -141,14 +150,19 @@ test("an existing profile can opt in to Bestie and keep its choice across reload
   ).toHaveCount(0);
   await plugins(page);
   const bestie = pluginAction(page, "Bestie");
-  await expect(bestie).toHaveAccessibleName(/^Enable /);
   for (const name of ["GitHub", "Terminal", "Builderlab", "Attention"])
     await expect(pluginAction(page, name)).toHaveAccessibleName(/^Disable /);
-  for (const name of ["Saved", "Workflows"])
+
+  for (const name of ["Saved", "Workflows"]) {
+    await searchBrowsePlugins(page, name);
     await expect(pluginAction(page, name)).toHaveAccessibleName(/^Enable /);
+  }
+  await searchBrowsePlugins(page, "Bestie");
+  await expect(bestie).toHaveAccessibleName(/^Enable /);
   await bestie.click();
   await expect(bestie).toHaveAccessibleName(/^Disable /);
   await page.reload();
+  await openPluginView(page, "Installed plugins");
   await expect(bestie).toHaveAccessibleName(/^Disable /);
   await closeSettings(page);
   await openPage(page, "Messages");
@@ -172,9 +186,11 @@ test("an existing profile can opt in to Bestie and keep its choice across reload
   });
   await expect(createAgent).toBeVisible();
   await plugins(page);
+  await openPluginView(page, "Installed plugins");
   await bestie.click();
   await expect(bestie).toHaveAccessibleName(/^Enable /);
   await page.reload();
+  await searchBrowsePlugins(page, "Bestie");
   await expect(bestie).toHaveAccessibleName(/^Enable /);
   // The workspace behind Settings is hidden from the accessibility tree.
   await closeSettings(page);
@@ -214,8 +230,11 @@ test("an existing profile keeps Saved and Workflows until deliberately disabled"
   for (const name of ["Saved", "Workflows"])
     await pluginAction(page, name).click();
   await page.reload();
-  for (const name of ["Saved", "Workflows"])
+
+  for (const name of ["Saved", "Workflows"]) {
+    await searchBrowsePlugins(page, name);
     await expect(pluginAction(page, name)).toHaveAccessibleName(/^Enable /);
+  }
 });
 
 // Real App -> shell -> rail Settings-registry wiring, including the scoped
@@ -253,17 +272,19 @@ test("Membership action removes and restores the working Invite destination", as
   );
   await expect(moderation).not.toHaveAttribute("aria-disabled", "true");
   await moderation.click();
+  await searchBrowsePlugins(page, "Moderation");
   await expect(moderation).toHaveAccessibleName("Unavailable Moderation");
   await page.reload();
+  await searchBrowsePlugins(page, "Moderation");
   await expect(moderation).toHaveAccessibleName("Unavailable Moderation");
+  await openPluginView(page, "Installed plugins");
   await expect(admin).toHaveAccessibleName(/^Disable /);
   await closeSettings(page);
   await menu();
   await expect(invite).toBeVisible();
   await page.keyboard.press("Escape");
   await plugins(page);
-  await admin.click();
-  await expect(admin).toHaveAccessibleName(/^Enable /);
+  await setPluginEnabled(page, "Membership", false);
   await closeSettings(page);
   await menu();
   await expect(invite).toHaveCount(0);
@@ -272,8 +293,7 @@ test("Membership action removes and restores the working Invite destination", as
   ).toBeVisible();
   await page.keyboard.press("Escape");
   await plugins(page);
-  await admin.click();
-  await expect(admin).toHaveAccessibleName(/^Disable /);
+  await setPluginEnabled(page, "Membership", true);
   await closeSettings(page);
   await menu();
   await invite.click();

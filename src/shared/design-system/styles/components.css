@@ -1022,6 +1022,31 @@
     transform: scale(0.98);
   }
 
+  .buzz-preview-card[data-tone="media"] {
+    padding: 0;
+    border: 0;
+    overflow: hidden;
+    max-width: var(--available-width);
+    transform: none;
+    /* The media unmounts on close. An empty exit transition makes Base UI
+       treat re-entry as an immediate reopen even after leaving the group. */
+    transition: none;
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    .buzz-preview-card[data-tone="media"]:not([data-opened-warm]) {
+      &[data-open] {
+        transition:
+          opacity var(--duration-fast) var(--easing-state),
+          transform var(--duration-settle) var(--easing-enter);
+      }
+
+      &[data-starting-style] {
+        transform: scale(0.84);
+      }
+    }
+  }
+
   /* A closing preview still follows its trigger; it must not take the pointer
      from what it passes over. A keyboard-focused trigger keeps its preview
      through scrolling, hidden while the trigger is scrolled out of view unless
@@ -1632,18 +1657,20 @@
     gap: var(--space-1);
   }
 
-  /* Outlined filters with a trailing search. */
-  .buzz-tabs[data-variant="capsule"] {
+  /* Pill filters with a wrapping trailing action. */
+  .buzz-tabs:is([data-variant="capsule"], [data-variant="pills"]) {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
     justify-content: space-between;
     gap: var(--space-3);
   }
-  .buzz-tabs[data-variant="capsule"] .buzz-tabs-list {
+  .buzz-tabs:is([data-variant="capsule"], [data-variant="pills"])
+    .buzz-tabs-list {
     gap: var(--space-2);
   }
-  .buzz-tabs[data-variant="capsule"] .buzz-tabs-tab {
+  .buzz-tabs:is([data-variant="capsule"], [data-variant="pills"])
+    .buzz-tabs-tab {
     min-height: var(--size-control-sm);
     padding: var(--space-1h) var(--space-3);
     border: 1px solid transparent;
@@ -1655,12 +1682,31 @@
     background: var(--interaction-hover);
     color: var(--text-standard);
   }
-  .buzz-tabs[data-variant="capsule"] .buzz-tabs-tab[data-selected] {
+  .buzz-tabs:is([data-variant="capsule"], [data-variant="pills"])
+    .buzz-tabs-tab[data-selected] {
     border-color: var(--border-standard);
     color: var(--text-standard);
   }
-  .buzz-tabs[data-variant="capsule"] .buzz-tabs-indicator {
+  .buzz-tabs:is([data-variant="capsule"], [data-variant="pills"])
+    .buzz-tabs-indicator {
     display: none;
+  }
+
+  .buzz-tabs[data-variant="pills"] .buzz-tabs-list {
+    max-inline-size: 100%;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+
+  .buzz-tabs[data-variant="pills"] .buzz-tabs-tab {
+    flex: none;
+    color: var(--text-standard);
+  }
+
+  .buzz-tabs[data-variant="pills"] .buzz-tabs-tab[data-selected] {
+    border-color: transparent;
+    background: var(--affordance-prominent);
+    color: var(--text-on-prominent);
   }
 
   /* Segmented filters on opaque surfaces, as used by sidebar scope. */

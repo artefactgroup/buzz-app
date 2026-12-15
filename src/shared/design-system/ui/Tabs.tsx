@@ -68,7 +68,7 @@ export type TabItem<Value extends string> = {
  * underline for a plain light or dark surface. `segmented` groups filters
  * on an opaque surface with an inset track and a raised selection.
  *
- * `capsule` uses outlined pills without a filled track, alongside a wrapping action.
+ * `capsule` uses outlined filters. `pills` fills only the selected filter.
  *
  * **A variant rather than a second component**, because behaviour, keyboard
  * model, accessibility, props, and the Base UI tabs underneath are identical —
@@ -79,6 +79,7 @@ export type TabItem<Value extends string> = {
  */
 export type TabsVariant =
   | "capsule"
+  | "pills"
   | "chrome"
   | "dock"
   | "panel"

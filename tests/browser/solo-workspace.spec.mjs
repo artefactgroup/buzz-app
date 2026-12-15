@@ -1,3 +1,4 @@
+import { openPluginView } from "./plugin-settings.mjs";
 import { pauseClock } from "./clock.mjs";
 import { pluginAction } from "./plugin-settings.mjs";
 import { generateSecretKey, getPublicKey, verifyEvent } from "nostr-tools";
@@ -366,6 +367,7 @@ test("Solo chat Activity opens the agent's profile locally, restores per convers
   await page
     .getByRole("button", { name: "Manage plugins", exact: true })
     .click();
+  await openPluginView(page, "Installed plugins");
   await pluginAction(page, "Agent Activity").click();
   // Closing Settings returns to the retained Solo visit without the trigger.
   await closeSettings(page);

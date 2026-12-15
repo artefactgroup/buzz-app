@@ -1,3 +1,5 @@
+import { openExplorePlugins } from "./navigation.mjs";
+import { searchBrowsePlugins } from "./plugin-settings.mjs";
 import { expect, test } from "./fixture.mjs";
 import { open } from "./timeline.mjs";
 import { openPage } from "./navigation.mjs";
@@ -78,4 +80,19 @@ test("the Add your plugin dialog keeps its actions in view in a short window", a
   await expect(dialog.locator(".buzz-dialog-actions")).toBeInViewport({
     ratio: 1,
   });
+});
+
+test("Explore shows bundled plugins without embedding the Community catalog", async ({
+  page,
+  app,
+}) => {
+  await open(page, app);
+  await openExplorePlugins(page);
+  await expect(
+    page.getByRole("button", { name: "View Community Marketplace details" }),
+  ).toBeVisible();
+  await searchBrowsePlugins(page, "Shortcut counter");
+  await expect(
+    page.getByText("No plugins match", { exact: true }),
+  ).toBeVisible();
 });

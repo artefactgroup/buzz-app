@@ -7,6 +7,31 @@ export async function clickSidebarHeadingAction(action) {
   await action.click();
 }
 
+export async function showAllPlugins(page) {
+  await page
+    .getByRole("navigation", { name: "Pages", exact: true })
+    .getByRole("button", { name: "All plugins", exact: true })
+    .press("Enter");
+  return page.getByRole("dialog", { name: "Your plugins", exact: true });
+}
+
+export async function openExplorePlugins(page) {
+  const picker = await showAllPlugins(page);
+  await picker
+    .getByRole("button", { name: "Explore plugins", exact: true })
+    .click();
+  await expect(
+    page.getByRole("region", { name: "Explore plugins", exact: true }),
+  ).toBeVisible();
+}
+
+export async function openManagePlugins(page) {
+  const picker = await showAllPlugins(page);
+  await picker
+    .getByRole("button", { name: "Manage plugins", exact: true })
+    .click();
+}
+
 export async function pageChoices(page, query = "") {
   await page.getByRole("button", { name: "Search Buzz", exact: true }).click();
   const dialog = page.getByRole("dialog", { name: "Search Buzz", exact: true });
@@ -174,20 +199,57 @@ export async function openSettings(page) {
   await expect(settingsDialog(page)).toBeVisible();
 }
 
+export function pluginsPage(page) {
+  return page.locator("[data-manage-plugins-page]");
+}
+
+export async function closePluginsPage(page) {
+  const back = page.getByRole("button", { name: "Go back", exact: true });
+  let target;
+  do {
+    const current = page.url();
+    await Promise.all([
+      page.waitForURL((url) => url.href !== current),
+      back.click(),
+    ]);
+    const hash = new URL(page.url()).hash;
+    target = hash.startsWith("#buzz=")
+      ? JSON.parse(decodeURIComponent(hash.slice(6)))
+      : null;
+  } while (target?.kind === "settings" && target.section === "plugins");
+  await expect(pluginsPage(page)).toBeHidden();
+}
+
 export async function closeSettings(page) {
+  if (await pluginsPage(page).isVisible()) {
+    await closePluginsPage(page);
+    if (!(await settingsDialog(page).isVisible())) return;
+  }
   await settingsDialog(page)
     .getByRole("button", { name: "Close Settings", exact: true })
-    .click();
+    .press("Enter");
   await expect(settingsDialog(page)).toHaveCount(0);
 }
 
 export async function selectSettingsSection(page, name, regionName = name) {
+  const managePlugins = regionName === "Manage plugins";
+  const content = page.getByRole("region", {
+    name: managePlugins ? "Installed plugins" : regionName,
+    exact: true,
+  });
+  if (await pluginsPage(page).isVisible()) {
+    if (managePlugins) {
+      if (!(await content.isVisible()))
+        await page.getByRole("tab", { name: /^Installed\b/ }).click();
+      await expect(content).toBeVisible();
+      return;
+    }
+    await openSettings(page);
+  }
   await settingsSections(page)
     .getByRole("button", { name, exact: true })
     .click();
-  await expect(
-    page.getByRole("region", { name: regionName, exact: true }),
-  ).toBeVisible();
+  await expect(content).toBeVisible();
 }
 
 export async function chooseColorMode(page, name) {

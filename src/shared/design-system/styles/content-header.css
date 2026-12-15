@@ -42,4 +42,9 @@
   .buzz-content-header[data-inline] .buzz-content-header-title {
     @apply text-label-sm;
   }
+  .buzz-content-header[data-inline][data-size="large"]
+    .buzz-content-header-title {
+    @apply text-body-lg;
+    font-weight: var(--type-weight-medium);
+  }
 }

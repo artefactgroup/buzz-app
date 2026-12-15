@@ -33,6 +33,28 @@ import {
 } from "../features/pages/message-link";
 
 const channelsKey = "buzz.channels/channels";
+
+export type PluginPageTab = "all" | "installed";
+export function pluginPageTab(target: OpenTarget): PluginPageTab {
+  if (target.kind === "settings" && target.section === "plugins") {
+    const params = target.route?.params;
+    if (
+      params &&
+      typeof params === "object" &&
+      "pluginTab" in params &&
+      params.pluginTab === "all"
+    )
+      return params.pluginTab;
+  }
+  return "installed";
+}
+export function pluginPageRoute(tab: PluginPageTab, category?: string | null) {
+  if (tab === "installed") return;
+  return {
+    version: 1,
+    params: { pluginTab: tab, ...(category && { category }) },
+  } as const;
+}
 const isMessageLink = (target: OpenTarget) =>
   target.kind === "conversation" && !!target.messageLink;
 /** Presentation-only lease for an already-confirmed Settings departure. */
@@ -144,6 +166,27 @@ export function useAppNavigation(
         : target,
       entryId: state.entry.id,
     };
+  // A modal opened from Plugins returns to that page. Back into an older
+  // Settings visit keeps its original workspace instead of treating Plugins
+  // as the opener merely because it was visible immediately before traversal.
+  const settingsOpeners = useRef(new Map<string, OpenTarget>());
+  const lastVisit = useRef({ id: state.entry.id, target });
+  if (lastVisit.current.id !== state.entry.id) {
+    const previous = lastVisit.current;
+    if (
+      target.kind === "settings" &&
+      target.section !== "plugins" &&
+      !state.attempt.traversal
+    ) {
+      const opener =
+        previous.target.kind === "settings" &&
+        previous.target.section === "plugins"
+          ? previous.target
+          : settingsOpeners.current.get(previous.id);
+      if (opener) settingsOpeners.current.set(state.entry.id, opener);
+    }
+    lastVisit.current = { id: state.entry.id, target };
+  }
   const scope = "scope" in target ? target.scope : undefined;
   const pageKey =
     target.kind === "page"
@@ -822,12 +865,15 @@ export function useAppNavigation(
         navigation.dismiss(
           (target) =>
             target.kind === "settings" &&
+            target.section !== "plugins" &&
             settingsDialogKey(target, here) === dialogKey,
           fallback,
         );
-      const previous = lastNonSettings.current;
-      if (previous) {
-        dismiss(previous.target);
+      const opener =
+        settingsOpeners.current.get(navigation.snapshot().entry.id) ??
+        lastNonSettings.current?.target;
+      if (opener) {
+        dismiss(opener);
         return;
       }
       if (!selectedClient.viewer) return;

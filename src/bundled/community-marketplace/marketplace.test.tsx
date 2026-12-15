@@ -875,7 +875,7 @@ describe("Add to Buzz", () => {
     expect(dialog.textContent).toContain(counter.source.commit);
     expect(dialog.textContent).toContain("examples/plugins/counter");
     fireEvent.click(
-      screen.getByRole("button", { name: "Open plugin settings" }),
+      screen.getByRole("button", { name: "Open Manage plugins" }),
     );
     expect(open).toHaveBeenCalledWith({
       version: 1,
@@ -973,8 +973,8 @@ describe("Add to Buzz", () => {
 
   it("reports the enabled state it can confirm, not the one it hopes for", async () => {
     const outcomes = [
-      ["installed", false, "Counter was added. Check Settings → Plugins"],
-      ["updated", false, "Counter was updated. Check Settings → Plugins"],
+      ["installed", false, "Counter was added. Check Manage plugins"],
+      ["updated", false, "Counter was updated. Check Manage plugins"],
       ["installed", true, "Counter was added. It is turned on."],
     ] as const;
     for (const [outcome, active, text] of outcomes) {
@@ -1002,7 +1002,9 @@ describe("Add to Buzz", () => {
       expect(status.textContent).toContain(text);
       expect(status.textContent).not.toContain("installed and turned on");
       expect(status.textContent).toContain(
-        active ? "Open the Counter page" : "Once it is turned on in Settings",
+        active
+          ? "Open the Counter page"
+          : "Once it is turned on in Manage plugins",
       );
     }
   });

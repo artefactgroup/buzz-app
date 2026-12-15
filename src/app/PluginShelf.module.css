@@ -1,0 +1,104 @@
+@reference "../shared/styles/globals.css";
+
+.coreTitle::before {
+  content: "";
+  display: inline-block;
+  width: 1.2em;
+  height: 0.9em;
+  margin-inline-end: var(--space-2);
+  vertical-align: -0.08em;
+  background: currentColor;
+  mask: url("/buzz-mark.svg") center / contain no-repeat;
+}
+
+.categoryRow:focus-visible {
+  outline: 2px solid var(--border-focus);
+  outline-offset: 2px;
+}
+
+.categoryRow:active {
+  --card-fill: var(--affordance-subtle-pressed);
+}
+
+.categoryList {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 20rem), 1fr));
+  gap: var(--space-5);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.categoryList > li {
+  container-type: inline-size;
+}
+
+.categoryRow {
+  --card-fill: var(--affordance-subtle);
+  width: 100%;
+  height: 100%;
+  border: 0;
+  color: var(--text-standard);
+  cursor: pointer;
+  text-align: start;
+  background-color: var(--publisher-category-fill);
+  background-image: var(--publisher-category-gradient);
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  overflow: hidden;
+  align-items: center;
+  gap: var(--space-3);
+  padding: var(--space-3) var(--space-4);
+  border-radius: var(--radius-row);
+  overflow-wrap: anywhere;
+}
+
+.categoryRow:has(.rowPreviews) {
+  grid-template-columns: auto minmax(0, 1fr) auto auto;
+}
+
+.rowPreviews {
+  position: relative;
+  isolation: isolate;
+  inline-size: clamp(4rem, 26cqi, 14rem);
+  block-size: calc(var(--space-16) - var(--space-2));
+}
+
+.categoryPreview {
+  position: absolute;
+  z-index: -1;
+  inset-block-start: 10%;
+  inset-inline-end: 6%;
+  inline-size: 66%;
+  aspect-ratio: 16 / 10;
+  overflow: hidden;
+  border-radius: calc(var(--radius-row) / 2);
+  background: var(--surface-panel);
+  box-shadow: 0 var(--space-1) var(--space-3)
+    color-mix(in srgb, var(--bg-scrim) 16%, transparent);
+  rotate: 6deg;
+}
+
+.categoryPreview ~ .categoryPreview {
+  z-index: -2;
+  inset-block-start: 22%;
+  inset-inline-end: 26%;
+  rotate: -7deg;
+}
+
+.categoryPreview ~ .categoryPreview ~ .categoryPreview {
+  z-index: -3;
+  inset-block-start: 40%;
+  inset-inline-end: 34%;
+  rotate: -12deg;
+}
+
+.categoryPreview > img {
+  inline-size: 100%;
+  block-size: 100%;
+  object-fit: cover;
+}
+
+.categoryPreview:has(> img[hidden]) {
+  display: none;
+}

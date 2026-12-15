@@ -50,3 +50,6 @@ export function pluginCategory(category: string | undefined) {
     otherPluginCategory
   );
 }
+export const pluginCategoryIcon = (id: string | undefined) =>
+  pluginCategory(id).icon;
+export const pluginCategoryLabel = (id: string) => pluginCategory(id).label;

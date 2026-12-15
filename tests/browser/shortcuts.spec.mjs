@@ -1,3 +1,4 @@
+import { openPluginView } from "./plugin-settings.mjs";
 import { pluginAction } from "./plugin-settings.mjs";
 import {
   closeSettings,
@@ -524,6 +525,7 @@ test("independent plugin consumes injected shortcuts; disable/re-enable and edit
   await expect(button(page, "Search Buzz")).toBeFocused();
   await page.keyboard.press(`${modifier}+,`);
   await button(page, "Manage plugins").click();
+  await openPluginView(page, "Installed plugins");
   const toggle = pluginAction(page, "Shortcut counter");
   await toggle.click();
   // Search Buzz lives in the workspace, which is inert behind Settings.
@@ -1028,6 +1030,7 @@ test.describe("surface reload", () => {
     await expect(status).toHaveText("First reloads: 1; Second reloads: 6");
     await page.keyboard.press(`${modifier}+,`);
     await selectSettingsSection(page, "Manage plugins");
+    await openPluginView(page, "Installed plugins");
     await pluginAction(page, "Reload fixture").click();
     await closeSettings(page);
     await expect(

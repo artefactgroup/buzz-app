@@ -2,6 +2,7 @@ import { PreviewCard as BasePreviewCard } from "@base-ui/react/preview-card";
 import {
   useCallback,
   useRef,
+  useState,
   type ReactElement,
   type ReactNode,
   type RefObject,
@@ -39,8 +40,8 @@ export type PreviewCardProps = {
   pointerActions?: boolean;
   /** Keep within the viewport when space is tight; defaults to interactive previews. */
   sticky?: boolean;
-  /** "inverse" uses the tooltip's prominent fill, for a short tip about a control. */
-  tone?: "surface" | "inverse";
+  /** "inverse" is a short tip. "media" lets an image or video fill the card. */
+  tone?: "surface" | "inverse" | "media";
 };
 
 const focusableActions =
@@ -88,6 +89,9 @@ export function PreviewCard({
   "aria-label": label,
 }: PreviewCardProps) {
   const triggerRef = useRef<HTMLAnchorElement>(null);
+  // The group becomes warm as soon as its first preview opens. Capture the
+  // entry state before that update so only the first preview grows in.
+  const [openedWarm, setOpenedWarm] = useState(false);
   const rememberTrigger = useCallback((element: HTMLAnchorElement | null) => {
     triggerRef.current = element;
   }, []);
@@ -237,6 +241,7 @@ export function PreviewCard({
         }
         onOpenChange?.(next, details);
         if (details.isCanceled) return;
+        if (next && tone === "media") setOpenedWarm(warm);
         triggerPlace.current = next
           ? (triggerRef.current?.getBoundingClientRect() ?? null)
           : null;
@@ -347,7 +352,8 @@ export function PreviewCard({
             data-interactive={actionRef || pointerActions ? "" : undefined}
             tabIndex={link ? 0 : undefined}
             data-destination={link ? "" : undefined}
-            data-tone={tone === "inverse" ? tone : undefined}
+            data-opened-warm={openedWarm || undefined}
+            data-tone={tone === "surface" ? undefined : tone}
             aria-label={label}
           >
             {children}

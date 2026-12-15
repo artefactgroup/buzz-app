@@ -5,6 +5,6 @@
   "description": "Show and control what each agent is watching. While it is off, agents' watches don't run on this device.",
   "discovery": {
     "category": "agents",
-    "tags": ["coding-agents"]
+    "tags": ["Essentials", "coding-agents"]
   }
 }

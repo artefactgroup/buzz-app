@@ -1145,7 +1145,7 @@ it("lists active primary pages in the app dock", async () => {
   // Disabling optional pages removes their entries without hiding Messages.
   for (const id of ["buzz.inbox", "buzz.bestie", "buzz.repos"])
     await act(() => current.plugins.change("disable", id));
-  // Without sidebar pages, the Plugins card keeps only its All plugins row.
+  // With no plugin page rows, the picker remains.
   expect(
     within(pagesNav())
       .getAllByRole("button")
@@ -1512,18 +1512,20 @@ it("says when the open page's plugin is turned off, again after Back, and its Ma
       scope: { viewer, communityOrigin: origin },
     }),
   );
-  const settings = await screen.findByRole("dialog", { name: "Settings" });
+  const details = await screen.findByRole("complementary", {
+    name: "Activity details",
+  });
   await userEvent.click(
-    await within(settings).findByRole("button", { name: "Enable" }),
+    await within(details).findByRole("button", { name: "Enable" }),
   );
   await waitFor(() =>
     expect(
       current.pages.snapshot().some((page) => page.key === "buzz.inbox/inbox"),
     ).toBe(true),
   );
-  await userEvent.click(
-    within(settings).getByRole("button", { name: "Close Settings" }),
-  );
+  act(() => {
+    window.dispatchEvent(new Event("buzz:history-back"));
+  });
   await waitFor(() =>
     expect(current.navigation.snapshot()).toMatchObject({
       status: "opened",

@@ -180,6 +180,8 @@ export function AllPlugins({
   onOpen,
   onManage,
   managing,
+  onExplore,
+  exploring,
   onPinnedChange,
   onPinnedOrderChange,
 }: AllPluginsProps) {
@@ -470,18 +472,32 @@ export function AllPlugins({
               </p>
             )}
           </div>
-          {onManage && (
+          {(onManage || onExplore) && (
             <div className={styles.manage}>
-              <NavigationItem
-                label="Manage plugins"
-                icon={<GearIcon size={14} aria-hidden="true" />}
-                aria-current={managing ? "page" : undefined}
-                onClick={() => {
-                  opened.current = true;
-                  setOpen(false);
-                  onManage();
-                }}
-              />
+              {onExplore && (
+                <NavigationItem
+                  label="Explore plugins"
+                  icon={<PuzzleIcon size={14} aria-hidden="true" />}
+                  aria-current={exploring ? "page" : undefined}
+                  onClick={() => {
+                    opened.current = true;
+                    setOpen(false);
+                    onExplore();
+                  }}
+                />
+              )}
+              {onManage && (
+                <NavigationItem
+                  label="Manage plugins"
+                  icon={<GearIcon size={14} aria-hidden="true" />}
+                  aria-current={managing ? "page" : undefined}
+                  onClick={() => {
+                    opened.current = true;
+                    setOpen(false);
+                    onManage();
+                  }}
+                />
+              )}
             </div>
           )}
         </div>

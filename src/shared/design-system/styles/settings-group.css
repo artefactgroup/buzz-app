@@ -45,6 +45,9 @@
     border: 1px solid var(--border-standard);
     border-radius: var(--radius-container);
   }
+  .buzz-settings-group[data-layout="plain"] {
+    border: 0;
+  }
   .buzz-settings-group:empty {
     display: none;
   }

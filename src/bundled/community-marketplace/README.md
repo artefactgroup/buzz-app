@@ -4,7 +4,7 @@ Browse open Buzz plugins from public Git repositories and add them to Buzz.
 
 ## Getting started
 
-1. Open **Community Marketplace** from the top bar.
+1. Open **All plugins → Explore plugins** or open **Community Marketplace** directly.
 2. Search or filter by category. Choose a plugin to see what it does, what it can access, and who made it.
 3. Choose **Add to Buzz** and review the access Buzz shows you. Plugins marked **Verified by Buzz** have been checked; the rest are not reviewed.
 

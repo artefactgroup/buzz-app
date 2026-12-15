@@ -1,4 +1,4 @@
-import { pluginAction } from "./plugin-settings.mjs";
+import { setPluginEnabled } from "./plugin-settings.mjs";
 import { closeSettings, openPage } from "./navigation.mjs";
 import { test, expect } from "./fixture.mjs";
 import { open } from "./timeline.mjs";
@@ -37,11 +37,8 @@ test("web hides the unusable terminal and does not consume its shortcut, includi
   await expect(launcher).toHaveCount(0);
   await page.keyboard.press(`${modifier}+,`);
   await button(page, "Manage plugins").click();
-  const toggle = pluginAction(page, "Terminal");
-  await toggle.click();
-  await expect(toggle).toHaveAccessibleName(/^Enable /);
-  await toggle.click();
-  await expect(toggle).toHaveAccessibleName(/^Disable /);
+  await setPluginEnabled(page, "Terminal", false);
+  await setPluginEnabled(page, "Terminal", true);
   await closeSettings(page);
   await openPage(page, "Messages");
   await expect(launcher).toHaveCount(0);

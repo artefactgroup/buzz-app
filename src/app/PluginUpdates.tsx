@@ -35,11 +35,12 @@ import {
 import type { AppServices } from "./services";
 import { Button } from "../shared/design-system/ui/Button";
 import { LoadingRegion } from "../shared/design-system/ui/LoadingRegion";
-import { Select } from "../shared/design-system/ui/Select";
-import { SettingsGroup } from "../shared/design-system/ui/SettingsGroup";
 import { ToastNotice } from "../shared/design-system/ui/Toast";
 import {
+  MenuGroupLabel,
   MenuItem,
+  MenuRadioGroup,
+  MenuRadioItem,
   MenuPopup,
   MenuRoot,
   MenuTrigger,
@@ -51,6 +52,7 @@ import {
   MenuTrailing,
 } from "../shared/design-system/ui/Menu";
 import {
+  DotsThreeIcon,
   DownloadIcon,
   SquaresFourIcon,
   XIcon,
@@ -1080,21 +1082,34 @@ const noticeChoices: readonly {
 ];
 
 /** How often automatic plugin update notices may appear on this device. */
-export function PluginUpdateNoticeSetting() {
+export function PluginUpdateNoticeMenu() {
   const interval = useUpdateNoticeInterval();
+  const label = "Top bar update notices";
   return (
-    <SettingsGroup>
-      <Select
-        variant="preference"
-        label="Update notices"
-        description="A new plugin update shows in the top bar at most this often. The Plugins menu lists every available update."
-        value={interval}
-        groups={[{ label: "", options: noticeChoices }]}
-        onValueChange={(value) => {
-          const choice = noticeChoices.find((item) => item.value === value);
-          if (choice) setUpdateNoticeInterval(choice.value);
-        }}
+    <MenuRoot>
+      <MenuTrigger
+        render={
+          <IconButton
+            aria-label={label}
+            title={label}
+            hint="familiar"
+            icon={<DotsThreeIcon size={16} aria-hidden="true" />}
+          />
+        }
       />
-    </SettingsGroup>
+      <MenuPopup align="end" aria-label={label}>
+        <MenuRadioGroup
+          value={interval}
+          onValueChange={setUpdateNoticeInterval}
+        >
+          <MenuGroupLabel>{label}</MenuGroupLabel>
+          {noticeChoices.map(({ value, label }) => (
+            <MenuRadioItem key={value} value={value} closeOnClick>
+              {label}
+            </MenuRadioItem>
+          ))}
+        </MenuRadioGroup>
+      </MenuPopup>
+    </MenuRoot>
   );
 }

@@ -1,9 +1,10 @@
 import { documentPlugin } from "./document-plugin.mjs";
-import { pluginAction } from "./plugin-settings.mjs";
+import { openPluginView, pluginAction } from "./plugin-settings.mjs";
 import {
   activate,
   chooseColorMode,
   closeSettings,
+  pluginsPage,
   openPage,
   openSettings,
   pageChoice,
@@ -21,15 +22,18 @@ test.use({ historyCounts: { alpha: 0, beta: 0 } });
 // shards schedule them independently instead of keeping this long file serial.
 test.describe.configure({ mode: "parallel" });
 const button = (page, name) => page.getByRole("button", { name, exact: true });
-// A closed plugin dialog returns to Settings, the only remaining modal.
-async function expectOnlySettings(page) {
-  await expect(page.getByRole("dialog")).toHaveCount(1);
-  await expect(settingsDialog(page)).toBeVisible();
+// A closed review returns to the Plugins page.
+async function expectOnlyPluginsPage(page) {
+  await expect(
+    page.getByRole("dialog", { name: /^(?!Plugin details$)/ }),
+  ).toHaveCount(0);
+  await expect(pluginsPage(page)).toBeVisible();
 }
 async function openPlugins(page, origin) {
   await page.goto(origin);
   await openSettings(page);
   await selectSettingsSection(page, "Manage plugins");
+  await openPluginView(page, "Installed plugins");
 }
 // Advance the existing background owner's hourly eligibility without running
 // unrelated repeating timers. Visibility is the owner's normal resume entry point.
@@ -396,7 +400,7 @@ test("scrolling a long update review keeps its heading readable", async ({
   await page.getByLabel("Git or GitHub repository").fill("example/plugins");
   await button(page, "Find plugins").click();
   await button(page, "Install plugin").click();
-  await expectOnlySettings(page);
+  await expectOnlyPluginsPage(page);
   await button(page, "View Counter playground details").click();
   await page.evaluate(() => {
     window.importCategory = "productivity";
@@ -702,7 +706,7 @@ test("folder/Git preview selects the exact subfolder and preserves enabled state
   ).toBeChecked();
   await page.getByRole("switch", { name: "Enable plugin" }).uncheck();
   await button(page, "Install plugin").click();
-  await expectOnlySettings(page);
+  await expectOnlyPluginsPage(page);
   await expect(
     page.getByRole("heading", { name: "Example two", level: 3 }),
   ).toHaveCount(0);
@@ -722,8 +726,8 @@ test("folder/Git preview selects the exact subfolder and preserves enabled state
     await row.scrollIntoViewIfNeeded();
     await expect
       .poll(() =>
-        row.evaluate((node) => {
-          const description = node.querySelector('[id^="plugin-description-"]');
+        row.getByText(/^Review repository activity/).evaluate((description) => {
+          const node = description.closest("button");
           const actions = [...node.parentElement.querySelectorAll("button")]
             .filter((button) => button !== node)
             .map((button) => button.getBoundingClientRect());
@@ -750,13 +754,9 @@ test("folder/Git preview selects the exact subfolder and preserves enabled state
   await page.emulateMedia({ colorScheme: "dark" });
   await page.setViewportSize({ width: 1440, height: 950 });
 
-  await button(page, "View Example two details").click();
-  await expect(button(page, "Reload")).toHaveCount(0);
-  // Opening details narrows the catalog column, and the list's layout motion
-  // can still move the row after a pointer has pressed its button. The enabled
-  // state, not hit testing, is under test here.
   await activate(enabled);
   await expect(enabled).toHaveAccessibleName("Disable Example two");
+  await row.click();
   await expect(button(page, "Reload")).toHaveCount(0);
   const details = page.getByRole("complementary", {
     name: "Example two details",
@@ -767,7 +767,14 @@ test("folder/Git preview selects the exact subfolder and preserves enabled state
       .evaluateAll((buttons) =>
         buttons.map((button) => {
           const { x, y, width, height } = button.getBoundingClientRect();
-          return { x, y, width, height };
+          // The centered dialog moves as update information changes its height.
+          const pane = button.closest("aside").getBoundingClientRect();
+          return {
+            x: Math.round(x - pane.x),
+            y: Math.round(y - pane.y),
+            width,
+            height,
+          };
         }),
       );
   await animationsSettled(details, { subtree: true });
@@ -785,7 +792,6 @@ test("folder/Git preview selects the exact subfolder and preserves enabled state
     updatingPane.getByRole("button", { name: "Disable", exact: true }),
   ).toBeVisible();
   await expect.poll(actionPositions).toEqual(settledActions);
-  await expect(button(page, "Update Example two")).toBeVisible();
   await button(page, "More plugin actions").click();
   await expect(page.getByRole("menuitem")).toHaveText([
     "Review access",
@@ -817,13 +823,11 @@ test("folder/Git preview selects the exact subfolder and preserves enabled state
   ).toContainText("Plugins aren’t sandboxed");
   await accessDialog.getByRole("button", { name: "Done", exact: true }).click();
   await expect(button(page, "More plugin actions")).toBeFocused();
-  await button(page, "Close plugin details").click();
-  await button(page, "More actions for Example two").click();
-  await page
-    .getByRole("menuitem", { name: "Review access", exact: true })
-    .click();
-  await accessDialog.getByRole("button", { name: "Done", exact: true }).click();
-  await expect(button(page, "More actions for Example two")).toBeFocused();
+  await button(
+    page.getByRole("dialog", { name: "Plugin details" }),
+    "Close",
+  ).click();
+  await expect(button(page, "Update Example two")).toBeVisible();
   expect(
     await page.evaluate(
       () =>
@@ -832,7 +836,7 @@ test("folder/Git preview selects the exact subfolder and preserves enabled state
           .at(-1).args,
     ),
   ).toEqual({ id: "example.two" });
-  await expectOnlySettings(page);
+  await expectOnlyPluginsPage(page);
   await expect(button(page, "Check for updates")).toHaveCount(0);
   await button(page, "Update Example two").click();
   await expect(button(page, "Change source folder")).toHaveCount(0);
@@ -859,9 +863,10 @@ test("folder/Git preview selects the exact subfolder and preserves enabled state
     .getByRole("dialog")
     .screenshot({ path: info.outputPath("plugin-update-review.png") });
   await button(page, "Update").click();
-  await expectOnlySettings(page);
-  await expect(enabled).toHaveAccessibleName("Disable Example two");
-  await expect(button(page, "Close plugin details")).toBeFocused();
+  await expectOnlyPluginsPage(page);
+  await expect(
+    page.getByRole("dialog", { name: "Plugin details" }).locator(":focus"),
+  ).toHaveCount(1);
   await expect(
     page.getByRole("status").filter({ hasText: "Up to date" }),
   ).toBeVisible();
@@ -882,27 +887,18 @@ test("folder/Git preview selects the exact subfolder and preserves enabled state
     await page.emulateMedia({ colorScheme: theme });
     await expect
       .poll(() =>
-        paneActions.evaluateAll((buttons) => {
-          const rects = buttons.map((node) => node.getBoundingClientRect());
-          const row = buttons[0].parentElement.parentElement;
+        paneActions.evaluate((button) => {
+          const action = button.getBoundingClientRect();
+          const row = button.parentElement.parentElement;
           const group = row.parentElement.getBoundingClientRect();
-          const primary = row.getBoundingClientRect();
           const more = row
             .querySelector('[aria-label="More plugin actions"]')
             .getBoundingClientRect();
           return (
-            Math.abs(primary.left - group.left) < 1 &&
-            Math.abs(primary.right - group.right) < 1 &&
-            Math.abs(more.top - rects[0].top) < 1 &&
-            rects[0].right <= more.left &&
-            Math.abs(more.right - group.right) < 1 &&
-            rects.every(
-              (rect, index) =>
-                Math.abs(rect.left - group.left) < 1 &&
-                (index === 0 ||
-                  (Math.abs(rect.right - group.right) < 1 &&
-                    rect.top >= primary.bottom)),
-            )
+            Math.abs(action.left - group.left) < 1 &&
+            Math.abs(more.top - action.top) < 1 &&
+            action.right <= more.left &&
+            more.right <= group.right
           );
         }),
       )
@@ -926,10 +922,8 @@ test("folder/Git preview selects the exact subfolder and preserves enabled state
     await expect(rollback).not.toContainText("enabled or disabled");
     const scrim = page.locator(".buzz-dialog-backdrop[data-alert-dialog]");
     await expect(scrim).toBeVisible();
-    // The confirmation scrim must cover Settings, rather than sit behind it.
-    const parentBox = await page
-      .locator('[role="dialog"][data-navigation]')
-      .boundingBox();
+    // The confirmation scrim covers the Plugins page.
+    const parentBox = await pluginsPage(page).boundingBox();
     await expect
       .poll(() =>
         scrim.evaluate(
@@ -971,9 +965,13 @@ test("folder/Git preview selects the exact subfolder and preserves enabled state
   ).toBeFocused();
   await deletion.getByRole("button", { name: "Cancel", exact: true }).click();
   await expect(button(page, "More plugin actions")).toBeFocused();
-  await button(page, "Close plugin details").click();
+  await button(
+    page.getByRole("dialog", { name: "Plugin details" }),
+    "Close",
+  ).click();
+  await expect(enabled).toHaveAccessibleName("Disable Example two");
   await page
-    .getByRole("region", { name: "Manage plugins", exact: true })
+    .getByRole("region", { name: "Installed plugins", exact: true })
     .screenshot({ path: info.outputPath("plugin-row-update.png") });
   await button(page, "Add").click();
   await page.getByLabel("Git or GitHub repository").fill("example/plugins");
@@ -1027,10 +1025,15 @@ test("folder/Git preview selects the exact subfolder and preserves enabled state
     page.getByRole("dialog", { name: "Already installed" }),
   ).toBeVisible();
   await button(page, "Open in Buzz").click();
-  await expectOnlySettings(page);
+  await expectOnlyPluginsPage(page);
   await expect(pane).toBeVisible();
-  await expect(button(page, "Close plugin details")).toBeFocused();
-  await button(page, "Close plugin details").click();
+  await expect(
+    page.getByRole("dialog", { name: "Plugin details" }).locator(":focus"),
+  ).toHaveCount(1);
+  await button(
+    page.getByRole("dialog", { name: "Plugin details" }),
+    "Close",
+  ).click();
   await expect(button(page, "View Example two details")).toBeFocused();
   await page.keyboard.press("Enter");
   await expect(pane).toBeVisible();
@@ -1043,32 +1046,24 @@ test("folder/Git preview selects the exact subfolder and preserves enabled state
   await expect(button(page, "View Example two details")).toHaveCount(0);
 });
 
-test("resizing over the catalog keeps focus in visible plugin details", async ({
+test("plugin details retains keyboard focus as the catalog narrows", async ({
   page,
   app,
 }) => {
   await nativeImports(page);
   await page.setViewportSize({ width: 1440, height: 950 });
   await openPlugins(page, app.origin);
-  await button(page, "View github details").click();
-  const pane = page.getByRole("complementary", { name: "github details" });
-  const close = pane.getByRole("button", { name: "Close plugin details" });
-  await expect(close).toBeFocused();
-  await pluginAction(page, "github").focus();
+  const row = button(page, "View github details");
+  await row.press("Enter");
+  const product = page.getByRole("dialog", { name: "Plugin details" });
+  const pane = product.getByRole("complementary", { name: "github details" });
+  const control = button(pane, "Disable");
+  await control.focus();
   await page.setViewportSize({ width: 390, height: 844 });
-  await expect(close).toBeFocused();
+  await expect(control).toBeFocused();
   await page.keyboard.press("Escape");
-  await expect(pane).toHaveCount(0);
-  await page.setViewportSize({ width: 1440, height: 950 });
-  await button(page, "View github details").click();
-  await button(page, "Add").click();
-  await expect(
-    page.getByRole("dialog", { name: "Add a plugin" }),
-  ).toBeVisible();
-  await page.setViewportSize({ width: 390, height: 844 });
-  await page.keyboard.press("Escape");
-  await expectOnlySettings(page);
-  await expect(close).toBeFocused();
+  await expect(product).toBeHidden();
+  await expect(row).toBeFocused();
 });
 
 test("leaving Settings discards a late preview without installing", async ({
@@ -1157,7 +1152,7 @@ test("checked-in local examples activate and work independently", async ({
     .getByRole("dialog")
     .screenshot({ path: info.outputPath("plugin-batch-review.png") });
   await button(page, "Install 2 plugins").click();
-  await expectOnlySettings(page);
+  await expectOnlyPluginsPage(page);
   for (const sample of samples) {
     await expect(pluginAction(page, sample.manifest.name)).toHaveAccessibleName(
       `Disable ${sample.manifest.name}`,
@@ -1207,7 +1202,7 @@ test("Retry recovers installed activation without installing or enabling again",
   await button(page, "Add").click();
   await button(page, "Browse plugin folder").click();
   await button(page, "Install plugin").click();
-  await expectOnlySettings(page);
+  await expectOnlyPluginsPage(page);
   await button(page, "View Retry example details").click();
   const pane = page.getByRole("complementary", {
     name: "Retry example details",
@@ -1227,7 +1222,9 @@ test("Retry recovers installed activation without installing or enabling again",
     .poll(() => page.evaluate(() => globalThis.retryAttempts))
     .toBe(2);
   await expect(button(page, "Retry")).toHaveCount(0);
-  await expect(button(page, "Close plugin details")).toBeFocused();
+  await expect(
+    page.getByRole("dialog", { name: "Plugin details" }).locator(":focus"),
+  ).toHaveCount(1);
   await expect(pane.getByText(/Temporary startup failure/)).toHaveCount(0);
   await expect(button(page, "Disable")).toBeVisible();
   expect(
@@ -1502,7 +1499,7 @@ test("Add keeps a rejected install reachable and retries the same preview", asyn
   await dialog
     .getByRole("button", { name: "Install plugin", exact: true })
     .press("Enter");
-  await expectOnlySettings(page);
+  await expectOnlyPluginsPage(page);
   await expect(pluginAction(page, "Retry plugin")).toHaveAccessibleName(
     "Disable Retry plugin",
   );
@@ -1544,7 +1541,7 @@ for (const source of ["folder", "git"]) {
       await button(page, "Find plugins").click();
     } else await button(page, "Browse plugin folder").click();
     await button(page, "Install plugin").click();
-    await expectOnlySettings(page);
+    await expectOnlyPluginsPage(page);
     await button(page, "View Recovery details").click();
     await page.evaluate(() => {
       window.importCategory = "productivity";
@@ -1767,7 +1764,7 @@ for (const source of ["folder", "git"]) {
       await button(page, "Find plugins").click();
     } else await button(page, "Browse plugin folder").click();
     await button(page, "Install plugin").click();
-    await expectOnlySettings(page);
+    await expectOnlyPluginsPage(page);
     // Observe initial discovery before changing the source. This also proves
     // the real app mounted the background owner, independently of Settings.
     const sourceReads = () =>
@@ -1798,6 +1795,11 @@ for (const source of ["folder", "git"]) {
     ).toHaveCount(0);
     await page.evaluate(() => window.dispatchEvent(new Event("focus")));
     expect(await sourceReads()).toBe(readsBeforeOpen);
+    await button(page, "Check for plugin updates").click();
+    await expect.poll(sourceReads).toBe(readsBeforeOpen + 1);
+    await expect(
+      page.getByRole("tab", { name: "Installed 1 update available" }),
+    ).toBeVisible();
     await expect(
       page.getByRole("complementary", { name: "Refresh example details" }),
     ).toHaveCount(0);
@@ -1848,7 +1850,7 @@ test("a background Git update refreshes an already open details pane", async ({
   await page.getByLabel("Git or GitHub repository").fill("example/plugins");
   await button(page, "Find plugins").click();
   await button(page, "Install plugin").click();
-  await expectOnlySettings(page);
+  await expectOnlyPluginsPage(page);
   await button(page, "View Refresh example details").click();
   const pane = page.getByRole("complementary", {
     name: "Refresh example details",
@@ -1879,7 +1881,10 @@ test("a background Git update refreshes an already open details pane", async ({
     pane.getByRole("button", { name: "Update", exact: true }),
   ).toBeVisible();
   await expect(pane.getByText("Up to date", { exact: true })).toHaveCount(0);
-  await button(page, "Close plugin details").click();
+  await button(
+    page.getByRole("dialog", { name: "Plugin details" }),
+    "Close",
+  ).click();
   await expect(button(page, "Update Refresh example")).toBeVisible();
 });
 
@@ -1921,6 +1926,7 @@ async function openRecommendedPlugins(page, origin) {
     "Manage plugins 1 recommended plugin",
     "Manage plugins",
   );
+  await openPluginView(page, "Explore plugins");
 }
 async function servesArtifact(page) {
   await page.addInitScript((sha) => {
@@ -1967,6 +1973,7 @@ test("a recommended plugin URL installs the pinned artifact without Git", async 
     .click();
   await expect(review).toBeHidden();
   await expect(recommended).toBeHidden();
+  await openPluginView(page, "Installed plugins");
   await expect(pluginAction(page, "Artifact")).toHaveAccessibleName(
     "Disable Artifact",
   );
@@ -2032,7 +2039,7 @@ test("an artifact link reviews and installs the pinned URL", async ({
     .getByRole("button", { name: "Install plugin", exact: true })
     .click();
   await expect(review).toBeHidden();
-  await settingsDialog(page)
+  await pluginsPage(page)
     .getByRole("button", { name: "View Artifact details", exact: true })
     .click();
   const updates = page.getByRole("region", {
@@ -2104,7 +2111,7 @@ test("a new pinned URL link updates a URL installation without Git discovery", a
     .getByRole("button", { name: "Update", exact: true })
     .click();
   await expect(updateReview).toBeHidden();
-  await settingsDialog(page)
+  await pluginsPage(page)
     .getByRole("button", { name: "View Artifact details", exact: true })
     .click();
   const updates = page.getByRole("region", {
@@ -2185,14 +2192,14 @@ test("a failed update check stays on its Settings row, and Check again clears it
   await expect.poll(checks).toBe(1);
   await openSettings(page);
   await selectSettingsSection(page, "Manage plugins");
-  const status = settingsDialog(page).getByText("Couldn’t check for updates.", {
+  const status = pluginsPage(page).getByText("Couldn’t check for updates.", {
     exact: true,
   });
   await expect(status).toBeVisible();
   // The check that failed in the background raised nothing over the app.
   await expect(notice).toHaveCount(0);
   await expect(page.getByText(/Cannot check/)).toHaveCount(0);
-  const details = settingsDialog(page).locator("details", {
+  const details = pluginsPage(page).locator("details", {
     hasText: "Could not resolve host",
   });
   await expect(details).not.toHaveAttribute("open");
@@ -2207,7 +2214,7 @@ test("a failed update check stays on its Settings row, and Check again clears it
     });
   });
   const again = button(page, "Check again");
-  const checking = settingsDialog(page).locator(
+  const checking = pluginsPage(page).locator(
     '[data-buzz-ui][aria-busy="true"]',
   );
   await again.click();
@@ -2215,7 +2222,7 @@ test("a failed update check stays on its Settings row, and Check again clears it
   await expect(again).toHaveCount(0);
   await expect(checking).toHaveCount(1);
   await expect(
-    settingsDialog(page).getByRole("button", {
+    pluginsPage(page).getByRole("button", {
       name: "View Standup Notes details",
     }),
   ).toBeFocused();
@@ -2306,7 +2313,7 @@ test("one top-bar click opens a review after a concurrent update check", async (
 
   await openSettings(page);
   await selectSettingsSection(page, "Manage plugins");
-  const again = settingsDialog(page).getByRole("button", {
+  const again = pluginsPage(page).getByRole("button", {
     name: "Check again",
     exact: true,
   });
@@ -2318,8 +2325,7 @@ test("one top-bar click opens a review after a concurrent update check", async (
   });
   await again.click();
   await expect.poll(checks).toBe(2);
-  await page.keyboard.press("Escape");
-  await expect(settingsDialog(page)).toHaveCount(0);
+  await closeSettings(page);
 
   await page.setViewportSize({ width: 480, height: 700 });
   await page.evaluate(() => {
@@ -2543,6 +2549,10 @@ test("a policy's automatic install is noted once and labelled in Settings", asyn
     });
     await expect(details.getByText(label, { exact: true })).toBeVisible();
     await animationsSettled(details, { subtree: true });
+    await button(
+      page.getByRole("dialog", { name: "Plugin details" }),
+      "Close",
+    ).click();
     await closeSettings(page);
   }
 });
@@ -2567,7 +2577,7 @@ async function installedDocumentReader(page, app, { clipGuide = false } = {}) {
   await button(page, "Add").click();
   await button(page, "Browse plugin folder").click();
   await button(page, "Install plugin").click();
-  await expectOnlySettings(page);
+  await expectOnlyPluginsPage(page);
   await closeSettings(page);
   await openPage(page, "Documents");
   return page.getByRole("region", {
@@ -3577,8 +3587,11 @@ recordedTest(
     await nativeImports(page, artifactPlugin, { warnings: [] });
     await openRecommendedPlugins(page, app.origin);
     await expect(button(page, "Review update example.artifact")).toBeVisible();
+    await openPluginView(page, "Installed plugins");
     await button(page, "View Artifact details").click();
-    await expect(button(page, "Review update")).toBeVisible();
+    await expect(
+      button(page.getByRole("dialog", { name: "Plugin details" }), "Update"),
+    ).toBeVisible();
   },
 );
 
@@ -3612,12 +3625,7 @@ installOnlyTest.describe("install-only recommendations", () => {
       await expect(
         button(page, "Review and install example.artifact"),
       ).toHaveCount(0);
-      await expect(
-        settingsDialog(page).getByRole("button", {
-          name: "Manage plugins",
-          exact: true,
-        }),
-      ).toBeVisible();
+      await openPluginView(page, "Installed plugins");
       await button(page, "View Artifact details").click();
       await expect(
         page.getByRole("region", { name: "Plugin updates", exact: true }),
@@ -3629,14 +3637,9 @@ installOnlyTest.describe("install-only recommendations", () => {
         .getByRole("alertdialog", { name: "Delete Artifact?" })
         .getByRole("button", { name: "Delete plugin", exact: true })
         .click();
+      await openPluginView(page, "Explore plugins");
       await expect(
         button(page, "Review and install example.artifact"),
-      ).toBeVisible();
-      await expect(
-        settingsDialog(page).getByRole("button", {
-          name: "Manage plugins 1 recommended plugin",
-          exact: true,
-        }),
       ).toBeVisible();
       await closeSettings(page);
       await button(page, "Your profile").click();
@@ -3729,6 +3732,7 @@ installOnlyTest.describe("install-only recommendations", () => {
           button(page, "Review update example.artifact"),
         ).toHaveCount(0);
         await expect(button(page, "Review update example.other")).toBeVisible();
+        await openPluginView(page, "Installed plugins");
         await button(page, "View Artifact details").click();
         await expect(
           button(page, enabled ? "Disable" : "Enable"),
@@ -3741,9 +3745,11 @@ installOnlyTest.describe("install-only recommendations", () => {
         if ("url" in updateSource)
           await expect(updates).toContainText(`SHA-256: ${revision}`);
         else await expect(button(page, "Check for updates")).toBeVisible();
-        // The independent update notice can sit above Settings' close button.
-        await activate(button(settingsDialog(page), "Close Settings"));
-        await expect(settingsDialog(page)).toHaveCount(0);
+        await button(
+          page.getByRole("dialog", { name: "Plugin details" }),
+          "Close",
+        ).click();
+        await closeSettings(page);
         await button(page, "Your profile").click();
         const menu = page.getByRole("menuitem", {
           name:

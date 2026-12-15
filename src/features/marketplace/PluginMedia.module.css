@@ -1,0 +1,8 @@
+.slide {
+  opacity: 0;
+  transition: opacity var(--duration-glide) ease-in-out;
+}
+
+.slide[data-active] {
+  opacity: 1;
+}

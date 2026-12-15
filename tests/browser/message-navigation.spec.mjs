@@ -1,3 +1,4 @@
+import { openPluginView } from "./plugin-settings.mjs";
 import { hoverMessage } from "./message-actions.mjs";
 import { pluginAction } from "./plugin-settings.mjs";
 import { openChannelDetails } from "./channel-details.mjs";
@@ -76,6 +77,7 @@ test("old root and its newest reply open exactly; reclick and Back reveal again"
   await page
     .getByRole("button", { name: "Manage plugins", exact: true })
     .click();
+  await openPluginView(page, "Installed plugins");
   await pluginAction(page, "Notes fixture").click();
   for (const [mode, id] of [
     ["cold root", app.exact.root.id],
