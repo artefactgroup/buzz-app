@@ -37,7 +37,11 @@ function memoryStorage(): OutboxStorage {
   };
 }
 const owners: ReturnType<typeof createRelaySession>[] = [];
-function setup(storage = memoryStorage(), timeoutMs = 10000) {
+function setup(
+  storage = memoryStorage(),
+  timeoutMs = 10000,
+  backgroundReads?: number,
+) {
   const wire = scriptedTransport(viewer.pubkey, relay.pubkey);
   const query = vi.spyOn(wire.transport, "query");
   const signatures: {
@@ -61,7 +65,11 @@ function setup(storage = memoryStorage(), timeoutMs = 10000) {
   );
   const owner = createRelaySession(
     { ...wire.transport, writer: { sign, publish } },
-    { outboxStorage: storage, deliveryTimeoutMs: timeoutMs },
+    {
+      outboxStorage: storage,
+      deliveryTimeoutMs: timeoutMs,
+      ...(backgroundReads ? { backgroundReads } : {}),
+    },
   );
   owners.push(owner);
   const outbox = owner.session.outbox;
@@ -512,7 +520,7 @@ it("times out a non-cooperating publisher as unknown, then reconciles a relay ob
 });
 it("confirms an accepted send ahead of held author enrichment, but retries in background", async () => {
   vi.useFakeTimers();
-  const h = setup();
+  const h = setup(undefined, undefined, 1);
   const id = h.send();
   await vi.advanceTimersByTimeAsync(0);
   const signature = h.signatures.shift();

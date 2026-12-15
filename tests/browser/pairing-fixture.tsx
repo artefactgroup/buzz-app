@@ -1,5 +1,5 @@
-import { PairingSettings } from "../../src/bundled/pairing/PairingSettings";
-import type { PairingSettingsProps } from "../../src/bundled/pairing/PairingSettings";
+import { PairingSettings } from "../../src/features/pairing/PairingSettings";
+import type { PairingSettingsProps } from "../../src/features/pairing/PairingSettings";
 import type {
   PairingNative,
   PairingStatus,

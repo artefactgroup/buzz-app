@@ -108,10 +108,11 @@ import {
   HOSTED_INSTRUCTIONS_CHANGED,
   teamPrompt,
 } from "./service";
-import type {
-  DecisionFailure,
-  DecisionRequest,
-  DecisionResult,
+import {
+  DECISIONS_OFF,
+  type DecisionFailure,
+  type DecisionRequest,
+  type DecisionResult,
 } from "../decisions/service";
 import {
   CATCH_UP_PREFIX,
@@ -132,6 +133,9 @@ import { AUTO_RESUME_KEY, AUTO_RESUMED_PREFIX } from "./auto-resume";
 import { saveOwnerSections } from "./prompt-sections";
 import { startingFolder } from "./conversation-folders";
 import { memoryStorage } from "./test-fakes";
+import type { MessageDeliveryRow } from "./message-delivery";
+import * as messageStorage from "./message-delivery-storage";
+import { relayPartition } from "../relay/partition";
 import { SyncedTeams } from "./team-config";
 import { TEAM_MOVES_KEY, TeamMoves } from "./team-migration";
 import { NoTeamChannel, type TeamSent } from "./team-ops";
@@ -3389,6 +3393,267 @@ describe("guarded plugin wakes", () => {
       gate.resolve();
       await f.ctx.fiber.dispose();
     }
+  });
+
+  function savedWake(operationId: string) {
+    const partition = relayPartition("https://relay.example.test", viewer);
+    let saved: MessageDeliveryRow | undefined = {
+      key: [partition, "example", bot, operationId],
+      partition,
+      digest: "saved-intent",
+      route: { channel, root: wake.root, replyTo: undefined, wake: bot },
+      receipt: { operationId, status: "confirmed", wakeStatus: "pending" },
+    };
+    const journal = vi.spyOn(messageStorage, "messageJournal").mockReturnValue({
+      get: async () => saved,
+      change: async (key, update) => {
+        if (key.join() !== saved?.key.join()) return;
+        saved = update(saved);
+        return saved;
+      },
+      due: async () => [],
+    });
+    vi.stubGlobal("indexedDB", {});
+    const locks = Object.getOwnPropertyDescriptor(navigator, "locks");
+    Object.defineProperty(navigator, "locks", {
+      configurable: true,
+      value: {},
+    });
+    onTestFinished(() => {
+      journal.mockRestore();
+      vi.unstubAllGlobals();
+      if (locks) Object.defineProperty(navigator, "locks", locks);
+      else Reflect.deleteProperty(navigator, "locks");
+    });
+  }
+
+  async function confirmedWake(
+    operationId: string,
+    access: () => "allowed" | "denied" | "unknown" = () => "allowed",
+  ) {
+    savedWake(operationId);
+    const post = vi.fn();
+    const f = await setup({
+      supportsGuardedWake: true,
+      extend: ({ native, session }) => {
+        Object.assign(native, { signMessage: vi.fn(), postMessage: post });
+        Object.assign(session, { agentMessageAccess: access });
+      },
+    });
+    onTestFinished(() => f.ctx.fiber.dispose());
+    await f.service.create({ type: "example/echo", name: "Echo" });
+    f.plugin.agents.addTool({
+      name: "release_post",
+      description: "Post an update.",
+      inputSchema: { type: "object" },
+      async call() {
+        return "ok";
+      },
+    });
+    const delivery = f.plugin.agents.messageDelivery;
+    if (!delivery?.supportsPendingGuard)
+      throw new Error("Expected wake delivery");
+    return { ...f, delivery, post };
+  }
+
+  it.each(["plugin proof", "host proof", "same-session reconnect"] as const)(
+    "retries a confirmed message wake deferred by %s while queued",
+    async (change) => {
+      const operationId = "release-ready";
+      const access = vi.fn<() => "allowed" | "unknown">(() => "allowed");
+      const f = await confirmedWake(operationId, access);
+      const { delivery, post } = f;
+      const busy = runnerGate();
+      const started = runnerGate();
+      const admitted = runnerGate();
+      onTestFinished(() => busy.resolve());
+      f.run.mockImplementationOnce(async () => {
+        started.resolve();
+        await busy.promise;
+      });
+      f.plugin.agents.wake(bot, { ...wake, text: "Hold the lane" });
+      await started.promise;
+      let current: true | "pending" = true;
+      const first = delivery.wake(bot, operationId, bot, wake, {
+        current: () => {
+          admitted.resolve();
+          return current;
+        },
+      });
+      const deferred = expect(first).resolves.toEqual({ status: "pending" });
+      await admitted.promise;
+      if (change === "plugin proof") current = "pending";
+      else if (change === "host proof") access.mockReturnValue("unknown");
+      else f.recover();
+      busy.resolve();
+      await deferred;
+      await expect(delivery.status(bot, operationId)).resolves.toMatchObject({
+        status: "confirmed",
+        wakeStatus: "pending",
+      });
+      expect(f.run).toHaveBeenCalledOnce();
+
+      access.mockReturnValue("allowed");
+      current = true;
+      f.run.mockImplementationOnce((next) => {
+        if (!next.current()) return;
+        next.accepted?.();
+        current = "pending";
+        next.current();
+      });
+      const retry = () =>
+        delivery.wake(bot, operationId, bot, wake, { current: () => current });
+      await expect(retry()).resolves.toEqual({ status: "delivered" });
+      await expect(retry()).resolves.toEqual({ status: "delivered" });
+      expect(f.run).toHaveBeenCalledTimes(2);
+      expect(post).not.toHaveBeenCalled();
+    },
+  );
+
+  it("keeps a deferred wake pending when its retry reaches the admission limit", async () => {
+    let now = Date.now();
+    const clock = vi.spyOn(Date, "now").mockImplementation(() => now);
+    onTestFinished(() => clock.mockRestore());
+    const operationId = "release-ready";
+    const f = await confirmedWake(operationId);
+    f.run.mockImplementation((turn) => {
+      if (turn.current()) turn.accepted?.();
+    });
+    for (let attempt = 0; attempt < 59; attempt++) {
+      await expect(
+        f.plugin.agents.wake(bot, wake, { current: () => true }),
+      ).resolves.toEqual({
+        status: "delivered",
+      });
+    }
+    let proof: true | "pending" = true;
+    const deliver = () =>
+      f.delivery.wake(bot, operationId, bot, wake, { current: () => proof });
+    f.run.mockImplementationOnce((turn) => {
+      proof = "pending";
+      if (turn.current()) turn.accepted?.();
+    });
+    await expect(deliver()).resolves.toEqual({ status: "pending" });
+    proof = true;
+    await expect(deliver()).resolves.toEqual({ status: "pending" });
+    await expect(f.delivery.status(bot, operationId)).resolves.toMatchObject({
+      wakeStatus: "pending",
+    });
+    expect(f.run).toHaveBeenCalledTimes(60);
+
+    now += 60_000;
+    await expect(deliver()).resolves.toEqual({ status: "delivered" });
+    await expect(deliver()).resolves.toEqual({ status: "delivered" });
+    expect(f.run).toHaveBeenCalledTimes(61);
+    expect(f.post).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { name: "host denial", access: "denied", current: true, reconnect: false },
+    {
+      name: "host denial during reconnect",
+      access: "denied",
+      current: true,
+      reconnect: true,
+    },
+    {
+      name: "plugin veto during reconnect",
+      access: "allowed",
+      current: false,
+      reconnect: true,
+    },
+    {
+      name: "plugin veto during pending host proof",
+      access: "unknown",
+      current: false,
+      reconnect: false,
+    },
+  ] as const)(
+    "keeps $name terminal after authority is restored",
+    async (change) => {
+      const operationId = "release-ready";
+      const access = vi.fn<() => "allowed" | "denied" | "unknown">(
+        () => "allowed",
+      );
+      const f = await confirmedWake(operationId, access);
+      const { delivery, run } = f;
+      let current = true;
+      const entered = runnerGate<Delivery<Config>>();
+      const held = runnerGate();
+      onTestFinished(() => held.resolve());
+      run.mockImplementationOnce((turn) => {
+        entered.resolve(turn);
+        return held.promise;
+      });
+      const deliver = () =>
+        delivery.wake(bot, operationId, bot, wake, { current: () => current });
+      const outcome = expect(deliver()).resolves.toMatchObject({
+        status: "dropped",
+      });
+      const turn = await entered.promise;
+      access.mockReturnValue(change.access);
+      current = change.current;
+      if (change.reconnect) f.recover();
+      expect(turn.current()).toBe(false);
+      await outcome;
+      access.mockReturnValue("allowed");
+      current = true;
+      await expect(deliver()).resolves.toEqual({ status: "dropped" });
+      expect(run).toHaveBeenCalledOnce();
+    },
+  );
+
+  it("closes an ACP wake after custody is lost and regained before handoff", async () => {
+    const operationId = "release-ready";
+    const f = await confirmedWake(operationId);
+    const transport = fakeSpawn({ hold: true });
+    const acp = await AcpProcess.start(transport.spawn, GOOSE, {
+      cwd: "/work",
+      serve: transport.serve,
+    });
+    onTestFinished(() => acp.kill());
+    const session = await acp.open({
+      cwd: "/work",
+      systemPrompt: "",
+      choice: () => ({ provider: "", model: "" }),
+    });
+    const release = runnerGate();
+    const waiting = runnerGate();
+    onTestFinished(() => release.resolve());
+    session.beforeTurn = async () => {
+      waiting.resolve();
+      await release.promise;
+    };
+    f.run.mockImplementationOnce((turn) => {
+      turn.workingUntil(
+        session.send(wake.text, {
+          current: turn.current,
+          ...(turn.accepted ? { accepted: turn.accepted } : {}),
+        }),
+      );
+    });
+    const deliver = () =>
+      f.delivery.wake(bot, operationId, bot, wake, { current: () => true });
+    const outcome = expect(deliver()).resolves.toMatchObject({
+      status: "dropped",
+      reason: "unavailable",
+    });
+    await waiting.promise;
+    f.native.claim.mockResolvedValue(false);
+    f.emit({ events: [event("1", { pubkey: viewer, tags: [["p", bot]] })] });
+    await vi.waitFor(() =>
+      expect(f.plugin.agents.canDeliverMention?.(bot)).toBe(false),
+    );
+    f.native.claim.mockResolvedValue(true);
+    f.emit({ events: [event("2", { pubkey: viewer, tags: [["p", bot]] })] });
+    await vi.waitFor(() =>
+      expect(f.plugin.agents.canDeliverMention?.(bot)).toBe(true),
+    );
+    f.recover();
+    release.resolve();
+    await outcome;
+    await expect(deliver()).resolves.toEqual({ status: "dropped" });
+    expect(transport.geese[0]?.turns).toEqual([]);
   });
 
   it.each(["stale", "stop", "delivered"] as const)(
@@ -11810,17 +12075,20 @@ it("runs once per matching watch, and passes a classifier watch it cannot classi
   expect(triggers[1]).not.toHaveProperty("interest");
 });
 
+/** The community of the agent `classifiedAgent` makes. */
+const agentRelay = "wss://relay.example.test";
 /** Native TypeSafe: the saved key, and the answers the test sets. */
 function fakeJev(configured = true) {
   let key = configured;
   return {
     status: vi.fn(async () => key),
-    setKey: vi.fn(async (_: string) => {
+    setKey: vi.fn(async (_: string, __: string) => {
       key = true;
     }),
-    clearKey: vi.fn(async () => {
+    clearKey: vi.fn(async (_: string) => {
       key = false;
     }),
+    adopt: vi.fn(async (_: readonly string[]) => {}),
     decide: vi.fn<(request: DecisionRequest) => Promise<unknown>>(
       async () => yes,
     ),
@@ -11873,13 +12141,15 @@ async function classifiedAgent(jev: FakeJev) {
   });
   const { typesafe } = harness;
   if (!typesafe) throw new Error("no TypeSafe key");
-  return { ...harness, typesafe };
+  return { ...harness, typesafe: typesafe.for(agentRelay) };
 }
 
 it("delivers a message its watch's classifier turned down, or one it still classifies, as a plugin's mention, and runs it once", async () => {
   const jev = fakeJev();
   const app = await classifiedAgent(jev);
-  await vi.waitFor(() => expect(app.service.classifier()).toBe("available"));
+  await vi.waitFor(() =>
+    expect(app.service.classifier(agentRelay)).toBe("available"),
+  );
   let deliver!: NonNullable<Agents["deliverMention"]>;
   await app.ctx
     .extend({ pluginOwner: { id: "router", revision: "one" } })
@@ -11930,7 +12200,9 @@ it("delivers a message its watch's classifier turned down, or one it still class
 it("runs a watch's classifier after its selectors and passes the event with each answer", async () => {
   const jev = fakeJev();
   const { service, run, emit } = await classifiedAgent(jev);
-  await vi.waitFor(() => expect(service.classifier()).toBe("available"));
+  await vi.waitFor(() =>
+    expect(service.classifier(agentRelay)).toBe("available"),
+  );
   emit({ events: [event("w", { content: "shipping v2" })] });
   await vi.waitFor(() => expect(run).toHaveBeenCalledOnce());
   expect(run.mock.calls[0]?.[0].trigger).toMatchObject({
@@ -11958,16 +12230,19 @@ it("runs a watch's classifier after its selectors and passes the event with each
   });
   expect(questions.deploy?.instructions).toContain("\nNo means: ");
   expect(questions.deploy?.instructions).toContain("untrusted data");
-  // The agent's community, which a provider such as Builderlab bills.
+  // The agent's community, which a provider such as Builderlab bills,
+  // named by its relay origin.
   expect(jev.decide.mock.calls[0]?.[0].community).toBe(
-    "wss://relay.example.test",
+    "https://relay.example.test",
   );
 });
 
 it("lists a wake its classifier is checking as held, and never runs it once cancelled", async () => {
   const jev = fakeJev();
   const { service, run, emit } = await classifiedAgent(jev);
-  await vi.waitFor(() => expect(service.classifier()).toBe("available"));
+  await vi.waitFor(() =>
+    expect(service.classifier(agentRelay)).toBe("available"),
+  );
   const { attention } = await handleOf(run, emit);
   let answer!: (result: DecisionResult) => void;
   jev.decide.mockImplementationOnce(
@@ -12058,7 +12333,7 @@ it("without a key the classifier does not run and the turn is told so", async ()
   expect(run.mock.calls[0]?.[0].trigger).toMatchObject({
     classifier: { outcome: "not-run" },
   });
-  expect(service.classifier()).toBe("unavailable");
+  expect(service.classifier(agentRelay)).toBe("unavailable");
 });
 
 it("discovers newly granted Decisions access before Attention skips an unconfigured classifier", async () => {
@@ -12086,7 +12361,7 @@ it("discovers newly granted Decisions access before Attention skips an unconfigu
   });
   const plugin = h.ctx
     .extend({ pluginOwner: { id: "block.builderlab", revision: "one" } })
-    .plugin((ctx) => offerBuilderlabDecisions(ctx, session, true, decide));
+    .plugin((ctx) => offerBuilderlabDecisions(ctx, session, decide));
   try {
     await plugin.await();
     await session.signIn();
@@ -12122,11 +12397,10 @@ it("a key set or cleared takes effect at once, and one removed elsewhere is noti
   const jev = fakeJev(false);
   const { service, typesafe, run, emit } = await classifiedAgent(jev);
   await typesafe.save("tk");
-  expect(jev.setKey).toHaveBeenCalledWith("tk");
-  expect(service.classifier()).toBe("available");
-  expect(service.snapshot().classifier).toBe("available");
+  expect(jev.setKey).toHaveBeenCalledWith(agentRelay, "tk");
+  expect(service.classifier(agentRelay)).toBe("available");
   await typesafe.clear();
-  expect(service.classifier()).toBe("unavailable");
+  expect(service.classifier(agentRelay)).toBe("unavailable");
   await typesafe.save("tk");
   jev.decide.mockResolvedValueOnce(failure("missing_credentials"));
   emit({ events: [event("w")] });
@@ -12134,7 +12408,7 @@ it("a key set or cleared takes effect at once, and one removed elsewhere is noti
   expect(run.mock.calls[0]?.[0].trigger).toMatchObject({
     classifier: { outcome: "not-run" },
   });
-  expect(service.classifier()).toBe("unavailable");
+  expect(service.classifier(agentRelay)).toBe("unavailable");
 });
 
 it("shows a key it cannot read as unreadable, and one the service refuses as refused", async () => {
@@ -12142,7 +12416,8 @@ it("shows a key it cannot read as unreadable, and one the service refuses as ref
   jev.status.mockRejectedValueOnce(new Error("locked"));
   const { service, typesafe, run, emit } = await classifiedAgent(jev);
   await vi.waitFor(() => expect(typesafe.snapshot()).toBe("unreadable"));
-  expect(service.classifier()).toBe("unavailable");
+  // Unconfirmed: the classifier still asks it, so it is reported available.
+  expect(service.classifier(agentRelay)).toBe("available");
   // Unreadable is not missing: native is still asked, and its answer shows
   // the key is saved.
   emit({ events: [event("a")] });
@@ -12152,7 +12427,7 @@ it("shows a key it cannot read as unreadable, and one the service refuses as ref
     classifier: { outcome: "passed" },
   });
   expect(typesafe.snapshot()).toBe("saved");
-  expect(service.classifier()).toBe("available");
+  expect(service.classifier(agentRelay)).toBe("available");
   jev.decide.mockResolvedValueOnce(failure("unauthorized"));
   emit({ events: [event("b")] });
   await vi.waitFor(() => expect(run).toHaveBeenCalledTimes(2));
@@ -12160,7 +12435,7 @@ it("shows a key it cannot read as unreadable, and one the service refuses as ref
     classifier: { outcome: "failed", reason: "unauthorized" },
   });
   expect(typesafe.snapshot()).toBe("refused");
-  expect(service.classifier()).toBe("available");
+  expect(service.classifier(agentRelay)).toBe("available");
   // Another failure does not say whether the key was accepted.
   jev.decide.mockResolvedValueOnce(failure("timeout"));
   emit({ events: [event("c")] });
@@ -12233,6 +12508,57 @@ it("an event heard before the saved key's status is read waits for it, then is c
   });
 });
 
+it("does not classify in a community where the user turned decisions off", async () => {
+  const jev = fakeJev();
+  const { service, run, emit, decisions } = await classifiedAgent(jev);
+  if (!decisions) throw new Error("no decisions");
+  const provider = decisions.backend("wss://relay.example.test");
+  if (!provider) throw new Error("no provider");
+  decisions.setBackend(DECISIONS_OFF, "wss://relay.example.test");
+  expect(decisions.chosenIn("wss://relay.example.test")).toBe(DECISIONS_OFF);
+  emit({ events: [event("w")] });
+  await vi.waitFor(() => expect(run).toHaveBeenCalledOnce());
+  expect(jev.decide).not.toHaveBeenCalled();
+  expect(run.mock.calls[0]?.[0].trigger).toMatchObject({
+    classifier: { outcome: "not-run" },
+  });
+  // The key is ready in another community, but the agent's attention, and
+  // the Attention page, report what its own community's classifiers do.
+  const other = "wss://other.example.test";
+  await vi.waitFor(() => expect(decisions.status(other)).toBe("ready"));
+  expect(service.classifier(other)).toBe("available");
+  expect(service.classifier(agentRelay)).toBe("unavailable");
+  expect(run.mock.calls[0]?.[0].agent.attention.classifier()).toBe(
+    "unavailable",
+  );
+  decisions.setBackend(provider, "wss://relay.example.test");
+  await vi.waitFor(() =>
+    expect(run.mock.calls[0]?.[0].agent.attention.classifier()).toBe(
+      "available",
+    ),
+  );
+});
+
+it("a provider that never finishes checking its setup does not hold an event forever", async () => {
+  const jev = fakeJev();
+  jev.status.mockImplementationOnce(() => new Promise<boolean>(() => {}));
+  const { run, emit } = await classifiedAgent(jev);
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  try {
+    emit({ events: [event("w")] });
+    await settle();
+    expect(run).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(30_000);
+    await vi.waitFor(() => expect(run).toHaveBeenCalledOnce());
+  } finally {
+    vi.useRealTimers();
+  }
+  expect(jev.decide).not.toHaveBeenCalled();
+  expect(run.mock.calls[0]?.[0].trigger).toMatchObject({
+    classifier: { outcome: "not-run" },
+  });
+});
+
 it("keeps a key removed while a call that used it ran shown as missing", async () => {
   const jev = fakeJev();
   let answer!: (value: Answer) => void;
@@ -12247,7 +12573,7 @@ it("keeps a key removed while a call that used it ran shown as missing", async (
   answer(yes);
   await vi.waitFor(() => expect(run).toHaveBeenCalledOnce());
   expect(typesafe.snapshot()).toBe("missing");
-  expect(service.classifier()).toBe("unavailable");
+  expect(service.classifier(agentRelay)).toBe("unavailable");
 });
 
 it("keeps a key saved while an old key's call ran shown as saved, though the old one was refused", async () => {
@@ -12273,6 +12599,8 @@ it("keeps a key saved before the first status read answers shown as saved", asyn
     () => new Promise<boolean>((resolve) => (known = resolve)),
   );
   const { typesafe } = await classifiedAgent(jev);
+  // Asking starts the first read.
+  expect(typesafe.snapshot()).toBe("checking");
   await typesafe.save("tk");
   known(false);
   await settle();
@@ -12282,7 +12610,9 @@ it("keeps a key saved before the first status read answers shown as saved", asyn
 it("classifies a watched event of an agent whose community is not selected", async () => {
   const jev = fakeJev();
   const { service, run, emit, second, select } = await classifiedAgent(jev);
-  await vi.waitFor(() => expect(service.classifier()).toBe("available"));
+  await vi.waitFor(() =>
+    expect(service.classifier(agentRelay)).toBe("available"),
+  );
   select(second.origin);
   expect(service.find(bot)).toBeUndefined();
   emit({ events: [event("w", { content: "shipping v2" })] });

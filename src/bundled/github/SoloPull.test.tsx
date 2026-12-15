@@ -226,6 +226,7 @@ it("gives agents a github_link_pr tool for the Solo chat they work in", async ()
       },
       relay: () => relay,
     },
+    effect: () => () => {},
     inject,
     provide: () => {},
   } as never);
@@ -267,6 +268,7 @@ it("stops claiming GitHub links for its panels while all links open in the brows
     },
     relay: relayWith([]).relay,
     agents: { addTool: () => {}, relay: () => undefined },
+    effect: () => () => {},
     inject: () => {},
     provide: () => {},
   } as never);
@@ -310,6 +312,7 @@ it("lets github_link_pr link a Solo chat its agent started for the owner", async
       },
       relay: () => relay,
     },
+    effect: () => () => {},
     inject: vi.fn(),
     provide: () => {},
   } as never);

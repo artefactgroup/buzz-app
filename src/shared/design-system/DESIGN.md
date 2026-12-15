@@ -35,6 +35,7 @@ and token in both themes.
 | Actions from a trigger | `Menu`; `tone="danger"` for destructive items; `MenuSection` for groups that may be empty, which draws the dividers itself |
 | A short form or supporting content | `Popover` |
 | Capacity in use | `Meter` |
+| Search alongside actions | `SearchToolbar` shows a search button in narrow panes and gives the field the full row while searching |
 | A form value | `Select`; `Combobox` when it needs search |
 | A hint on a control | `Tooltip`, or `title` on `Button`/`IconButton` |
 | A preview of an object | `PreviewCard` |

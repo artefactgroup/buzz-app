@@ -1,3 +1,4 @@
+import { threadReference } from "./thread-reference";
 import type { LocalAgentSource } from "../agents/local-activity";
 // FOUNDATION: One relay session owns reads, local intent, delivery and shared views.
 import { mergeLegacyWorkspaces } from "./workspace-migration";
@@ -174,6 +175,7 @@ import {
   type ThreadFollowStorage,
 } from "./thread-follows";
 import { createMessages, replyInvocationIntents } from "./messages";
+import { folderFallbackAdmissions } from "../agents/turn-folder-fallback";
 import { createOwnerMentionStore } from "./owner-mentions";
 import { retryRead } from "./read-retry";
 import { foldMessages, messageAuthor } from "./fold";
@@ -299,6 +301,9 @@ export function createRelaySession(
     /** Overrides the 30-day read floor, for fixtures on a toy clock. */
     readStateFloor?: () => number;
     deliveryTimeoutMs?: number;
+    /** Overrides how many background reads run at once, for fixtures that
+     * need one to wait behind another. */
+    backgroundReads?: number;
     /** Live evidence for conversations that are not shown reaches subscribers
      * at a fixed rate (`BACKGROUND_MS`) instead of once per event. */
     backgroundLane?: boolean;
@@ -319,7 +324,12 @@ export function createRelaySession(
   }
   const profiling =
     options.profiling ?? transport?.profiling ?? createRelayProfiler();
-  const requests = createRelayReader(transport, { profiling });
+  const requests = createRelayReader(transport, {
+    profiling,
+    ...(options.backgroundReads !== undefined
+      ? { backgroundReads: options.backgroundReads }
+      : {}),
+  });
   // Finite public consumers have no recovery source. Internal roster, history,
   // catch-up and preference reads keep their existing coordinator and cooldowns.
   // The request scheduler retires in-flight reads on access and cache changes;
@@ -486,6 +496,30 @@ export function createRelaySession(
             needsReceipt: isWorkflowOperation,
             onReceipt: (event, message, refusal) =>
               workflows.receipt(event, message, refusal),
+            folderFallback: {
+              available: (): boolean => folderFallbackAdmissions.has(session),
+              admit: (event, target): (() => Promise<void>) => {
+                const admit = folderFallbackAdmissions.get(session);
+                const { channelId } = target.conversation;
+                const channel = channels.queries.get?.(channelId);
+                const members = channel?.members;
+                if (
+                  closed ||
+                  !admit ||
+                  !channels.canWrite(channelId) ||
+                  !members ||
+                  channel?.archived ||
+                  !event.tags
+                    .filter(([name]) => name === "p")
+                    .every(([, key]) => hasMember(members, key ?? ""))
+                )
+                  throw new Error(
+                    "The agent's local folder fallback is unavailable",
+                  );
+                validateNewRecipients(event);
+                return admit(event, target);
+              },
+            },
             // A chat this device is starting takes its events once the relay
             // has its create; its local agents hear its owner's messages now.
             // The start's own create and member adds never wait. A waiting
@@ -1923,9 +1957,8 @@ export function createRelaySession(
     }, delay);
     timers.add(attendRetry);
   };
-  /** Attendance lookups in order, one at a time: the reader times a read
-   * from when it is queued, so a batch queued behind another background
-   * read would spend its deadline waiting. */
+  /** Attendance lookups in order, one at a time, so a batch never waits in
+   * the reader behind an earlier one. */
   let attendLookups = Promise.resolve();
   /** Reads the metadata of attended channels not known. Only into a ready
    * list: a lookup may extend one, never stand in for initial discovery. A
@@ -3962,6 +3995,68 @@ export function createRelaySession(
         }
       },
     }),
+    /** Local authority for a queued agent post. Optimistic writes grant no route. */
+    agentMessageAccess(
+      caller: string,
+      {
+        channel,
+        root,
+        replyTo,
+      }: Readonly<{
+        channel: string;
+        root?: string | undefined;
+        replyTo?: string | undefined;
+      }>,
+      admission?: true,
+    ): "allowed" | "denied" | "unknown" {
+      if (closed || revoking || cacheClearing || options.cachedOnly)
+        return "unknown";
+      if (channels.queries.revoked?.(channel)) return "denied";
+      const summary = channels.queries.get?.(channel);
+      if (
+        !summary ||
+        summary.cached ||
+        summary.metadataCached ||
+        summary.pending ||
+        summary.metadataPending
+      )
+        return "unknown";
+      if (
+        !canAccess(channel) ||
+        summary.archived ||
+        (summary.channelType !== "stream" && summary.channelType !== "forum")
+      )
+        return "denied";
+      const roster = channels.appliedRoster(channel);
+      if (!roster) return "unknown";
+      const entries = roster.tags.filter(
+        ([name, key]) => name === "p" && key === caller,
+      );
+      if (
+        entries.length !== 1 ||
+        !["owner", "admin", "member", "bot"].includes(entries[0]?.[3] ?? "")
+      )
+        return "denied";
+      if (!root) return summary.channelType === "forum" ? "denied" : "allowed";
+      // A committed root/parent proof names immutable signed events. They need
+      // not still be in the history cache after restarting the app.
+      if (!admission) return "allowed";
+      const event = (id: string) =>
+        recent.peek(id)?.event ?? retainedEvent(id) ?? unread.event(id);
+      const inChannel = (item: EventData) =>
+        (item.kind === 9 || item.kind === 40002) &&
+        item.tags.filter(([name]) => name === "h").length === 1 &&
+        item.tags.some(([name, id]) => name === "h" && id === channel);
+      const head = event(root);
+      if (!head) return "unknown";
+      if (!inChannel(head) || threadReference(head)) return "denied";
+      if (!replyTo) return "allowed";
+      const parent = event(replyTo);
+      if (!parent) return "unknown";
+      return inChannel(parent) && threadReference(parent)?.rootId === root
+        ? "allowed"
+        : "denied";
+    },
     /** An owned bounded thread reader. Dispose on close; the session retains access/lifetime authority. */
     thread(
       channelId: string,

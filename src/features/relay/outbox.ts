@@ -21,6 +21,11 @@ import {
   LIVE_CANVAS_BYTES,
 } from "../channel-templates/canvas-limits.ts";
 import { freezeArray } from "../../shared/freeze-array.ts";
+import {
+  addressesFallbackAgent,
+  missingFolderFallback,
+  type MissingFolderFallback,
+} from "../agents/turn-folder-fallback";
 
 export type Delivery = "sending" | "accepted" | "unknown" | "failed" | "seen";
 /** Durable, caller-owned recovery state committed with the operation. */
@@ -52,6 +57,8 @@ export type OutgoingEvent = Readonly<{
   /** Sent with `sendWaiting`: its checks before publication wait for the
    * relay, on every attempt. */
   waits?: true;
+  /** Local turn authorization, saved with the send for retry. */
+  missingFolderFallback?: MissingFolderFallback;
   delivery: Delivery;
   error?: string | undefined;
   /** The relay refused the last attempt, rather than it failing on this
@@ -73,6 +80,7 @@ export type RecoveryJournal = {
   flush(): Promise<void>;
 };
 export interface Outbox {
+  readonly turnFolderFallback?: true | undefined;
   /** Outstanding operations only. Confirmed events live in the session's retained data. */
   snapshot(): readonly OutgoingEvent[];
   subscribe(listener: () => void): () => void;
@@ -135,6 +143,7 @@ export interface Outbox {
     input: OutboxInput,
     recovery?: OutboxRecovery,
     active?: () => boolean,
+    options?: Readonly<{ missingFolderFallback: MissingFolderFallback }>,
   ): string;
   /** `send` that removes these failed or unconfirmed entries in the same
    * journal write, resolving once that write is durable. They do not count
@@ -364,6 +373,7 @@ export function createOutbox(
     notifyListener = (listener: () => void) => listener(),
     preparePublish,
     holdPublish,
+    folderFallback,
     needsReceipt = () => false,
     onReceipt = (_event: EventData, _message: string | undefined) => {},
     clock = new MessageClock(),
@@ -401,6 +411,13 @@ export function createOutbox(
       event: RelayEvent,
       waits: boolean,
     ) => Promise<void> | undefined;
+    folderFallback?: Readonly<{
+      available(): boolean;
+      admit(
+        event: EventData,
+        target: MissingFolderFallback,
+      ): () => Promise<void>;
+    }>;
   } = {},
 ) {
   const awaitsReceipt = needsReceipt;
@@ -430,6 +447,9 @@ export function createOutbox(
         size =
           2 * byteSize(unsigned(item.event)) +
           (item.recovery ? byteSize(item.recovery) + 16 : 0) +
+          (item.missingFolderFallback
+            ? byteSize(item.missingFolderFallback) + 32
+            : 0) +
           LIFECYCLE_BYTES;
         sizes.set(item, size);
       }
@@ -785,6 +805,13 @@ export function createOutbox(
       ...(item.guarded ? { guarded: true } : {}),
       ...(item.held ? { held: true as const } : {}),
       ...(item.waits ? { waits: true as const } : {}),
+      ...(item.missingFolderFallback !== undefined
+        ? {
+            missingFolderFallback: missingFolderFallback(
+              item.missingFolderFallback,
+            ),
+          }
+        : {}),
       delivery:
         item.delivery === "seen" && signed
           ? "seen"
@@ -964,6 +991,16 @@ export function createOutbox(
       const initial = find(id);
       if (!initial || closed || signal.aborted) return;
       checkAdmission(id);
+      if (initial.missingFolderFallback) {
+        if (!folderFallback?.available())
+          throw new Error("The agent's local folder fallback is unavailable");
+        await Promise.race([
+          folderFallback.admit(initial.event, initial.missingFolderFallback)(),
+          aborted,
+        ]);
+        signal.throwIfAborted();
+        checkAdmission(id);
+      }
       if (record?.waits && !waits && attempt.previousDelivery === "failed")
         throw new PublishRejected(OLD_EVENT_NOT_FOUND);
       /** Runs a step up to publisher entry. A waiting send repeats it, after
@@ -1209,11 +1246,13 @@ export function createOutbox(
       hold,
       waits,
       retiring = [],
+      fallback,
     }: {
       replacing?: string;
       hold?: (id: string) => Promise<void>;
       waits?: true;
       retiring?: readonly string[];
+      fallback?: MissingFolderFallback;
     } = {},
   ) {
     const retired = new Set(retiring);
@@ -1351,6 +1390,13 @@ export function createOutbox(
       ) as unknown as string[][],
       id,
     });
+    if (fallback) {
+      if (!addressesFallbackAgent(event, fallback))
+        throw new Error(
+          "The message does not address the folder fallback target",
+        );
+      folderFallback?.admit(event, fallback);
+    }
     const operation = Object.freeze({
       event,
       delivery: "sending" as const,
@@ -1358,6 +1404,7 @@ export function createOutbox(
       ...(active ? { guarded: true } : {}),
       ...(hold ? { held: true as const } : {}),
       ...(waits ? { waits } : {}),
+      ...(fallback ? { missingFolderFallback: fallback } : {}),
     });
     admit([...kept, operation], event.kind);
     if (active) admissionGates.set(event.id, active);
@@ -1432,6 +1479,9 @@ export function createOutbox(
     });
   }
   const outbox: Outbox = Object.freeze({
+    get turnFolderFallback() {
+      return folderFallback?.available() ? (true as const) : undefined;
+    },
     snapshot: () => finalSnapshot ?? snapshot,
     subscribe: (listener: () => void) => subscribe(listeners, listener),
     observeSend: (listener: SendObserver) => {
@@ -1676,7 +1726,15 @@ export function createOutbox(
       input: OutboxInput,
       recovery?: OutboxRecovery,
       active?: () => boolean,
-    ) => enqueue(input, recovery, active, { waits: true }).id,
+      options?: Readonly<{ missingFolderFallback: MissingFolderFallback }>,
+    ) => {
+      if (options === undefined)
+        return enqueue(input, recovery, active, { waits: true }).id;
+      if (!folderFallback?.available())
+        throw new Error("The agent's local folder fallback is unavailable");
+      const fallback = missingFolderFallback(options?.missingFolderFallback);
+      return enqueue(input, recovery, active, { waits: true, fallback }).id;
+    },
     async replace(input: OutboxInput, retired: readonly string[]) {
       const next = enqueue(input, undefined, undefined, { retiring: retired });
       await next.persisted;

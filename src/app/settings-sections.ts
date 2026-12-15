@@ -1,8 +1,10 @@
 // One Settings section policy for the standalone and shell presentations and
 // route classification. Visibility and authorization stay with settingsCards.
 import { isTauri } from "@tauri-apps/api/core";
+import { nativeBuilderlab } from "../bundled/builderlab/session";
 import { developerMode } from "../features/developer/mode";
 import {
+  DeviceMobileIcon,
   BellIcon,
   BrainIcon,
   MicrophoneIcon,
@@ -86,15 +88,21 @@ const local: SettingsSection = {
   label: "Local settings",
   icon: GearIcon,
 };
+// Keep existing Settings links and history entries working.
+export const mobileSection = {
+  id: "buzz.pairing/mobile",
+  label: nativeBuilderlab() ? "Mobile app" : "Pair mobile",
+  icon: DeviceMobileIcon,
+};
 // Keep frequent destinations first, regardless of plugin activation order.
 // Other community contributions stay together before pairing.
 const communityOrder: Readonly<Record<string, number>> = {
   "buzz.emoji/custom-emoji": 1,
-  "buzz.pairing/mobile": 4,
 };
 const builtIn = new Set(
   [
     profile,
+    mobileSection,
     identity,
     security,
     local,
@@ -145,6 +153,7 @@ export function settingsSections(
                 (a, b) =>
                   (communityOrder[a.id] ?? 2) - (communityOrder[b.id] ?? 2),
               ),
+              mobileSection,
               departure,
             ],
           },
@@ -160,6 +169,7 @@ export function settingsSections(
               ...cards
                 .filter((card) => card.personal && !card.group && !card.section)
                 .map((card) => section(card, ChatCircleIcon)),
+              mobileSection,
             ],
           },
         ]),

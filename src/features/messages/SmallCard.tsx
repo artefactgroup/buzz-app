@@ -5,6 +5,7 @@ import { Badge, type BadgeTone } from "../../shared/design-system/ui/Badge";
 import { ContentCard } from "../../shared/design-system/ui/ContentCard";
 import { IconButton } from "../../shared/design-system/ui/IconButton";
 import { useToastNotification } from "../../shared/design-system/ui/Toast";
+import { isPrimaryModifiedClick } from "../navigation/use-open-modified-external-links";
 import styles from "./SmallCard.module.css";
 
 /** The host's card for the small slot of a message's preview rail. Its
@@ -119,8 +120,12 @@ export function SmallCard({
         rel="noopener noreferrer"
         aria-busy={loading || undefined}
         onClick={(event) => {
-          // Tauri's external-link opener skips Command-clicks.
-          if (event.metaKey && event.button === 0 && isTauri()) {
+          // Tauri's external-link opener skips primary-modified clicks.
+          if (
+            /^https?:\/\//i.test(url) &&
+            isPrimaryModifiedClick(event) &&
+            isTauri()
+          ) {
             event.preventDefault();
             void invoke("plugin:opener|open_url", { url }).catch(() => {});
             return;

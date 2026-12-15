@@ -208,25 +208,25 @@ test("a retired contributed Settings destination promptly reports the plugin tur
   await sections
     .getByRole("button", { name: "Manage plugins", exact: true })
     .click();
-  await setPluginEnabled(page, "Pair mobile", true);
-  const pairing = sections.getByRole("button", {
-    name: "Pair mobile",
+  await setPluginEnabled(page, "GitHub", true);
+  const github = sections.getByRole("button", {
+    name: "GitHub",
     exact: true,
   });
-  await expect(pairing).toBeVisible();
-  await pairing.click();
-  await expect(pairing).toHaveAttribute("aria-current", "page");
+  await expect(github).toBeVisible();
+  await github.click();
+  await expect(github).toHaveAttribute("aria-current", "page");
   await sections
     .getByRole("button", { name: "Manage plugins", exact: true })
     .click();
-  await setPluginEnabled(page, "Pair mobile", false);
-  await expect(pairing).toHaveCount(0);
+  await setPluginEnabled(page, "GitHub", false);
+  await expect(github).toHaveCount(0);
   // The shell toolbar is inert behind the Settings modal; traverse history.
   await page.goBack();
   const card = page.getByRole("alert");
   await expect(
     card.getByRole("heading", {
-      name: "Pair mobile is turned off",
+      name: "GitHub is turned off",
       exact: true,
     }),
   ).toBeVisible({ timeout: 3000 });

@@ -1,6 +1,7 @@
 import { Service, type Context } from "@deepseek-ai/cordis";
 import { invoke, type InvokeArgs } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import { relayOrigin } from "../communities/destination";
 import { nativeIdentityEnabled } from "../identity/service";
 import type { HostResponse } from "../host/service";
 
@@ -186,22 +187,36 @@ export class FederatedIdentityService
           this.shared.listeners.clear();
         };
       }
-      const epoch = this.shared.epoch;
-      try {
-        const snapshot = await invoke<SessionSnapshot>(
-          "federated_identity_snapshot",
-        );
-        if (this.shared.epoch === epoch) this.accept(snapshot);
-      } catch {
-        if (this.shared.epoch === epoch)
-          this.accept({
-            ...this.shared.snapshot,
-            status: "unavailable",
-            failure: "native-unavailable",
-          });
-      }
+      // A failed read reports the build's server unavailable and reads it
+      // again, waiting longer each time, until a read or event answers.
+      let retry: ReturnType<typeof setTimeout> | undefined;
+      const read = async (wait: number) => {
+        const epoch = this.shared.epoch;
+        try {
+          const snapshot = await invoke<SessionSnapshot>(
+            "federated_identity_snapshot",
+          );
+          if (this.shared.epoch === epoch) this.accept(snapshot);
+        } catch {
+          if (this.shared.closed || this.shared.epoch !== epoch) return;
+          if (this.shared.snapshot.failure !== "native-unavailable")
+            this.accept({
+              ...this.shared.snapshot,
+              status: "unavailable",
+              failure: "native-unavailable",
+            });
+          const failed = this.shared.epoch;
+          retry = setTimeout(() => {
+            retry = undefined;
+            if (!this.shared.closed && this.shared.epoch === failed)
+              void read(Math.min(wait * 2, MAX_RETRY_MS));
+          }, wait);
+        }
+      };
+      await read(RETRY_MS);
       return () => {
         this.shared.closed = true;
+        clearTimeout(retry);
         unlisten();
         this.shared.listeners.clear();
       };
@@ -263,10 +278,13 @@ export class FederatedIdentityService
     return invoke<string | null>("federated_identity_sign_in_link");
   }
   forCommunity = (relay: string): FederatedIdentity => {
-    let session = this.shared.communities.get(relay);
+    // One session per community, however it is spelled: Settings names it
+    // by its https origin and agents by its wss relay URL.
+    const origin = sameCommunity(relay);
+    let session = this.shared.communities.get(origin);
     if (!session) {
-      session = new CommunitySession({ relay });
-      this.shared.communities.set(relay, session);
+      session = new CommunitySession({ relay: origin });
+      this.shared.communities.set(origin, session);
     }
     return session;
   };
@@ -389,6 +407,21 @@ async function communityRequiresSignIn(relay: string) {
 /** Which server a session command is for: a community's, or one by id. */
 type Target = Readonly<{ relay: string } | { server: string }>;
 
+/** `relay`'s origin, which native canonicalizes the same way; a value that is
+ * not a relay URL keys its own session and native refuses it. */
+const sameCommunity = (relay: string) => {
+  try {
+    return relayOrigin(relay);
+  } catch {
+    return relay;
+  }
+};
+
+/** How long a community's session waits to read its server again after a
+ * failed read, doubling up to the cap. */
+const RETRY_MS = 1_000;
+const MAX_RETRY_MS = 60_000;
+
 /** One sign-in server's session, for a community's sign-in prompt or its
  * Settings row. Snapshots follow its server, whichever event stream native
  * publishes them on. */
@@ -406,17 +439,25 @@ class CommunitySession implements FederatedIdentity {
   }) as SessionSnapshot;
   private readonly listeners = new Set<() => void>();
   private started = false;
+  private disposed = false;
+  private retry: ReturnType<typeof setTimeout> | undefined;
+  /** The wait of a read again put off while nobody listens, as for a
+   * community that was left; the next listener resumes it. */
+  private paused: number | undefined;
   private epoch = 0;
   private readonly unlistens: Promise<() => void>[] = [];
   constructor(private readonly target: Target) {}
   /** Releases its native event listeners, including ones still registering. */
   dispose() {
     this.started = true;
+    this.disposed = true;
+    clearTimeout(this.retry);
     for (const unlisten of this.unlistens.splice(0))
       void unlisten.then((release) => release());
   }
   private accept(snapshot: SessionSnapshot) {
     this.epoch++;
+    this.paused = undefined;
     this.state = Object.freeze(snapshot);
     for (const listener of this.listeners) listener();
   }
@@ -432,7 +473,25 @@ class CommunitySession implements FederatedIdentity {
           if (id && payload.authority?.id === id) this.accept(payload);
         }).catch(() => () => {}),
       );
-    void this.operation("federated_identity_snapshot").catch(() => {});
+    this.read(RETRY_MS);
+  }
+  /** The first read. One that fails leaves the server unknown, still
+   * restoring, so nothing is sent to another server or provider: a
+   * community's events can't reach it before it knows its server, so it
+   * reads again, waiting longer each time, while anyone listens. Signing in
+   * or a recheck reads it sooner. */
+  private read(wait: number) {
+    const epoch = this.epoch;
+    void this.operation("federated_identity_snapshot").catch(() => {
+      if (this.disposed || this.epoch !== epoch) return;
+      this.retry = setTimeout(() => {
+        this.retry = undefined;
+        if (this.disposed || this.epoch !== epoch) return;
+        const next = Math.min(wait * 2, MAX_RETRY_MS);
+        if (this.listeners.size) this.read(next);
+        else this.paused = next;
+      }, wait);
+    });
   }
   communityRequiresSignIn = communityRequiresSignIn;
   askAgain = askAgain;
@@ -440,6 +499,11 @@ class CommunitySession implements FederatedIdentity {
   subscribe = (listener: () => void) => {
     this.start();
     this.listeners.add(listener);
+    const paused = this.paused;
+    if (paused !== undefined) {
+      this.paused = undefined;
+      this.read(paused);
+    }
     return () => {
       this.listeners.delete(listener);
     };

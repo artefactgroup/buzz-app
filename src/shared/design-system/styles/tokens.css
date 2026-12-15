@@ -856,6 +856,7 @@
 
   /* Media glass stays dark over video pixels in either app mode. */
   --media-glass-fill: rgb(0 0 0 / 35%);
+  --media-caption-fill: rgb(0 0 0 / 60%);
   --image-rim: oklch(0 0 0 / 0.1);
   --media-canvas-fill: #000000;
   --media-glass-rim: rgb(255 255 255 / 10%);
@@ -1564,6 +1565,7 @@
   /* Media controls use one dark material in both app modes so video remains
      visible through a stable fill and its paired icons remain white. */
   --bg-media-glass: var(--media-glass-fill);
+  --bg-media-caption: var(--media-caption-fill);
   --border-image: var(--image-rim);
   --bg-media-canvas: var(--media-canvas-fill);
   --bg-media-track: var(--media-track-fill);

@@ -21,6 +21,7 @@ import {
 import { BESTIE_TOOLS, callBestieTool, isBestieTool } from "./bestie";
 import type { BuzzClient, Context } from "./client";
 import {
+  callAddedTool,
   callToolOperation,
   type AgentToolOperation,
   type AgentToolProof,
@@ -286,12 +287,7 @@ async function dispatchSessionTool(
   added: readonly AddedTool[],
 ): Promise<Reply> {
   const tool = added.find((tool) => tool.name === name);
-  if (tool) {
-    // A plugin's tool doesn't get the agent's device settings, Bestie or
-    // the owner's workspaces.
-    const { settings: _, bestie: __, workspaces: ___, ...plugin } = client;
-    return tool.call(plugin, context, args);
-  }
+  if (tool) return callAddedTool(client, context, tool, { args });
   if (isSoloWorkerTool(name)) return callSoloWorkerTool(client, name, args);
   if (isPluginTool(name)) return callPluginTool(client, context, name, args);
   if (isSettingsTool(name)) return callSettingsTool(client, name, args);

@@ -148,9 +148,11 @@ it.each([false, true])(
     vi.useFakeTimers();
     render(<WorkingDocsCommunity workspace={f.workspace} />);
     const create = screen.getByRole("button", { name: "New doc" });
-    const region = create.closest('[aria-busy="true"]');
+    const region = screen
+      .getByRole("list", { name: "Docs" })
+      .closest('[aria-busy="true"]');
     const docs = within(screen.getByRole("list", { name: "Docs" }));
-    const gridItems = () => docs.getAllByRole("listitem", { hidden: true });
+    const gridItems = () => docs.queryAllByRole("listitem", { hidden: true });
     try {
       expect(request).toHaveBeenCalledOnce();
       expect(region).not.toBeNull();
@@ -158,11 +160,11 @@ it.each([false, true])(
       await act(() => create.focus());
       await advance(999);
       expect(screen.queryByRole("status")).not.toBeInTheDocument();
-      expect(gridItems()).toEqual([create.closest("li")]);
+      expect(gridItems()).toHaveLength(0);
       if (slow) {
         await advance(1);
         expect(screen.getByRole("status")).toHaveTextContent("Loading docs…");
-        expect(gridItems()).toHaveLength(4);
+        expect(gridItems()).toHaveLength(3);
       }
     } finally {
       await act(async () => {
@@ -174,13 +176,13 @@ it.each([false, true])(
     expect(screen.queryByRole("status")).not.toBeInTheDocument();
     expect(create).toHaveFocus();
     if (slow) {
-      expect(gridItems()).toEqual([create.closest("li")]);
+      expect(gridItems()).toHaveLength(0);
       fireEvent.click(create);
       await advance(32);
       expect(screen.getByRole("textbox", { name: "Title" })).toHaveFocus();
     } else {
       expect(screen.getByRole("link", { name: "Research plan" })).toBeVisible();
-      expect(gridItems()).toHaveLength(2);
+      expect(gridItems()).toHaveLength(1);
     }
   },
 );
@@ -301,9 +303,6 @@ it("shows editor attribution and searches direct shares from the index", async (
 
   render(<WorkingDocsCommunity workspace={f.workspace} />);
   const list = within(await screen.findByRole("list", { name: "Docs" }));
-  expect(list.getAllByRole("listitem")[0]).toContainElement(
-    list.getByRole("button", { name: "New doc" }),
-  );
   await within(await list.findByRole("link", { name: mine.title })).findByTitle(
     "Last edited by Carl",
   );
@@ -320,7 +319,7 @@ it("shows editor attribution and searches direct shares from the index", async (
   const sharedResults = within(
     screen.getByRole("list", { name: "Shared directly with you" }),
   );
-  expect(screen.queryByRole("button", { name: "New doc" })).toBeNull();
+  expect(screen.getByRole("button", { name: "New doc" })).toBeEnabled();
   expect(ownResults.getByRole("link", { name: mine.title })).toBeVisible();
   expect(sharedResults.getByRole("link", { name: other.title })).toBeVisible();
   expect(screen.queryByRole("link", { name: agent.title })).toBeNull();
@@ -341,10 +340,7 @@ it("shows editor attribution and searches direct shares from the index", async (
   expect(screen.getByRole("searchbox")).toHaveValue("plan");
   fireEvent.change(screen.getByRole("searchbox"), { target: { value: "" } });
   fireEvent.click(screen.getByRole("button", { name: "Docs" }));
-  const index = within(screen.getByRole("list", { name: "Docs" }));
-  expect(index.getAllByRole("listitem")[0]).toContainElement(
-    index.getByRole("button", { name: "New doc" }),
-  );
+  expect(screen.getByRole("button", { name: "New doc" })).toBeEnabled();
 });
 
 it("uses compact reads to browse and find body text, then reads the selected Doc", async () => {
@@ -464,4 +460,24 @@ it("uses compact reads to browse and find body text, then reads the selected Doc
   expect(
     within(communityResults).getByRole("link", { name: titleMatch.title }),
   ).toBeVisible();
+});
+
+it("remembers list view and restores previews when switched back to grid", async () => {
+  const f = await workspaceFixture();
+  f.seed("Research plan", "Summary of findings");
+  const page = <WorkingDocsCommunity workspace={f.workspace} />;
+  const first = render(page);
+  const doc = () => screen.findByRole("link", { name: "Research plan" });
+  const href = (await doc()).getAttribute("href");
+  fireEvent.click(screen.getByRole("tab", { name: "List view" }));
+  expect(await doc()).toHaveAttribute("href", href);
+  expect(screen.queryByText("Summary of findings")).toBeNull();
+  first.unmount();
+  render(page);
+  await doc();
+  expect(
+    screen.getByRole("tab", { name: "List view", selected: true }),
+  ).toBeVisible();
+  fireEvent.click(screen.getByRole("tab", { name: "Grid view" }));
+  expect(within(await doc()).getByText("Summary of findings")).toBeVisible();
 });

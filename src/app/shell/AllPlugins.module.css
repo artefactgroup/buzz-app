@@ -139,3 +139,9 @@
   color: var(--text-standard);
   cursor: grabbing;
 }
+
+.manage {
+  flex: none;
+  padding: var(--space-1);
+  border-top: 1px solid var(--border-standard);
+}

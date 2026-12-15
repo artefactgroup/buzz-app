@@ -250,7 +250,11 @@ export function VideoControls({
       )}
       <div
         ref={inline ? corners : undefined}
-        className={styles.controls}
+        className={
+          inline
+            ? `${styles.controls} ${styles.inlineOverlay}`
+            : styles.controls
+        }
         data-video-controls=""
         data-inline={inline || undefined}
         data-playing={playing || undefined}

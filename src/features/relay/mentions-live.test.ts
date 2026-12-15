@@ -14,6 +14,7 @@ import { deliveryFeedback } from "../messages/delivery";
 import type { EventTemplate } from "nostr-tools";
 import type { ReadFilter, RelayEvent } from "./events";
 import type { OutgoingEvent } from "./outbox";
+import { folderFallbackAdmissions } from "../agents/turn-folder-fallback";
 
 class Socket {
   readyState = 1;
@@ -645,6 +646,66 @@ it("a waiting send is saved without a relay call, outlasts a stalled membership 
   ).toHaveLength(1);
   expect(h.publish).toHaveBeenCalledTimes(5);
   expect(entry(h, id)).toMatchObject({ delivery: "accepted", recovery });
+});
+
+it("keeps one waiting send's folder option local across restore and retry", async () => {
+  const h = setup();
+  await established(h);
+  h.holdPreflight();
+  const outbox = h.session.outbox;
+  assert.exists(outbox?.sendWaiting);
+  const target = { agent: h.agent.pubkey, conversation: { channelId: "c" } };
+  folderFallbackAdmissions.set(h.session, () => async () => {});
+  expect(outbox.turnFolderFallback).toBe(true);
+  const before = h.query.mock.calls.length;
+  const active = () => true;
+  const id = outbox.sendWaiting(
+    {
+      kind: 9,
+      content: "Collect incident evidence",
+      tags: [
+        ["h", "c"],
+        ["p", h.agent.pubkey],
+      ],
+    },
+    recovery,
+    active,
+    { missingFolderFallback: target },
+  );
+  let atSave: ReturnType<typeof reads> | undefined;
+  let records: OutgoingEvent[] = [];
+  h.onSave((saved) => {
+    records = [...saved];
+    if (saved.some((item) => item.event.id === id)) atSave ??= reads(h, before);
+  });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(atSave).toEqual({ foreground: 0, membership: 0 });
+  expect(h.publish).not.toHaveBeenCalled();
+  h.dispose();
+
+  const restored = setup({
+    viewer: h.viewer,
+    relay: h.relay,
+    agent: h.agent,
+    records,
+  });
+  await established(restored);
+  const admit = vi.fn(async (_id: string, _scope: unknown) => {});
+  folderFallbackAdmissions.set(
+    restored.session,
+    (event, scope) => () => admit(event.id, scope),
+  );
+  restored.session.outbox?.retry(id, active);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(admit).toHaveBeenCalledExactlyOnceWith(id, target);
+  const sent = restored.publish.mock.calls[0]?.[0];
+  expect(sent).toMatchObject({ id, content: "Collect incident evidence" });
+  expect(sent?.tags.map(([name]) => name)).toEqual([
+    "h",
+    "p",
+    "client-id",
+    "ms",
+  ]);
 });
 it("a waiting send outlasts a dropped stream and publishes once it returns", async () => {
   const h = setup();

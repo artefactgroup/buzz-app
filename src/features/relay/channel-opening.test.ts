@@ -12,18 +12,21 @@ import {
   scriptedTransport,
 } from "./testing";
 
-function setup() {
+function setup(options: Parameters<typeof createRelaySession>[1] = {}) {
   const relay = keypair(),
     viewer = keypair();
   const wire = scriptedTransport(viewer.pubkey, relay.pubkey);
   let live!: LiveCallbacks;
-  const owner = createRelaySession({
-    ...wire.transport,
-    subscribe(callbacks) {
-      live = callbacks;
-      return { update() {}, prioritize() {}, retry() {}, dispose() {} };
+  const owner = createRelaySession(
+    {
+      ...wire.transport,
+      subscribe(callbacks) {
+        live = callbacks;
+        return { update() {}, prioritize() {}, retry() {}, dispose() {} };
+      },
     },
-  });
+    options,
+  );
   const empty = (id: string) =>
     bounds(relay, id, "head", { has_more: false, next_cursor: null });
   live.receive(["a", "z"].map((id) => roster(relay, id, [viewer.pubkey])));
@@ -206,7 +209,7 @@ it("a rejected catch-up cannot fail a recreated window after cache clear", async
 });
 
 it("selecting an already queued background catch-up promotes it without releasing profiles", async () => {
-  const h = setup();
+  const h = setup({ backgroundReads: 1 });
   try {
     const names = h.owner.session.profiles
       .ensure([h.viewer.pubkey], "background")

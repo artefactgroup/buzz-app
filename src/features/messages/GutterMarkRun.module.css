@@ -201,3 +201,342 @@
     var(--space-half)
   );
 }
+
+@media (prefers-reduced-motion: no-preference) {
+  .mark[data-arrival-pulse] {
+    animation: gutterMarkSettlePulse
+      calc(var(--duration-panel-enter) + var(--duration-fast))
+      var(--easing-enter);
+  }
+}
+
+@keyframes gutterMarkSettlePulse {
+  0% {
+    transform: scale(1);
+  }
+  45% {
+    transform: scale(1.12);
+    box-shadow: 0 0 0 var(--space-half) var(--border-prominent);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+.arrivalPositioner {
+  position: fixed;
+  z-index: var(--layer-popover);
+  margin: 0;
+  padding: 0;
+  border: 0;
+  overflow: visible;
+  background: transparent;
+  color: inherit;
+  pointer-events: none;
+}
+
+.arrivalPositioner[data-anchor-hidden] {
+  visibility: hidden;
+  pointer-events: none;
+}
+
+.arrivalCallout {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-half);
+  width: max-content;
+  min-width: 15rem;
+  max-width: min(
+    27.5rem,
+    var(--available-width, 100vw),
+    calc(100vw - var(--space-4))
+  );
+  padding: var(--space-1);
+  @apply floating-surface;
+  border: 0;
+  box-shadow: var(--shadow-popover);
+
+  @media (forced-colors: active) {
+    border: 1px solid CanvasText;
+  }
+  overflow: hidden;
+  pointer-events: auto;
+  transform-origin: left var(--arrival-origin-y, 18px);
+}
+
+.arrivalCallout[data-side="right"] {
+  transform-origin: right var(--arrival-origin-y, 18px);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .arrivalCallout[data-phase="enter"] {
+    animation: arrivalEnterLeft var(--duration-panel-enter) var(--easing-enter)
+      forwards;
+  }
+
+  .arrivalCallout[data-side="right"][data-phase="enter"] {
+    animation-name: arrivalEnterRight;
+  }
+
+  .arrivalCallout[data-phase="exit"] {
+    animation: arrivalExitLeft var(--duration-glide) var(--easing-settle)
+      forwards;
+  }
+
+  .arrivalCallout[data-side="right"][data-phase="exit"] {
+    animation-name: arrivalExitRight;
+  }
+
+  .arrivalCallout[data-phase="settling"] {
+    animation: arrivalExitLeft var(--duration-settle) var(--easing-settle)
+      forwards;
+    pointer-events: none;
+  }
+
+  .arrivalCallout[data-side="right"][data-phase="settling"] {
+    animation-name: arrivalExitRight;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .arrivalCallout[data-phase="enter"] {
+    animation: arrivalFadeIn var(--duration-fast) linear forwards;
+  }
+
+  .arrivalCallout[data-phase="exit"],
+  .arrivalCallout[data-phase="settling"] {
+    animation: arrivalFadeOut var(--duration-state) linear forwards;
+  }
+
+  .arrivalCallout[data-phase="settling"] {
+    pointer-events: none;
+  }
+}
+
+@keyframes arrivalEnterLeft {
+  from {
+    opacity: 0;
+    transform: translateX(-10px) scale(0.94);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0) scale(1);
+  }
+}
+
+@keyframes arrivalEnterRight {
+  from {
+    opacity: 0;
+    transform: translateX(10px) scale(0.94);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0) scale(1);
+  }
+}
+
+@keyframes arrivalExitLeft {
+  from {
+    opacity: 1;
+    transform: translateX(0) scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: translateX(-18px) scaleX(0.32) scaleY(0.55);
+  }
+}
+
+@keyframes arrivalExitRight {
+  from {
+    opacity: 1;
+    transform: translateX(0) scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: translateX(18px) scaleX(0.32) scaleY(0.55);
+  }
+}
+
+@keyframes arrivalFadeIn {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes arrivalFadeOut {
+  from {
+    opacity: 1;
+  }
+  to {
+    opacity: 0;
+  }
+}
+
+.arrivalRim {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  z-index: 2;
+  display: block;
+}
+
+.arrivalRimTrack {
+  stroke: var(--border-standard);
+}
+
+.arrivalRimArc {
+  stroke: var(--border-floating-control);
+}
+
+.arrivalItem {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: var(--space-1);
+  width: 100%;
+  min-width: 0;
+  text-align: left;
+  padding: var(--space-1h) var(--space-2);
+  border-radius: var(--floating-inner-radius);
+  cursor: pointer;
+}
+
+.arrivalItem:hover {
+  background: var(--interaction-row-hover);
+}
+
+.arrivalLine1 {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1h);
+  min-width: 0;
+}
+
+.arrivalAuthor {
+  @apply text-label-sm;
+  flex: none;
+  color: var(--text-standard);
+}
+
+.arrivalKind {
+  @apply text-caption;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-half);
+  flex: none;
+  padding: var(--space-half) var(--space-1h);
+  border-radius: var(--radius-sm);
+  background: var(--affordance-subtle);
+  color: var(--text-subtle);
+}
+
+.arrivalKindIcon {
+  display: grid;
+  place-items: center;
+  width: var(--space-3);
+  height: var(--space-3);
+  flex: none;
+}
+
+.arrivalKindIcon svg {
+  width: 100%;
+  height: 100%;
+}
+
+.arrivalTitleClamp {
+  @apply text-card-title;
+  flex: 1;
+  min-width: 0;
+  color: var(--text-standard);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.arrivalFullText {
+  @apply text-body-sm;
+  padding-inline-start: calc(var(--space-4) + var(--space-1h));
+  color: var(--text-standard);
+  overflow-wrap: anywhere;
+}
+
+.arrivalBoundedText {
+  @apply text-body-sm;
+  padding-inline-start: calc(var(--space-4) + var(--space-1h));
+  color: var(--text-standard);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+
+.arrivalExcerptRow {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding-inline-start: calc(var(--space-4) + var(--space-1h));
+  min-width: 0;
+}
+
+.arrivalExcerpt {
+  @apply text-body-sm;
+  flex: 1;
+  min-width: 0;
+  color: var(--text-subtle);
+  display: -webkit-box;
+  -webkit-line-clamp: 1;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.arrivalAttachment {
+  @apply text-caption;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  flex: none;
+  max-width: 100%;
+  padding: var(--space-half) var(--space-1h) var(--space-half) var(--space-1);
+  border: 1px solid var(--border-standard);
+  border-radius: var(--radius-sm);
+  background: var(--affordance-subtle);
+  color: var(--text-subtle);
+}
+
+.arrivalThumb {
+  width: 18px;
+  height: 18px;
+  flex: none;
+  object-fit: cover;
+  border-radius: var(--space-1);
+}
+
+.arrivalClip {
+  width: var(--space-3);
+  height: var(--space-3);
+  flex: none;
+}
+
+.arrivalAttachmentLabel {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.arrivalBurstFooter {
+  @apply text-caption;
+  position: relative;
+  z-index: 1;
+  padding: var(--space-1) var(--space-2) var(--space-half);
+  border-top: 1px solid var(--border-standard);
+  color: var(--text-metadata);
+}

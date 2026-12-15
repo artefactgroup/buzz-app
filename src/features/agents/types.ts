@@ -1,6 +1,7 @@
 import type { ArtifactSummaryReader } from "../relay/artifact-summaries";
 import type { VerifiedProfileAuthority } from "../relay/verified-profile";
 import type { PublishOptions } from "../../buzz-mcp/client";
+import type { AgentMessageDelivery } from "./message-delivery";
 import type { MemoryDelete, MemoryWrite } from "../../buzz-mcp/memory-write";
 import type {
   AgentModelSettings,
@@ -1278,6 +1279,8 @@ export type AgentType<Config = unknown> = {
    * missing. `sessions` lists each conversation that has a session, which
    * then gets no folder. Without it, its agents' conversations get none. */
   conversationFolders?: true;
+  /** Supports the device-local outbox option for a missing assigned folder. */
+  turnFolderFallback?: true;
   /** Builds each conversation session's base prompt with
    * `AgentHandle.promptSections` for that conversation, so
    * `Agents.setConversationSections` applies to its agents. Without it, the
@@ -1583,8 +1586,6 @@ export type WatchReadFailure = Readonly<{
 }>;
 export type AgentsSnapshot = Readonly<{
   status: "unavailable" | "loading" | "ready" | "error";
-  /** Whether a watch's classifier can run on this device now. */
-  classifier: ClassifierAvailability;
   /** The selected community's agents, while it is connected. */
   agents: readonly Agent[];
   /** Every agent kept running here, whichever community is selected: the
@@ -1798,6 +1799,8 @@ export type Agents = {
    * the tools there are when it starts, and one that cannot take a changed
    * list is replaced when it is next used. */
   addTool(tool: AddedTool): void;
+  /** Host receipts and a guarded wake for messages this plugin's tools queued. */
+  readonly messageDelivery?: AgentMessageDelivery | undefined;
   /** A provider keeps the resolver and shares only its operation descriptor. */
   createToolOperation(id: string): AgentToolProvider;
   /** The tools active plugins add now. A name is only ever one plugin's. */
@@ -2260,8 +2263,9 @@ export type Agents = {
    * owner's agents and defaults, so none is left bound to a missing plugin.
    * Rejects, leaving the plugin, if any agent cannot be released. */
   releaseProtection(provider: string): Promise<void>;
-  /** Whether a watch's classifier can run on this device now. */
-  classifier(): ClassifierAvailability;
+  /** Whether a watch's classifier can run now in `community`, an agent's
+   * relay. */
+  classifier(community: string): ClassifierAvailability;
   /** Creates a team, or replaces the one with `id`. Members, by pubkey, must
    * be agents on this device or, for a synced team, its home community's
    * hosted agents whose setup finished. Each community has the members that

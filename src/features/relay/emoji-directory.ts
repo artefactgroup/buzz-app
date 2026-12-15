@@ -124,8 +124,8 @@ export function createEmojiDirectory(
     });
   }
   /** Passive demand yields to other reads. An explicit retry runs in the
-   * foreground and supersedes a passive load, which can spend its whole deadline
-   * queued behind background profile reads without reaching the relay. */
+   * foreground and supersedes a passive load, which can wait a long time
+   * behind background profile reads before it reaches the relay. */
   function load(priority: Priority): Promise<void> {
     if (closed) return Promise.resolve();
     requested = true;

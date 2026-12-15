@@ -1,6 +1,9 @@
 // biome-ignore-all lint/a11y/noNoninteractiveTabindex: The history region must support keyboard scrolling.
 import { findMessageRenderer } from "../conversation/MessageBody";
+import { TargetOpenerProvider } from "../conversation/opener";
 import { GutterMarkRun } from "./GutterMarkRun";
+import { useGutterArrivalPreview } from "./use-gutter-arrival-preview";
+import { useMessageDensity } from "../../shared/theme/message-density";
 import { isThreadTitleLine } from "./thread-title-line";
 import { useThreadTitlePresentation } from "./thread-title-preference";
 import type { DetailsState } from "./DetailsMessage";
@@ -396,9 +399,15 @@ function Timeline({
         url,
         rootId
           ? { rootId, ...(inView && { view: { rootId: viewRoot } }) }
-          : undefined,
+          : inView
+            ? { view: { rootId: viewRoot } }
+            : undefined,
       ),
     [onOpenLink, inView, viewRoot],
+  );
+  const openTrailingLink = useCallback(
+    (url: string) => openViewLink(url, undefined),
+    [openViewLink],
   );
   useMessageSelectionCopy();
   const shownIntro =
@@ -1054,28 +1063,6 @@ function Timeline({
   // Only read at mount and unmount, so build it on demand.
   const signature = () =>
     `${geometrySignature(visibleRows, profiles, resolveName)}:${titlePresentation}:${JSON.stringify([...foldedActivity].sort())}`;
-  // Mount the saved boundary before restoration measures its divider inset.
-  const nothingKept =
-    !focusedMessageId &&
-    !focusedActivityId &&
-    !pinnedIds.size &&
-    !disclosures.size &&
-    !newMessageBoundaryId;
-  const keptIndices = (nothingKept ? [] : rows).flatMap((row, index) =>
-    row.id === focusedMessageId ||
-    row.id === focusedActivityId ||
-    (disclosures.get(row.id)?.ids[0] === focusedActivityId &&
-      !!focusedActivityId) ||
-    pinnedIds.has(row.id) ||
-    disclosures
-      .get(row.id)
-      ?.ids.some((id) => pinnedIds.has(id) || id === focusedMessageId) ||
-    (row.id === newMessageBoundaryId &&
-      !savedPosition.current?.bottom &&
-      row.id === savedPosition.current?.anchor?.id)
-      ? [index]
-      : [],
-  );
   const scroller = useRef<HTMLElement>(null);
   useWheelSmoothing(scroller, intent);
   const edge = useRef<HTMLDivElement>(null);
@@ -1358,6 +1345,54 @@ function Timeline({
   // bottom a reader follows, until the head read that replaces it.
   const detached = useRef(false);
   detached.current = !!window.hasNewer && !window.refreshing;
+  const messageDensity = useMessageDensity();
+  const gutterArrival = useGutterArrivalPreview({
+    enabled: titlePresentation === "gutter" && !!onOpenThread,
+    runs: titleRuns,
+    rows,
+    windowStatus: window.status,
+    awaitingHead,
+    loadingOlder: window.loadingOlder,
+    detached: detached.current,
+    documentActive,
+    scrollerRef: scroller,
+    isAtBottom: () =>
+      follow.current &&
+      !showJumpToLatest &&
+      !detached.current &&
+      (!scroller.current || nearBottom(scroller.current)),
+    viewer: viewer ?? queries.viewer,
+    compact: messageDensity === "compact",
+    expandedIds: expandedActivity,
+  });
+  const dismissGutterArrival = gutterArrival.dismiss;
+  // Mount the saved boundary before restoration measures its divider inset,
+  // and keep any active/settling arrival seam mounted while its callout lives.
+  const nothingKept =
+    !focusedMessageId &&
+    !focusedActivityId &&
+    !pinnedIds.size &&
+    !disclosures.size &&
+    !newMessageBoundaryId &&
+    !gutterArrival.active &&
+    !gutterArrival.exiting;
+  const keptIndices = (nothingKept ? [] : rows).flatMap((row, index) =>
+    row.id === focusedMessageId ||
+    row.id === focusedActivityId ||
+    row.id === gutterArrival.active?.runId ||
+    row.id === gutterArrival.exiting?.runId ||
+    (disclosures.get(row.id)?.ids[0] === focusedActivityId &&
+      !!focusedActivityId) ||
+    pinnedIds.has(row.id) ||
+    disclosures
+      .get(row.id)
+      ?.ids.some((id) => pinnedIds.has(id) || id === focusedMessageId) ||
+    (row.id === newMessageBoundaryId &&
+      !savedPosition.current?.bottom &&
+      row.id === savedPosition.current?.anchor?.id)
+      ? [index]
+      : [],
+  );
   const recordPosition = useCallback(
     (element: HTMLElement, layoutOwned = false) => {
       // A delayed membership event can replace a group's rendered representative.
@@ -1471,11 +1506,15 @@ function Timeline({
     },
     [rows],
   );
-  const updateJumpToLatest = useCallback((element: HTMLElement) => {
-    const bottom = nearBottom(element);
-    setShowJumpToLatest(!bottom);
-    if (bottom) setNewMessageCount(0);
-  }, []);
+  const updateJumpToLatest = useCallback(
+    (element: HTMLElement) => {
+      const bottom = nearBottom(element);
+      setShowJumpToLatest(!bottom);
+      if (bottom) setNewMessageCount(0);
+      else dismissGutterArrival();
+    },
+    [dismissGutterArrival],
+  );
   const jumpToLatest = useCallback(() => {
     if (!handle.current || !rows.length) return;
     // The latest rows replace a detached window, and the reader follows them.
@@ -3160,6 +3199,36 @@ function Timeline({
                       <GutterMarkRun
                         rows={disclosure.gutter}
                         gutterMarks={extensions?.gutterMarks}
+                        arrival={
+                          gutterArrival.active?.runId === disclosure.ids[0] ||
+                          gutterArrival.exiting?.runId === disclosure.ids[0] ||
+                          gutterArrival.pulse?.runId === disclosure.ids[0]
+                            ? {
+                                active:
+                                  gutterArrival.active?.runId ===
+                                  disclosure.ids[0]
+                                    ? (gutterArrival.active ?? undefined)
+                                    : undefined,
+                                exiting:
+                                  gutterArrival.exiting?.runId ===
+                                  disclosure.ids[0]
+                                    ? (gutterArrival.exiting ?? undefined)
+                                    : undefined,
+                                pulseSide:
+                                  gutterArrival.pulse?.runId ===
+                                  disclosure.ids[0]
+                                    ? gutterArrival.pulse?.side
+                                    : undefined,
+                                reducedMotion: gutterArrival.reducedMotion,
+                                getProgress: gutterArrival.getProgress,
+                                subscribeProgress:
+                                  gutterArrival.subscribeProgress,
+                                onDismiss: () =>
+                                  gutterArrival.dismiss(disclosure.ids[0]),
+                                onPauseChange: gutterArrival.setPaused,
+                              }
+                            : undefined
+                        }
                         session={queries}
                         profiles={profiles}
                         agentPubkeys={agentPubkeys}
@@ -3333,7 +3402,11 @@ function Timeline({
       <MessageContextMenus>{feed}</MessageContextMenus>
       {/* After the history, so keyboard order follows the card's place
           between the history and the composer. */}
-      {sheet}
+      {sheet && (
+        <TargetOpenerProvider canOpen={canOpenLink} open={openTrailingLink}>
+          {sheet}
+        </TargetOpenerProvider>
+      )}
     </>
   );
 }

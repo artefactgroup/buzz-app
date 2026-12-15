@@ -18,17 +18,17 @@ it("production reader sends every foreground read at once and trickles backgroun
   );
   const r = createRelayReader(t);
   try {
-    const background = [101, 102].map((limit) =>
+    const background = [101, 102, 103, 104, 105].map((limit) =>
       r.reader.read([{ kinds: [0], limit }], { priority: "background" }),
     );
     const foreground = Array.from({ length: 20 }, (_, i) =>
       r.reader.read([{ kinds: [0], limit: i + 1 }]),
     );
-    await vi.waitFor(() => expect(calls).toHaveLength(21));
-    expect(calls).not.toContain(102);
+    await vi.waitFor(() => expect(calls).toHaveLength(24));
+    expect(calls).not.toContain(105);
     release.splice(calls.indexOf(101), 1)[0]?.();
-    await vi.waitFor(() => expect(calls).toHaveLength(22));
-    expect(calls.at(-1)).toBe(102);
+    await vi.waitFor(() => expect(calls).toHaveLength(25));
+    expect(calls.at(-1)).toBe(105);
     for (const finish of release) finish();
     await Promise.all([...background, ...foreground]);
   } finally {

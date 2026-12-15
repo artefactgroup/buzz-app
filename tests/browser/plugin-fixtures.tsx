@@ -390,14 +390,34 @@ export const fixturePlugins: readonly BundledPlugin[] = [
     enabledByDefault: false,
     module: {
       apply(ctx) {
+        let exported = "";
+        const listeners = new Set<() => void>();
+        const subscribe = (listener: () => void) => {
+          listeners.add(listener);
+          return () => listeners.delete(listener);
+        };
+        const recordExport = (value: string) => {
+          exported = value;
+          for (const listener of listeners) listener();
+        };
+        function DecoratedRow({ children }: { children: React.ReactNode }) {
+          const last = useSyncExternalStore(subscribe, () => exported);
+          return (
+            <div
+              data-plugin-row="decorated"
+              data-plugin-row-exported={last || undefined}
+              title="Tracked by this plugin"
+            >
+              {children}
+            </div>
+          );
+        }
         ctx.reflect.get("sidebarRows")?.register({
           version: 1,
           id: "rows",
           render: (row, Default) =>
             row.id === "beta" ? (
-              <div data-plugin-row="decorated" title="Tracked by this plugin">
-                {Default}
-              </div>
+              <DecoratedRow>{Default}</DecoratedRow>
             ) : (
               Default
             ),
@@ -414,6 +434,38 @@ export const fixturePlugins: readonly BundledPlugin[] = [
               label: "Beta first",
               compare: (a, b) =>
                 Number(b.id === "beta") - Number(a.id === "beta"),
+            },
+          ],
+          menuItems: (row) => [
+            {
+              id: "export-text",
+              label: "Text file",
+              icon: <FolderOpenIcon size={14} />,
+              group: [
+                { id: "example.export", label: "Export" },
+                { id: "formats", label: "Formats" },
+              ],
+              onSelect: () => recordExport(`${row.id}:text`),
+            },
+            {
+              id: "export-calendar",
+              label: "Calendar events",
+              icon: <FolderOpenIcon size={14} />,
+              group: [
+                { id: "example.export", label: "Export" },
+                { id: "formats", label: "Formats" },
+              ],
+              onSelect: () => recordExport(`${row.id}:calendar`),
+            },
+            {
+              id: "export-summary",
+              label: "Summary",
+              icon: <FolderOpenIcon size={14} />,
+              group: [
+                { id: "example.export", label: "Export" },
+                { id: "single", label: "Single" },
+              ],
+              onSelect: () => recordExport(`${row.id}:summary`),
             },
           ],
         });

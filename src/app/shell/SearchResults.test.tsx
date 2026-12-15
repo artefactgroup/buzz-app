@@ -8420,6 +8420,58 @@ it("shows only messages once text sits beside an operator, each still previewed"
   }
 });
 
+it("copies a nested reply's thread link from its preview's message menu", async () => {
+  const relay = keypair(),
+    viewer = keypair();
+  const root = "a".repeat(64),
+    parent = "b".repeat(64);
+  const reply = message(viewer, "bugs", "nested reply", 1700000001, [
+    ["e", root, "", "root"],
+    ["e", parent, "", "reply"],
+  ]);
+  const { owner, reads } = operatorSession(
+    viewer,
+    relay,
+    [
+      metadata(relay, "bugs", "buzz-bugs"),
+      roster(relay, "bugs", [viewer.pubkey]),
+    ],
+    [reply],
+    "https://relay.example",
+  );
+  const write = vi.fn().mockResolvedValue(undefined);
+  vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText: write } });
+  try {
+    render(
+      <SearchResults
+        session={owner.session}
+        query="nested"
+        {...operatorProps}
+      />,
+    );
+    const preview = await screen.findByRole("complementary", {
+      name: "Preview",
+    });
+    // The search, then the hit's neighbours on each side.
+    await waitFor(() => expect(reads.length).toBeGreaterThanOrEqual(3));
+    fireEvent.click(
+      await within(preview).findByRole("button", {
+        name: "More message actions",
+      }),
+    );
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Copy link" }));
+    await waitFor(() =>
+      expect(write).toHaveBeenCalledExactlyOnceWith(
+        `https://relay.example/open/message?channel=bugs&id=${reply.id}&thread=${root}`,
+      ),
+    );
+  } finally {
+    cleanup();
+    vi.unstubAllGlobals();
+    owner.dispose();
+  }
+});
+
 it("never widens a search when a name or channel operator is unresolved", async () => {
   vi.useFakeTimers();
   const relay = keypair(),
@@ -12545,10 +12597,12 @@ function operatorSession(
   relay: ReturnType<typeof keypair>,
   discovery: ReturnType<typeof metadata>[],
   hits: ReturnType<typeof message>[] = [],
+  scope?: string,
 ) {
   const reads: Filter[][] = [];
   const owner = createRelaySession({
-    ...scriptedTransport(viewer.pubkey, relay.pubkey).transport,
+    ...scriptedTransport(viewer.pubkey, relay.pubkey, scope ? { scope } : {})
+      .transport,
     async query(filters) {
       if (
         filters.some(

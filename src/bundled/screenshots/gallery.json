@@ -1,0 +1,794 @@
+{
+  "buzz.acp": [
+    {
+      "file": "buzz.acp--02.webp",
+      "caption": "Choose an ACP harness for a new agent."
+    },
+    {
+      "file": "buzz.acp.webp",
+      "caption": "Review the command Buzz will run before approving it."
+    },
+    {
+      "file": "buzz.acp--04.webp",
+      "caption": "Check the harness connection after confirming its command."
+    },
+    {
+      "file": "buzz.acp--03.webp",
+      "caption": "Review the launch command in the agent setup flow."
+    }
+  ],
+  "buzz.inbox": [
+    {
+      "file": "buzz.inbox.webp",
+      "caption": "Filter Activity to find mentions and replies."
+    },
+    {
+      "file": "buzz.inbox--02.webp",
+      "caption": "Read and reply to a thread from Activity."
+    },
+    {
+      "file": "buzz.inbox--04.webp",
+      "caption": "Spot unread activity in the sidebar."
+    },
+    {
+      "file": "buzz.inbox--03.webp",
+      "caption": "Review an activity item beside its conversation."
+    }
+  ],
+  "buzz.agent-activity": [
+    {
+      "file": "buzz.agent-activity.webp",
+      "caption": "See the tool an agent is using while it works."
+    },
+    {
+      "file": "buzz.agent-activity--04.webp",
+      "caption": "See when an agent starts working on a reply."
+    },
+    {
+      "file": "buzz.agent-activity--02.webp",
+      "caption": "Read the completed reply in the same conversation."
+    },
+    {
+      "file": "buzz.agent-activity--03.webp",
+      "caption": "Follow an agent’s progress directly under your request."
+    }
+  ],
+  "buzz.agents": [
+    {
+      "file": "buzz.agents--02.webp",
+      "caption": "Configure an agent’s harness, model and instructions."
+    },
+    {
+      "file": "buzz.agents--04.webp",
+      "caption": "Give an agent instructions for recurring tasks."
+    },
+    {
+      "file": "buzz.agents.webp",
+      "caption": "Open an agent profile to start a chat."
+    },
+    {
+      "file": "buzz.agents--03.webp",
+      "caption": "Find and manage your agents in one place."
+    }
+  ],
+  "buzz.watching": [
+    {
+      "file": "buzz.watching.webp",
+      "caption": "Review an agent’s active watches."
+    },
+    {
+      "file": "buzz.watching--04.webp",
+      "caption": "Inspect a watch’s source, destination and activity."
+    },
+    {
+      "file": "buzz.watching--02.webp",
+      "caption": "Get a message when an agent finds the update you asked it to watch for."
+    },
+    {
+      "file": "buzz.watching--03.webp",
+      "caption": "Manage a watch from the agent’s Attention tab."
+    }
+  ],
+  "buzz.bestie": [
+    {
+      "file": "buzz.bestie--02.webp",
+      "caption": "Pick up an earlier conversation with your personal agent."
+    },
+    {
+      "file": "buzz.bestie.webp",
+      "caption": "Ask your personal agent for a follow-up on work already in the conversation."
+    },
+    {
+      "file": "buzz.bestie--04.webp",
+      "caption": "Choose whether your personal agent remembers details about you."
+    },
+    {
+      "file": "buzz.bestie--03.webp",
+      "caption": "Open your personal agent directly from the sidebar."
+    }
+  ],
+  "buzz.bitties": [
+    {
+      "file": "buzz.bitties--02.webp",
+      "caption": "Browse pixel avatar options in the agent creator."
+    },
+    {
+      "file": "buzz.bitties.webp",
+      "caption": "Apply a pixel avatar to a new agent."
+    },
+    {
+      "file": "buzz.bitties--04.webp",
+      "caption": "Lock a pixel avatar so it stays through name changes."
+    },
+    {
+      "file": "buzz.bitties--03.webp",
+      "caption": "Preview the avatar while setting up the agent."
+    }
+  ],
+  "block.builderlab": [
+    {
+      "file": "block.builderlab--02.webp",
+      "caption": "Open the controls for hosted communities and remote agents."
+    },
+    {
+      "file": "block.builderlab.webp",
+      "caption": "Find remote agent setup in Builderlab settings."
+    },
+    {
+      "file": "block.builderlab--04.webp",
+      "caption": "Start a hosted community from Builderlab settings."
+    },
+    {
+      "file": "block.builderlab--03.webp",
+      "caption": "Find the Builderlab integration alongside local agent settings."
+    }
+  ],
+  "buzz.changesets": [
+    {
+      "file": "buzz.changesets.webp",
+      "caption": "See which files an agent changed and how many lines it added or removed."
+    },
+    {
+      "file": "buzz.changesets--02.webp",
+      "caption": "Open a changed file to inspect its added and removed lines."
+    },
+    {
+      "file": "buzz.changesets--04.webp",
+      "caption": "Switch files without leaving the diff viewer."
+    },
+    {
+      "file": "buzz.changesets--03.webp",
+      "caption": "Step through changed files while keeping the agent’s reply in view."
+    }
+  ],
+  "buzz.channels": [
+    {
+      "file": "buzz.channels--02.webp",
+      "caption": "Open a thread from a message’s reply count."
+    },
+    {
+      "file": "buzz.channels.webp",
+      "caption": "Keep a follow-up discussion in its own thread."
+    },
+    {
+      "file": "buzz.channels--04.webp",
+      "caption": "Reply directly in a thread."
+    },
+    {
+      "file": "buzz.channels--03.webp",
+      "caption": "Read a thread without leaving the channel."
+    }
+  ],
+  "buzz.charts": [
+    {
+      "file": "buzz.charts--02.webp",
+      "caption": "Open a chart in a larger view."
+    },
+    {
+      "file": "buzz.charts--04.webp",
+      "caption": "Hover over a bar to read its exact value."
+    },
+    {
+      "file": "buzz.charts.webp",
+      "caption": "Reveal the exact values behind a chart."
+    },
+    {
+      "file": "buzz.charts--03.webp",
+      "caption": "Read a chart alongside the conversation that produced it."
+    }
+  ],
+  "buzz.claude-code": [
+    {
+      "file": "buzz.claude-code--02.webp",
+      "caption": "Choose how much thinking Claude uses."
+    },
+    {
+      "file": "buzz.claude-code.webp",
+      "caption": "Configure Claude as an agent harness."
+    },
+    {
+      "file": "buzz.claude-code--04.webp",
+      "caption": "Use the default model from Claude Code settings."
+    },
+    {
+      "file": "buzz.claude-code--03.webp",
+      "caption": "Set up a Claude agent with its model and instructions."
+    }
+  ],
+  "buzz.codex": [
+    {
+      "file": "buzz.codex--02.webp",
+      "caption": "Select Codex from the available agent harnesses."
+    },
+    {
+      "file": "buzz.codex.webp",
+      "caption": "Set a Codex agent’s model and thinking level."
+    },
+    {
+      "file": "buzz.codex--04.webp",
+      "caption": "Choose a specific Codex model for an agent."
+    },
+    {
+      "file": "buzz.codex--03.webp",
+      "caption": "Configure Codex in the agent creator."
+    }
+  ],
+  "buzz.community-marketplace": [
+    {
+      "file": "buzz.community-marketplace.webp",
+      "caption": "Review requested permissions before installing a plugin."
+    },
+    {
+      "file": "buzz.community-marketplace--04.webp",
+      "caption": "Browse recently updated plugins by category."
+    },
+    {
+      "file": "buzz.community-marketplace--02.webp",
+      "caption": "Manage a plugin from its installed listing."
+    },
+    {
+      "file": "buzz.community-marketplace--03.webp",
+      "caption": "Check plugin access within the Marketplace install flow."
+    }
+  ],
+  "buzz.diffs": [
+    {
+      "file": "buzz.diffs--02.webp",
+      "caption": "Read additions and deletions in one unified patch."
+    },
+    {
+      "file": "buzz.diffs--04.webp",
+      "caption": "Identify the file and commit behind an inline patch."
+    },
+    {
+      "file": "buzz.diffs.webp",
+      "caption": "Compare old and new code side by side."
+    },
+    {
+      "file": "buzz.diffs--03.webp",
+      "caption": "Open a diff from its conversation."
+    }
+  ],
+  "buzz.docs": [
+    {
+      "file": "buzz.docs.webp",
+      "caption": "Add to a shared checklist and see the edit is saved."
+    },
+    {
+      "file": "buzz.docs--04.webp",
+      "caption": "Follow a shared Doc link from an agent’s reply."
+    },
+    {
+      "file": "buzz.docs--02.webp",
+      "caption": "Preview an earlier document revision."
+    },
+    {
+      "file": "buzz.docs--03.webp",
+      "caption": "Open a Doc alongside the conversation."
+    }
+  ],
+  "buzz.drafts-and-sent": [
+    {
+      "file": "buzz.drafts-and-sent.webp",
+      "caption": "Find an unfinished message by conversation."
+    },
+    {
+      "file": "buzz.drafts-and-sent--04.webp",
+      "caption": "Search for a draft by conversation."
+    },
+    {
+      "file": "buzz.drafts-and-sent--02.webp",
+      "caption": "Pick up a saved draft in its composer."
+    },
+    {
+      "file": "buzz.drafts-and-sent--03.webp",
+      "caption": "Review drafts and their conversations side by side."
+    }
+  ],
+  "buzz.feedback": [
+    {
+      "file": "buzz.feedback--02.webp",
+      "caption": "Open the feedback form from your profile menu."
+    },
+    {
+      "file": "buzz.feedback.webp",
+      "caption": "Write and categorize feedback in Buzz."
+    },
+    {
+      "file": "buzz.feedback--04.webp",
+      "caption": "Choose whether to include an image or diagnostics with feedback."
+    },
+    {
+      "file": "buzz.feedback--03.webp",
+      "caption": "Send feedback from inside the app."
+    }
+  ],
+  "buzz.focus": [
+    {
+      "file": "buzz.focus.webp",
+      "caption": "Choose how long a Focus session should run."
+    },
+    {
+      "file": "buzz.focus--04.webp",
+      "caption": "Find Focus in your profile menu."
+    },
+    {
+      "file": "buzz.focus--02.webp",
+      "caption": "Limit visible conversations while Focus is active."
+    },
+    {
+      "file": "buzz.focus--03.webp",
+      "caption": "Start Focus without leaving the conversation."
+    }
+  ],
+  "buzz.github": [
+    {
+      "file": "buzz.github--02.webp",
+      "caption": "Read a pull request’s summary and review status."
+    },
+    {
+      "file": "buzz.github.webp",
+      "caption": "Inspect a file changed by the pull request."
+    },
+    {
+      "file": "buzz.github--04.webp",
+      "caption": "Mark a changed file as viewed during review."
+    },
+    {
+      "file": "buzz.github--03.webp",
+      "caption": "Review a pull request from the conversation where it was shared."
+    }
+  ],
+  "buzz.goose": [
+    {
+      "file": "buzz.goose--02.webp",
+      "caption": "Select Goose from the available agent harnesses."
+    },
+    {
+      "file": "buzz.goose.webp",
+      "caption": "Choose a model provider for a Goose agent."
+    },
+    {
+      "file": "buzz.goose--04.webp",
+      "caption": "Choose a model from a Goose provider’s menu."
+    },
+    {
+      "file": "buzz.goose--03.webp",
+      "caption": "Configure a Goose agent in the agent creator."
+    }
+  ],
+  "buzz.huddles": [
+    {
+      "file": "buzz.huddles--02.webp",
+      "caption": "Stay in the conversation while a huddle is running."
+    },
+    {
+      "file": "buzz.huddles--04.webp",
+      "caption": "Start or join a huddle from the channel header."
+    },
+    {
+      "file": "buzz.huddles.webp",
+      "caption": "Mute or leave a huddle from the call controls."
+    },
+    {
+      "file": "buzz.huddles--03.webp",
+      "caption": "Keep a call and its channel open together."
+    }
+  ],
+  "buzz.identity-naming": [
+    {
+      "file": "buzz.identity-naming.webp",
+      "caption": "Distinguish people with the same display name."
+    },
+    {
+      "file": "buzz.identity-naming--04.webp",
+      "caption": "Tell an agent apart from a person with the same name."
+    },
+    {
+      "file": "buzz.identity-naming--05.webp",
+      "caption": "Pick the right person or agent when mentioning a shared name."
+    },
+    {
+      "file": "buzz.identity-naming--03.webp",
+      "caption": "See disambiguating names directly in the conversation."
+    }
+  ],
+  "buzz.web-previews": [
+    {
+      "file": "buzz.web-previews.webp",
+      "caption": "Read a link’s headline and summary before opening it."
+    },
+    {
+      "file": "buzz.web-previews--04.webp",
+      "caption": "Reveal additional previews on a message with several links."
+    },
+    {
+      "file": "buzz.web-previews--05.webp",
+      "caption": "Collapse extra previews to keep the conversation compact."
+    },
+    {
+      "file": "buzz.web-previews--03.webp",
+      "caption": "See the preview beneath the message that shared the link."
+    }
+  ],
+  "buzz.links": [
+    {
+      "file": "buzz.links.webp",
+      "caption": "Recognize a linked design from its inline icon."
+    },
+    {
+      "file": "buzz.links--04.webp",
+      "caption": "Recognize destinations even when links use custom labels."
+    },
+    {
+      "file": "buzz.links--05.webp",
+      "caption": "Read a pull request link as a compact repository reference."
+    },
+    {
+      "file": "buzz.links--03.webp",
+      "caption": "Open a shared link directly from the conversation."
+    }
+  ],
+  "buzz.moderation": [
+    {
+      "file": "buzz.moderation--02.webp",
+      "caption": "Open membership settings for the current community."
+    },
+    {
+      "file": "buzz.moderation--04.webp",
+      "caption": "Search the member list by name."
+    },
+    {
+      "file": "buzz.moderation.webp",
+      "caption": "Review community members and their roles."
+    },
+    {
+      "file": "buzz.moderation--03.webp",
+      "caption": "Manage membership from community settings."
+    }
+  ],
+  "buzz.mermaid": [
+    {
+      "file": "buzz.mermaid--02.webp",
+      "caption": "Read an inline Mermaid diagram in chat."
+    },
+    {
+      "file": "buzz.mermaid.webp",
+      "caption": "Expand a diagram to inspect its decision paths."
+    },
+    {
+      "file": "buzz.mermaid--04.webp",
+      "caption": "Trace a handoff in a sequence diagram."
+    },
+    {
+      "file": "buzz.mermaid--03.webp",
+      "caption": "Open a diagram without leaving its conversation."
+    }
+  ],
+  "buzz.relay-staff": [
+    {
+      "file": "buzz.relay-staff--02.webp",
+      "caption": "Inspect the source and reason for a report."
+    },
+    {
+      "file": "buzz.relay-staff.webp",
+      "caption": "Review the recorded resolution of a moderation report."
+    },
+    {
+      "file": "buzz.relay-staff--04.webp",
+      "caption": "Reopen a resolved report with an optional reason."
+    },
+    {
+      "file": "buzz.relay-staff--03.webp",
+      "caption": "Find reports and their details in moderation settings."
+    }
+  ],
+  "buzz.pairing": [
+    {
+      "file": "buzz.pairing--02.webp",
+      "caption": "Start pairing a phone from Buzz Settings."
+    },
+    {
+      "file": "buzz.pairing--04.webp",
+      "caption": "Track pairing while you finish setup on your phone."
+    },
+    {
+      "file": "buzz.pairing.webp",
+      "caption": "Confirm that the phone is paired."
+    },
+    {
+      "file": "buzz.pairing--03.webp",
+      "caption": "Review the mobile pairing status for your community."
+    }
+  ],
+  "buzz.performance-diagnostics": [
+    {
+      "file": "buzz.performance-diagnostics--02.webp",
+      "caption": "Ask a local agent to sample app performance."
+    },
+    {
+      "file": "buzz.performance-diagnostics.webp",
+      "caption": "Read the performance snapshot summary."
+    },
+    {
+      "file": "buzz.performance-diagnostics--04.webp",
+      "caption": "Check how often the main thread was delayed during a sample."
+    },
+    {
+      "file": "buzz.performance-diagnostics--03.webp",
+      "caption": "Request and receive a diagnostic snapshot in chat."
+    }
+  ],
+  "buzz.pi": [
+    {
+      "file": "buzz.pi--02.webp",
+      "caption": "Select Pi from the available agent harnesses."
+    },
+    {
+      "file": "buzz.pi.webp",
+      "caption": "Choose a provider and model for a Pi agent."
+    },
+    {
+      "file": "buzz.pi--04.webp",
+      "caption": "Give a Pi agent task-specific instructions."
+    },
+    {
+      "file": "buzz.pi--03.webp",
+      "caption": "Configure a Pi agent in the agent creator."
+    }
+  ],
+  "buzz.plugin-development": [
+    {
+      "file": "buzz.plugin-development--02.webp",
+      "caption": "Ask an agent to check whether a plugin is active."
+    },
+    {
+      "file": "buzz.plugin-development.webp",
+      "caption": "Verify plugin status and find the authoring guide."
+    },
+    {
+      "file": "buzz.plugin-development--04.webp",
+      "caption": "Check a plugin’s source and whether it can reload."
+    },
+    {
+      "file": "buzz.plugin-development--03.webp",
+      "caption": "Check a running plugin from a conversation."
+    }
+  ],
+  "buzz.profiles": [
+    {
+      "file": "buzz.profiles.webp",
+      "caption": "Open a member’s profile and start a direct message."
+    },
+    {
+      "file": "buzz.profiles--02.webp",
+      "caption": "Copy the public key from a profile."
+    },
+    {
+      "file": "buzz.profiles--04.webp",
+      "caption": "See which channels you share with a member."
+    },
+    {
+      "file": "buzz.profiles--03.webp",
+      "caption": "Open a profile directly from its conversation."
+    }
+  ],
+  "buzz.reminders": [
+    {
+      "file": "buzz.reminders.webp",
+      "caption": "Set a reminder on a message with a time and note."
+    },
+    {
+      "file": "buzz.reminders--04.webp",
+      "caption": "Choose a preset reminder time or set your own."
+    },
+    {
+      "file": "buzz.reminders--02.webp",
+      "caption": "Find a saved message reminder when you need it."
+    },
+    {
+      "file": "buzz.reminders--03.webp",
+      "caption": "Set a reminder from the conversation it belongs to."
+    }
+  ],
+  "buzz.repos": [
+    {
+      "file": "buzz.repos--02.webp",
+      "caption": "Insert a repository issue into a draft."
+    },
+    {
+      "file": "buzz.repos--04.webp",
+      "caption": "Search for a repository issue from the composer."
+    },
+    {
+      "file": "buzz.repos.webp",
+      "caption": "Share an issue as an inline link."
+    },
+    {
+      "file": "buzz.repos--03.webp",
+      "caption": "Find the shared issue in the conversation."
+    }
+  ],
+  "buzz.scheduled": [
+    {
+      "file": "buzz.scheduled--02.webp",
+      "caption": "Change the send time of a queued message."
+    },
+    {
+      "file": "buzz.scheduled--04.webp",
+      "caption": "Edit a scheduled message before it goes out."
+    },
+    {
+      "file": "buzz.scheduled.webp",
+      "caption": "Confirm the updated send time in Scheduled."
+    },
+    {
+      "file": "buzz.scheduled--03.webp",
+      "caption": "See upcoming messages across conversations."
+    }
+  ],
+  "buzz.mesh-compute": [
+    {
+      "file": "buzz.mesh-compute--02.webp",
+      "caption": "Review the device and model used for shared compute."
+    },
+    {
+      "file": "buzz.mesh-compute.webp",
+      "caption": "Choose a local model for community tasks."
+    },
+    {
+      "file": "buzz.mesh-compute--04.webp",
+      "caption": "Choose which tools to offer through shared compute."
+    },
+    {
+      "file": "buzz.mesh-compute--03.webp",
+      "caption": "Find compute sharing controls in device settings."
+    }
+  ],
+  "buzz.smart-routing": [
+    {
+      "file": "buzz.smart-routing--02.webp",
+      "caption": "Let an agent pick up a request without a mention."
+    },
+    {
+      "file": "buzz.smart-routing--04.webp",
+      "caption": "Find routing details in the message actions menu."
+    },
+    {
+      "file": "buzz.smart-routing.webp",
+      "caption": "Inspect the decision behind the agent assignment."
+    },
+    {
+      "file": "buzz.smart-routing--03.webp",
+      "caption": "Open the routing decision from the original conversation."
+    }
+  ],
+  "buzz.terminal": [
+    {
+      "file": "buzz.terminal--02.webp",
+      "caption": "Open the project shell for a channel."
+    },
+    {
+      "file": "buzz.terminal.webp",
+      "caption": "Run a command in the channel’s terminal."
+    },
+    {
+      "file": "buzz.terminal--04.webp",
+      "caption": "Hide the terminal with a keyboard shortcut."
+    },
+    {
+      "file": "buzz.terminal--03.webp",
+      "caption": "Keep the shell open below its conversation."
+    }
+  ],
+  "buzz.typesafe": [
+    {
+      "file": "buzz.typesafe--02.webp",
+      "caption": "Enter a provider key in Decisions API settings."
+    },
+    {
+      "file": "buzz.typesafe.webp",
+      "caption": "Verify the stored provider key is masked."
+    },
+    {
+      "file": "buzz.typesafe--04.webp",
+      "caption": "Replace or remove a saved TypeSafe key."
+    },
+    {
+      "file": "buzz.typesafe--03.webp",
+      "caption": "Find the Decisions API in Buzz Settings."
+    }
+  ],
+  "buzz.usage": [
+    {
+      "file": "buzz.usage--02.webp",
+      "caption": "Check spending over the selected time period."
+    },
+    {
+      "file": "buzz.usage.webp",
+      "caption": "Review daily costs and token totals."
+    },
+    {
+      "file": "buzz.usage--04.webp",
+      "caption": "Find the sessions that cost the most."
+    },
+    {
+      "file": "buzz.usage--03.webp",
+      "caption": "Find agent usage breakdowns in Settings."
+    }
+  ],
+  "buzz.voice-jump": [
+    {
+      "file": "buzz.voice-jump.webp",
+      "caption": "Say a destination to navigate in Buzz."
+    },
+    {
+      "file": "buzz.voice-jump--04.webp",
+      "caption": "Start voice navigation with a keyboard shortcut."
+    },
+    {
+      "file": "buzz.voice-jump--02.webp",
+      "caption": "Open a channel by speaking its name."
+    },
+    {
+      "file": "buzz.voice-jump--03.webp",
+      "caption": "Start voice navigation from the current conversation."
+    }
+  ],
+  "buzz.voice-notes": [
+    {
+      "file": "buzz.voice-notes--02.webp",
+      "caption": "Preview a recording in the composer before sending."
+    },
+    {
+      "file": "buzz.voice-notes--04.webp",
+      "caption": "Watch the waveform and stop recording when you’re done."
+    },
+    {
+      "file": "buzz.voice-notes.webp",
+      "caption": "Play back a voice note from the conversation."
+    },
+    {
+      "file": "buzz.voice-notes--03.webp",
+      "caption": "Share spoken updates alongside written messages."
+    }
+  ],
+  "buzz.workflows": [
+    {
+      "file": "buzz.workflows--02.webp",
+      "caption": "Review the settings and run controls for an automation."
+    },
+    {
+      "file": "buzz.workflows--04.webp",
+      "caption": "Filter automations by status, trigger or channel."
+    },
+    {
+      "file": "buzz.workflows.webp",
+      "caption": "Edit a workflow’s trigger and message step."
+    },
+    {
+      "file": "buzz.workflows--03.webp",
+      "caption": "Manage an automation from the Workflows page."
+    }
+  ]
+}

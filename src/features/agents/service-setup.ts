@@ -11,7 +11,7 @@ import {
   type Delivery,
 } from "./service";
 import { DecisionsService } from "../decisions/service";
-import { TypeSafeKey } from "../../bundled/typesafe/key";
+import { TypeSafeKeys } from "../../bundled/typesafe/key";
 import { typesafeProvider } from "../../bundled/typesafe";
 import type { AgentStore } from "./state";
 import { memoryStorage } from "./test-fakes";
@@ -44,7 +44,7 @@ export async function setup({
   timeoutMs = 60_000,
   runOnce = undefined as AgentType<Config>["runOnce"],
   voice = undefined as AgentType<Config>["voice"],
-  jev = undefined as ConstructorParameters<typeof TypeSafeKey>[0] | undefined,
+  jev = undefined as ConstructorParameters<typeof TypeSafeKeys>[0] | undefined,
   binding = undefined as ((agent: Agent) => ConfigBinding) | undefined,
   sessionControls = undefined as
     | Pick<NonNullable<AgentType<Config>["sessionControls"]>, "state" | "run">
@@ -129,7 +129,7 @@ export async function setup({
   const activity = createLocalAgentActivity();
   // The TypeSafe plugin on the real decisions service, over a fake key store.
   const decisions = jev ? new DecisionsService(ctx, undefined) : undefined;
-  const typesafe = jev ? new TypeSafeKey(jev) : undefined;
+  const typesafe = jev ? new TypeSafeKeys(jev) : undefined;
   if (typesafe) {
     typesafe.load();
     await ctx
@@ -251,6 +251,7 @@ export async function setup({
     owners,
     inactive,
     typesafe,
+    decisions,
     /** Ends startup, as when the last plugin finishes starting. */
     settleStartup: settle,
     type,

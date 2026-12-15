@@ -24,4 +24,6 @@ Preview GitHub repositories, pull requests, issues, and commits without leaving 
 4. Choose **Open on GitHub** to see the full page.
 5. A link to a file shows the file's name and opens the whole file in a
    panel. A link to lines also gets a card with those lines under the
-   message.
+   message. In **Settings → Plugins → GitHub → Links**, turn off
+   **Show GitHub cards** to hide preview cards below messages on this device;
+   message links stay clickable.

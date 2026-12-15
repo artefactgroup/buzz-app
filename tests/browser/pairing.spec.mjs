@@ -98,13 +98,7 @@ test("phone confirmation, retry after expiry, and leaving Settings cancel the se
   await expect
     .poll(() => page.evaluate(() => window.pairingFixture.calls.at(-1)?.action))
     .toBe("cancel");
-  await pluginAction(page, "Pair mobile").click();
-  await expect(
-    settingsSections(page).getByRole("button", {
-      name: "Pair mobile",
-      exact: true,
-    }),
-  ).toHaveCount(0);
+  await expect(pluginAction(page, "Pair mobile")).toHaveCount(0);
 });
 test("leaving during native setup cancels its late result", async ({
   page,
@@ -140,7 +134,7 @@ test("leaving during native setup cancels its late result", async ({
   ).toBeVisible();
 });
 
-test("reloading a contributed Settings route waits for its plugin to activate", async ({
+test("reloading the mobile Settings route restores pairing", async ({
   page,
   app,
 }) => {
@@ -213,7 +207,7 @@ test("reduced motion removes QR animation styles", async ({ page, app }) => {
     .toContain("<style>");
 });
 
-// The real shell, contributed route, and native-boundary fixture must work
+// The real shell, built-in route, and native-boundary fixture must work
 // together; the no-membership and prefilled-origin cases stay in Vitest.
 test("Personal space pairs with a manually entered community address", async ({
   page,

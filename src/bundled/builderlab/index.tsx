@@ -14,8 +14,10 @@ import { handoffFederatedBackupSession } from "../../features/identity/backup";
 import { nativeIdentityEnabled } from "../../features/identity/service";
 import { Login } from "./login/Login";
 import { browserLoginAvailable, oauthTarget } from "./oauth/browser";
+import { providerState as builderlabProviderState } from "./provider-state";
 import { brokerBuilderlab, createDevSession } from "./dev-session";
 import {
+  communitySessions,
   createNativeSession,
   followCommunity,
   nativeBuilderlab,
@@ -28,7 +30,10 @@ import { RemoteAgents } from "./agents/RemoteAgents";
 import { builderlabType } from "./adapter-type";
 import { createKnownCommunitiesClient } from "./known-communities/client";
 import { startKnownCommunitiesSync } from "./known-communities/sync";
-import { offerBuilderlabDecisions } from "./decisions";
+import {
+  communityDecisionSessions,
+  offerBuilderlabDecisions,
+} from "./decisions";
 import { offerBuilderlabSpeech } from "./speech";
 import type { AgentProviderSnapshot } from "../../features/agents/service";
 import { InlineHeader } from "../../shared/design-system/ui/Header";
@@ -81,9 +86,13 @@ export const apply: PluginModule["apply"] = (ctx) => {
   ctx.effect(() => () => session.dispose());
   // Remote agents, speech and hosted communities use the sign-in server of the
   // community in view; the rest of Builderlab stays with the build's.
-  const agentSession = dev
-    ? session
-    : followCommunity(session, ctx.federatedIdentity, ctx.relay);
+  const sessions = dev
+    ? undefined
+    : communitySessions(session, ctx.federatedIdentity);
+  if (sessions) ctx.effect(() => () => sessions.dispose());
+  const agentSession = sessions
+    ? followCommunity(session, ctx.federatedIdentity, ctx.relay, sessions)
+    : session;
   if (agentSession !== session) ctx.effect(() => () => agentSession.dispose());
   const loginAvailable = (!!dev || browserLoginAvailable()) && !unavailable;
   const openSettings = (section: string) =>
@@ -179,22 +188,7 @@ export const apply: PluginModule["apply"] = (ctx) => {
     const providerListeners = new Set<() => void>();
     const updateProvider = () => {
       const state = agentSession.snapshot();
-      providerState = Object.freeze(
-        state.status === "signed-in"
-          ? state.account?.canUseRemoteAgents
-            ? { readiness: "ready" }
-            : {
-                readiness: "attention",
-                attentionLabel: null,
-                attentionDescription: "Unavailable for this account",
-              }
-          : state.status === "pending"
-            ? { readiness: "checking", blocking: true }
-            : {
-                readiness: "attention",
-                attentionLabel: "Log in to Builderlab",
-              },
-      );
+      providerState = Object.freeze(builderlabProviderState(state));
       for (const listener of providerListeners) listener();
     };
     const stopProvider = agentSession.subscribe(updateProvider);
@@ -252,13 +246,32 @@ export const apply: PluginModule["apply"] = (ctx) => {
       },
     });
     ctx.effect(() => () => stopProvider());
-    // Native validation stays in place; the dev transport uses a public revision.
+    // Native validation stays in place; the dev transport uses a public
+    // revision. Each community's decisions use its own sign-in server's
+    // session.
     offerBuilderlabDecisions(
       ctx,
-      session,
-      loginAvailable,
+      agentSession,
       dev?.decide,
-      openIdentity,
+      // A community's own server is signed in to under Community sign-ins;
+      // without them, only the build's, on this plugin's card.
+      openIdentity
+        ? {
+            label: "Community sign-ins",
+            section: "identity",
+            open: openIdentity,
+          }
+        : {
+            label: "Builderlab settings",
+            section: "block.builderlab/login",
+            open: openSettings,
+          },
+      sessions &&
+        communityDecisionSessions(
+          sessions,
+          ctx.federatedIdentity,
+          ctx.knownCommunities,
+        ),
     );
     // Speech bills the community in view, so like remote agents it signs in
     // at that community's server: a Builderlab customer's has its own.

@@ -24,6 +24,10 @@ import type {
 import type { DefaultAgentControl } from "../features/solo/default-agent";
 import type { AgentPlugins } from "../plugins/requests";
 import type { SettingState } from "../shared/device-settings";
+import type {
+  AgentMessageReceipt,
+  QueueAgentMessage,
+} from "../features/agents/message-delivery";
 
 export type BuzzEvent = Readonly<{
   id: string;
@@ -221,6 +225,9 @@ export interface BuzzClient {
     query: string,
     limit: number,
   ): Promise<readonly BuzzEvent[] | undefined>;
+  /** Added tools on supporting desktop hosts can save a message as the
+   * authenticated caller. The receipt commits locally before relay delivery. */
+  queueMessage?(input: QueueAgentMessage): Promise<AgentMessageReceipt>;
   /** Signs `event` as the agent and posts it. */
   publish(event: Template, options?: PublishOptions): Promise<BuzzEvent>;
   /** Adds a synchronous, repeatable veto before handing the event to the

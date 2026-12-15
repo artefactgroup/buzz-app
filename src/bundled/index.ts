@@ -3,8 +3,6 @@ import voiceNotesManifest from "./voice-notes/manifest.json";
 import * as voiceNotes from "./voice-notes";
 
 import draftsSentManifest from "./drafts-sent/manifest.json";
-import pairingManifest from "./pairing/manifest.json";
-import * as pairing from "./pairing";
 import huddlesManifest from "./huddles/manifest.json";
 import * as huddles from "./huddles";
 import builderlabManifest from "./builderlab/manifest.json";
@@ -128,11 +126,6 @@ export const bundledPlugins: readonly BundledPlugin[] = [
     load: () => import("./drafts-sent"),
     // Opt-in until it is ready for everyone.
     enabledByDefault: false,
-  },
-  {
-    manifest: { ...pairingManifest, apiVersion: 1 },
-    module: pairing,
-    enabledByDefault: true,
   },
   {
     manifest: { ...feedbackManifest, apiVersion: 1 },

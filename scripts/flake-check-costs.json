@@ -3061,7 +3061,7 @@
     "src/bundled/moderation/CommunityAdmin.test.tsx": 3.6,
     "src/bundled/moderation/membership.test.ts": 0,
     "src/bundled/moderation/registration.test.ts": 0,
-    "src/bundled/pairing/PairingSettings.test.tsx": 0.6,
+    "src/features/pairing/PairingSettings.test.tsx": 0.6,
     "src/bundled/pi/host.live.test.ts": 0,
     "src/bundled/pi/index.test.ts": 0,
     "src/bundled/pi/launch.test.ts": 0.5,

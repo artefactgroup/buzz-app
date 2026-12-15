@@ -90,7 +90,6 @@ import { SidebarScopeService } from "../features/channel-navigation/sidebar-scop
 import { bundledPlugins } from "../bundled";
 import { bundledFederatedIdentity } from "../bundled/builderlab/oauth/first-run";
 import { nativeBuilderlab } from "../bundled/builderlab/session";
-import { builderlabPhone } from "../features/identity/builderlab-account";
 import { conversationFeatures } from "./conversation-features";
 import { PluginDevelopmentService } from "../features/plugin-development/service";
 import { createPluginManager, pluginEnabled } from "../plugins/manager";
@@ -190,12 +189,6 @@ export function createServices() {
     pending: communities.pendingSync,
     apply: communities.applySync,
   });
-  // The mobile card's one question of the Builderlab account, asked through
-  // app-owned code so the pairing plugin never calls as the Builderlab plugin.
-  ctx.provide(
-    "builderlabPhone",
-    builderlabPhone(firstRunFederatedIdentity, identity),
-  );
   const relay = communities.relay;
   // Views that read a community, such as `UserStatus`, use the host's session.
   ctx.provide(

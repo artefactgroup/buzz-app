@@ -157,8 +157,8 @@ export type RunnerHandleHost = {
   settings?(): DeviceSettings | undefined;
   /** The owner's Bestie as the agent's run handle offers it. */
   bestie(agent: Agent): ReturnType<NonNullable<AgentHandle["bestie"]>>;
-  /** Whether watch classifiers can run here. */
-  classifier(): ClassifierAvailability;
+  /** Whether watch classifiers can run in `community`, the agent's. */
+  classifier(community: string): ClassifierAvailability;
   /** Signs and reads as each agent; absent where agents cannot run. */
   custody:
     | Pick<
@@ -262,7 +262,11 @@ function createRunnerAttention(
   return guarded(
     {
       enabled: () => host.attentionShown(),
-      classifier: () => host.classifier(),
+      // The community its classifiers run in, so the answer matches them.
+      classifier: () => {
+        const agent = host.agent(key);
+        return agent ? host.classifier(agent.relay) : "unavailable";
+      },
       show: async (slug: string, interest?: string) => {
         const result = await show(record(), slug, seconds(), interest);
         const object = result.object;

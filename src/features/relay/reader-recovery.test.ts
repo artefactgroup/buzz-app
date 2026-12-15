@@ -15,7 +15,11 @@ function setup(options: Parameters<typeof createRelayReader>[1] = {}) {
     () => new Promise<void>((resolve) => turns.push(resolve)),
   );
   const wire = scriptedTransport("viewer", "relay");
-  const owner = createRelayReader(wire.transport, options);
+  // One background read at a time, so a second one is queued work.
+  const owner = createRelayReader(wire.transport, {
+    backgroundReads: 1,
+    ...options,
+  });
   owners.push(owner);
   return { ...wire, ...owner, read: owner.reader.read };
 }
@@ -84,7 +88,7 @@ it.each(["dispose", "invalidate"] as const)(
 
 it("retains queued deadlines during recovery and ignores late transport rejection", async () => {
   vi.useFakeTimers();
-  const h = setup({ timeoutMs: 100 });
+  const h = setup({ timeoutMs: 100, queueMs: 100 });
   const first = h
     .read(filter("first"), { priority: "background" })
     .catch((e) => e);

@@ -50,6 +50,7 @@ import {
 } from "../../shared/design-system/ui/PanelHeader";
 import { DocDocument, type CreatedDoc } from "./DocDocument";
 import { NewDocDocument, type NewDraft } from "./NewDocDocument";
+import type { SearchToolbarHandle } from "../../shared/design-system/ui/SearchToolbar";
 import { DocsPage } from "./DocsPage";
 import styles from "./WorkingDocs.module.css";
 import {
@@ -195,7 +196,7 @@ export function WorkingDocsCommunity({
     () => (destination?.view === "doc" ? docAddress(destination) : undefined),
     [destination],
   );
-  const searchRef = useRef<HTMLElement>(null);
+  const searchRef = useRef<SearchToolbarHandle>(null);
   const {
     collection,
     loaded,
