@@ -95,7 +95,12 @@ export function AttachmentImage({
     decoded.source === source && decoded.session === session
       ? decoded.dimensions
       : undefined;
-  const knownDimensions = decodedDimensions ?? imageDimensions(session, pixels);
+  // The original keeps the row's shape while a copy that failed before is
+  // retried after a remount.
+  const knownDimensions =
+    decodedDimensions ??
+    imageDimensions(session, pixels) ??
+    imageDimensions(session, source);
   const dimensions = knownDimensions ?? attachment.dimensions;
   const width = dimensions
     ? Math.min(

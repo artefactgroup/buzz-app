@@ -317,17 +317,21 @@ it.each([
   ],
   ["decode", (view: ReturnType<typeof render>) => decode(view).fail()],
 ])(
-  "draws the full image when the timeline copy fails to %s",
+  "draws the full image when the timeline copy fails to %s, and keeps its size while the copy retries",
   async (_, fail) => {
-    const view = render(
-      <AttachmentImage
-        session={session()}
-        attachment={{ url: source, kind: "image" }}
-        source={source}
-        preview="https://image.test/one.medium.webp"
-      />,
-    );
+    const owner = session();
+    const preview = "https://image.test/one.medium.webp";
+    const view = mount(owner, source, { preview });
     await fail(view);
     expect(view.container.querySelector("img")).toHaveAttribute("src", source);
+    await decode(view).release();
+    view.unmount();
+    createMediaPreparation().dispose();
+    const next = mount(owner, source, { preview });
+    expect(next.container.querySelector("img")).toHaveAttribute("src", preview);
+    expect(next.getByRole("link")).toHaveStyle({
+      width: "360px",
+      aspectRatio: "360 / 30",
+    });
   },
 );
