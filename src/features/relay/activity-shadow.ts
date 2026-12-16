@@ -6,6 +6,9 @@
  * survives a `since` read.
  */
 
+import { sha256 } from "@noble/hashes/sha2.js";
+import { bytesToHex, randomBytes, utf8ToBytes } from "@noble/hashes/utils.js";
+import { freezeArray } from "../../shared/freeze-array";
 import type { ActivityRow } from "./activity-api";
 import type { ActivityV1Mode } from "./activity-flag";
 import type {
@@ -81,6 +84,39 @@ export type ShadowDiagnosticMismatch = Readonly<{
   rootId?: string;
   name?: string;
 }>;
+
+/** Formats a shadow diagnostic report as JSON with per-export salted SHA-256
+ * hashed identifiers (salt omitted from output) and no local conversation
+ * names, preserving within-report grouping while preventing reversal and
+ * cross-report correlation. */
+export function formatShadowReportForCopy(
+  report: ShadowReport | undefined,
+  recent: readonly ShadowDiagnosticMismatch[],
+  salt: Uint8Array = randomBytes(16),
+): string {
+  const hashId = (value: string) => {
+    const encoded = utf8ToBytes(value);
+    const input = new Uint8Array(salt.length + encoded.length);
+    input.set(salt, 0);
+    input.set(encoded, salt.length);
+    return bytesToHex(sha256(input)).slice(0, 16);
+  };
+  return JSON.stringify(
+    {
+      report: report ?? null,
+      recentMismatches: recent.map((entry) => ({
+        at: entry.at,
+        scope: entry.scope,
+        direction: entry.direction,
+        kind: entry.kind,
+        ...(entry.channelId ? { channelHash: hashId(entry.channelId) } : {}),
+        ...(entry.rootId ? { rootHash: hashId(entry.rootId) } : {}),
+      })),
+    },
+    null,
+    2,
+  );
+}
 
 export type ShadowBase = Pick<UnreadCapability, "snapshot" | "activity"> &
   Readonly<{
@@ -380,7 +416,7 @@ export function createShadowReportRegistry(): ShadowReportRegistry {
   const sources = new Map<ShadowSessionSource, () => void>();
   const listeners = new Set<() => void>();
   let current: ShadowReport | undefined;
-  let recent: readonly ShadowDiagnosticMismatch[] = Object.freeze([]);
+  let recent: readonly ShadowDiagnosticMismatch[] = freezeArray([]);
 
   const recompute = () => {
     if (closed) return;
@@ -423,9 +459,7 @@ export function createShadowReportRegistry(): ShadowReportRegistry {
       });
     }
     combinedRecent.sort((a, b) => b.at - a.at);
-    const nextRecent = Object.freeze(
-      combinedRecent.slice(0, SHADOW_RECENT_MAX),
-    );
+    const nextRecent = freezeArray(combinedRecent.slice(0, SHADOW_RECENT_MAX));
     const recentChanged =
       nextRecent.length !== recent.length ||
       nextRecent.some((item, index) => item !== recent[index]);
@@ -470,7 +504,7 @@ export function createShadowReportRegistry(): ShadowReportRegistry {
       sources.clear();
       listeners.clear();
       current = undefined;
-      recent = Object.freeze([]);
+      recent = freezeArray([]);
     },
   };
 }
@@ -565,58 +599,64 @@ function diffUnread(
           ? (row.unread || row.muted) && localAttention
           : false;
 
-    const deviceMark =
-      (snap.marked?.count ?? 0) > 0 || (snap.row?.markedCount ?? 0) > 0;
-    const pendingWrite =
-      !!member.pendingWrite || !!context?.pendingWrite?.(member.id);
-    const mutedDisagrees = member.muted !== !!row?.muted;
-    const quietAgents =
-      !!member.quietAgents || !!context?.quietAgents?.(member.id);
-    const otherDeviceRead =
-      !!member.otherDeviceRead || !!context?.otherDeviceRead?.(member.id);
+    const unreadMismatch = relayUnread !== localUnread;
+    const attentionMismatch = relayAttention !== localAttention;
 
     compared[member.kind]++;
-    if (relayUnread !== localUnread) {
-      const direction: ShadowDirection = relayUnread
-        ? "relayOnly"
-        : "nipRsOnly";
-      entries.push({
-        key: `${member.kind}:${member.id}`,
-        scope: member.kind,
-        direction,
-        kind: classifyMismatch({
-          direction,
-          deviceMark,
-          pendingWrite,
-          mutedDisagrees,
-          quietAgents,
-          otherDeviceRead,
-        }),
-        channelId: member.id,
-        ...(member.name ? { name: member.name } : {}),
-      });
-    }
-
     compared.attention++;
-    if (relayAttention !== localAttention) {
-      const direction: ShadowDirection = relayAttention
-        ? "relayOnly"
-        : "nipRsOnly";
-      entries.push({
-        key: `attention:${member.id}`,
-        scope: "attention",
-        direction,
-        kind: classifyMismatch({
+
+    if (unreadMismatch || attentionMismatch) {
+      const deviceMark =
+        (snap.marked?.count ?? 0) > 0 || (snap.row?.markedCount ?? 0) > 0;
+      const pendingWrite =
+        !!member.pendingWrite || !!context?.pendingWrite?.(member.id);
+      const mutedDisagrees = member.muted !== !!row?.muted;
+      const quietAgents =
+        !!member.quietAgents || !!context?.quietAgents?.(member.id);
+      const otherDeviceRead = () =>
+        !!member.otherDeviceRead || !!context?.otherDeviceRead?.(member.id);
+
+      if (unreadMismatch) {
+        const direction: ShadowDirection = relayUnread
+          ? "relayOnly"
+          : "nipRsOnly";
+        entries.push({
+          key: `${member.kind}:${member.id}`,
+          scope: member.kind,
           direction,
-          deviceMark,
-          pendingWrite,
-          mutedDisagrees,
-          quietAgents,
-          otherDeviceRead,
-        }),
-        channelId: member.id,
-        ...(member.name ? { name: member.name } : {}),
-      });
+          kind: classifyMismatch({
+            direction,
+            deviceMark,
+            pendingWrite,
+            mutedDisagrees,
+            quietAgents,
+            otherDeviceRead: direction === "relayOnly" && otherDeviceRead(),
+          }),
+          channelId: member.id,
+          ...(member.name ? { name: member.name } : {}),
+        });
+      }
+
+      if (attentionMismatch) {
+        const direction: ShadowDirection = relayAttention
+          ? "relayOnly"
+          : "nipRsOnly";
+        entries.push({
+          key: `attention:${member.id}`,
+          scope: "attention",
+          direction,
+          kind: classifyMismatch({
+            direction,
+            deviceMark,
+            pendingWrite,
+            mutedDisagrees,
+            quietAgents,
+            otherDeviceRead: direction === "relayOnly" && otherDeviceRead(),
+          }),
+          channelId: member.id,
+          ...(member.name ? { name: member.name } : {}),
+        });
+      }
     }
   }
 
@@ -836,7 +876,7 @@ export function createShadowComparer({
         pendingWrite: (channelId, rootId) =>
           store.hasPendingWrite(channelId, rootId),
         hasAnyPendingWrite: () => store.hasAnyPendingWrite,
-        otherDeviceRead,
+        ...(otherDeviceRead ? { otherDeviceRead } : {}),
       },
       badgeAllows,
     );

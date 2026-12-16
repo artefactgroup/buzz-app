@@ -560,6 +560,7 @@ export function createServices() {
     relay,
     communities,
     communityUnreads,
+    shadowReports: unread.shadowReports,
     invites,
     rejectedLinks,
     deepLinks,
