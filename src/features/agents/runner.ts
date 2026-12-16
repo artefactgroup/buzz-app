@@ -800,6 +800,10 @@ export type RunnerHost = RunnerHandleHost & {
     slug: string,
     seen: TimerState,
   ): Promise<boolean>;
+  /** Takes another copy's edit to only the timer's prompt or its Interest's
+   * instructions as saved, keeping this copy's run state; resolves with
+   * whether there was one. */
+  adoptSavedWording?(key: AgentKey, slug: string): Promise<boolean>;
   /** Its timers' run state, with progress still being saved. */
   timers(key: AgentKey): Readonly<Record<string, TimerState>>;
   durableTimerHandoff?: boolean;
@@ -3790,11 +3794,13 @@ export class AgentRunners {
         this.readOffAgain(agent.key, object.slug, timer, timers, now);
         continue;
       }
-      this.offAsSaved.delete(putBackKey(agent.key, object.slug));
       const saved = timers[object.slug];
       const state = timerState(timer, saved, now);
       if (state !== saved)
         changed = { ...changed, [object.slug]: { seen: saved, next: state } };
+      if (saved?.delivery === "uncertain" || timerSpent(timer, state, now))
+        this.readOffAgain(agent.key, object.slug, timer, timers, now);
+      else this.offAsSaved.delete(putBackKey(agent.key, object.slug));
       if (
         now < state.nextDue ||
         this.retryWaits(agent.key, object, state, now) ||
@@ -3860,12 +3866,10 @@ export class AgentRunners {
       this.handingOff.has((state as HandoffTimerState)[timerHandoffId])
     );
   }
-  /** Whether the occurrence due now waits out its own failed start, or an
-   * earlier one still to be put back; a later occurrence, as after a cancel,
-   * starts on time. */
-  /** Reads a timer that is off here as saved, once each time this copy holds
-   * the agent again, as another copy may have turned it back on since;
-   * nothing runs until it is taken on. */
+  /** Reads a timer that is off or spent here, or whose handoff here is
+   * uncertain, as saved, once each time this copy holds the agent again, as
+   * another copy may have turned it back on, rearmed it or put its occurrence
+   * back since; nothing runs until it is taken as saved. */
   private readOffAgain(
     key: AgentKey,
     slug: string,
@@ -3899,6 +3903,9 @@ export class AgentRunners {
       },
     );
   }
+  /** Whether the occurrence due now waits out its own failed start, or an
+   * earlier one still to be put back; a later occurrence, as after a cancel,
+   * starts on time. */
   private retryWaits(
     key: AgentKey,
     object: AttentionObject,
@@ -5156,8 +5163,26 @@ export class AgentRunners {
               break;
             } catch (error) {
               console.warn("Reminder handoff was not settled", error);
-              // Another copy moved it on: this one never writes it again.
-              if (error instanceof StaleWrite) stale = true;
+              // Another copy reworded it: putting it back goes on with its
+              // wording. Otherwise another copy moved it on, so this one
+              // never writes it again and runs on from what it saved.
+              if (
+                error instanceof StaleWrite &&
+                !(
+                  !attempted &&
+                  (await this.host
+                    .adoptSavedWording?.(agent.key, slug)
+                    .catch(() => false))
+                )
+              ) {
+                stale = true;
+                const shown = this.host.timers(agent.key)[slug];
+                if (shown)
+                  void this.host
+                    .adoptSavedTimer?.(agent.key, slug, shown)
+                    .then((adopted) => adopted && this.wake(agent.key))
+                    .catch(() => {});
+              }
               if (attempted || stale) break;
               letGo?.();
               this.puttingBack.set(putBackKey(agent.key, slug), pending);

@@ -688,6 +688,14 @@ export async function savedTimerMoved(
 ) {
   return timerMoved(await storage.read(recordKey(key)), key, slug, seen);
 }
+/** The timer at `slug` in the record saved as `text`, as read at start but
+ * for its handoff. */
+export function timerSavedIn(text: string | null, key: AgentKey, slug: string) {
+  return timerIn(
+    readRecord(key, parsed(text) as AgentRecord | undefined, true),
+    slug,
+  );
+}
 /** The record as saving it and reading it back gives it, as `timerMoved`
  * compares: an active Interest, for one, is saved without `paused`. */
 export function asSaved(record: AgentRecord) {

@@ -1036,9 +1036,11 @@ it.each(["rearmed", "given an earlier deadline", "put back"] as const)(
     const stalled = gate();
     const unstall = gate();
     const files = new Map<string, string>();
+    const writes: string[] = [];
     const storage = fileStore(
       new Map(),
       async (key, value) => {
+        if (key === record && value) writes.push(value);
         if (key === "other") {
           stalled.resolve();
           await unstall.promise;
@@ -1081,11 +1083,41 @@ it.each(["rearmed", "given an earlier deadline", "put back"] as const)(
           "watch/tick": { armedAt: 1_000, used: 0, nextDue: 1_060 },
         };
       files.set(record, JSON.stringify(theirs));
-      const saved = files.get(record);
+      const after = writes.length;
       unstall.resolve();
       await stall;
       await vi.advanceTimersByTimeAsync(1_000);
-      expect(files.get(record)).toBe(saved);
+      // This copy's settle never lands over their change; it runs on from it.
+      const [next] = writes.slice(after);
+      if (next && change === "rearmed")
+        expect(JSON.parse(next).attention["watch/tick"].value.armed_at).toBe(
+          1_200,
+        );
+      else if (next && change === "given an earlier deadline")
+        expect(
+          JSON.parse(next).attention["watch/tick"].value.interval_secs,
+        ).toBe(40);
+      // Their put-back occurrence is due, so this copy hands it off again.
+      else if (next) expect(next).toContain('"delivery":"handing-off"');
+      // This copy still holds the agent, so it runs their occurrence once,
+      // when it falls due, without a restart.
+      const due = {
+        rearmed: 1_260,
+        "given an earlier deadline": 1_100,
+        "put back": 1_060,
+      }[change];
+      await vi.advanceTimersByTimeAsync(
+        Math.max(0, due * 1000 - Date.now()) + 5_000,
+      );
+      expect(f.run).toHaveBeenCalledTimes(2);
+      const saved = JSON.parse(files.get(record) ?? "{}");
+      // A spent one-time reminder is removed once it runs.
+      if (change === "rearmed")
+        expect(saved.attention["watch/tick"]).toBeUndefined();
+      else
+        expect(saved.timers["watch/tick"]).toMatchObject({
+          used: change === "given an earlier deadline" ? 2 : 1,
+        });
     } finally {
       unstall.resolve();
       turn.resolve();
@@ -1525,3 +1557,164 @@ it.each(["turned off", "kept on", "left off"] as const)(
     }
   },
 );
+
+it("runs a one-time reminder a waiting copy loaded mid-handoff once the holder puts it back and lets the agent go", async () => {
+  vi.useFakeTimers({ now: 1_000_000 });
+  const shared = new Map<string, string>();
+  const handoff = gate();
+  const handedOff = gate();
+  const restore = gate();
+  const restoring = gate();
+  const open = (hold = false) =>
+    fileStore(
+      new Map(shared),
+      async (key, value) => {
+        if (hold && key === record) {
+          if (value?.includes('"delivery":"handing-off"')) {
+            handoff.resolve();
+            await handedOff.promise;
+          } else if (shared.get(record)?.includes("handing-off")) {
+            restoring.resolve();
+            await restore.promise;
+          }
+        }
+        if (value === null) shared.delete(key);
+        else shared.set(key, value);
+      },
+      async (key, value) => {
+        const held = shared.get(key);
+        if (held !== undefined) return held;
+        shared.set(key, value);
+        return null;
+      },
+      async (key) => shared.get(key) ?? null,
+    );
+  const a = await setup({ identities: [echo], storage: open(true) });
+  let b: Fixture | undefined;
+  try {
+    await a.service.save(bot, {
+      attentionEnabled: true,
+      attention: { "watch/tick": { ...timer, max_occurrences: 1 } },
+    });
+    await vi.advanceTimersByTimeAsync(60_000);
+    await handoff.promise;
+    // Its last community disconnects while the handoff saves, so its turn
+    // never starts and it puts the occurrence back before letting go.
+    a.connect(false);
+    await vi.advanceTimersByTimeAsync(1_000);
+    handedOff.resolve();
+    await restoring.promise;
+    expect(shared.get(record)).toContain('"delivery":"handing-off"');
+    // The waiting copy starts now, with the handoff saved.
+    b = await setup({
+      identities: [echo],
+      storage: open(),
+      extend: ({ native }) => native.claim.mockResolvedValue(false),
+    });
+    restore.resolve();
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(
+      JSON.parse(shared.get(record) ?? "{}").timers["watch/tick"],
+    ).toMatchObject({ used: 0 });
+    await vi.waitFor(() => expect(a.native.release).toHaveBeenCalledWith(bot));
+    a.native.claim.mockResolvedValue(false);
+    b.native.claim.mockResolvedValue(true);
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(a.run).not.toHaveBeenCalled();
+    expect(b.run).toHaveBeenCalledOnce();
+    expect(shared.get(record)).not.toContain("handing-off");
+  } finally {
+    handedOff.resolve();
+    restore.resolve();
+    await a.ctx.fiber.dispose();
+    await b?.ctx.fiber.dispose();
+  }
+});
+
+it.each(["prompt", "Interest instructions"] as const)(
+  "keeps another copy's %s edit and puts the occurrence back once while putting it back keeps failing",
+  async (edit) => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    let recovered = false;
+    const { f, files } = await unstarted(() => recovered, {
+      "interest/default": { type: "interest", instructions: "Be brief." },
+      "watch/tick": timer,
+    });
+    try {
+      // Another copy, reading the file fresh, edits only the wording.
+      const theirs = JSON.parse(files.get(record) ?? "{}");
+      if (edit === "prompt")
+        theirs.attention["watch/tick"].value.prompt = "check in twice";
+      else theirs.attention["interest/default"].value.instructions = "Be kind.";
+      files.set(record, JSON.stringify(theirs));
+      recovered = true;
+      await vi.advanceTimersByTimeAsync(30_000);
+      const saved = JSON.parse(files.get(record) ?? "{}");
+      if (edit === "prompt")
+        expect(saved.attention["watch/tick"].value.prompt).toBe(
+          "check in twice",
+        );
+      else
+        expect(saved.attention["interest/default"].value.instructions).toBe(
+          "Be kind.",
+        );
+      expect(files.get(record)).not.toContain("handing-off");
+      await vi.waitFor(() => expect(f.run).toHaveBeenCalledOnce());
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(f.run).toHaveBeenCalledOnce();
+    } finally {
+      warn.mockRestore();
+      await f.ctx.fiber.dispose();
+    }
+  },
+);
+
+it("leaves another copy's new schedule unwritten while putting an occurrence back keeps failing", async () => {
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  let recovered = false;
+  const { f, files } = await unstarted(() => recovered);
+  try {
+    const theirs = JSON.parse(files.get(record) ?? "{}");
+    theirs.attention["watch/tick"].value.interval_secs = 90;
+    files.set(record, JSON.stringify(theirs));
+    const saved = files.get(record);
+    recovered = true;
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(files.get(record)).toBe(saved);
+    expect(f.run).not.toHaveBeenCalled();
+  } finally {
+    warn.mockRestore();
+    await f.ctx.fiber.dispose();
+  }
+});
+
+it("never sends again a delivered reminder whose settle meets another copy's prompt edit", async () => {
+  vi.useFakeTimers({ now: 1_000_000 });
+  const turn = gate();
+  const { files, storage } = disk();
+  const f = await setup({ identities: [echo], storage });
+  try {
+    f.run.mockImplementation(async ({ trigger }) => {
+      if (trigger.type === "timer") await turn.promise;
+    });
+    await f.service.save(bot, {
+      attentionEnabled: true,
+      attention: { "watch/tick": timer },
+    });
+    await vi.advanceTimersByTimeAsync(60_000);
+    await vi.waitFor(() => expect(f.run).toHaveBeenCalledOnce());
+    const theirs = JSON.parse(files.get(record) ?? "{}");
+    theirs.attention["watch/tick"].value.prompt = "check in twice";
+    files.set(record, JSON.stringify(theirs));
+    turn.resolve();
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(f.run).toHaveBeenCalledOnce();
+    expect(
+      JSON.parse(files.get(record) ?? "{}").attention["watch/tick"].value
+        .prompt,
+    ).toBe("check in twice");
+  } finally {
+    turn.resolve();
+    await f.ctx.fiber.dispose();
+  }
+});

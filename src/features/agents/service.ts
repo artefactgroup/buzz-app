@@ -279,6 +279,7 @@ import {
   type SaveOnto,
   type SavedTimer,
   asSaved,
+  timerSavedIn,
   keptRecord,
   timerIn,
   timerMoved,
@@ -1571,6 +1572,7 @@ export class AgentsService extends Service implements Agents {
       changing: (key) => this.changing.has(key),
       adoptSavedTimer: (key, slug, seen) =>
         this.adoptSavedTimer(key, slug, seen),
+      adoptSavedWording: (key, slug) => this.adoptSavedWording(key, slug),
       revision: (key, slug) => this.attentionRevision(key, slug),
       durableTimerHandoff: this.storage.durableTimerHandoff === true,
       timers: (key) => this.timersOf(key),
@@ -7946,6 +7948,55 @@ export class AgentsService extends Service implements Agents {
           timers: state ? { ...timers, [slug]: state } : timers,
         },
       };
+      this.update();
+      return true;
+    });
+  }
+  /** Takes another program's edit to only the timer's prompt or its
+   * Interest's instructions as saved, keeping this program's run state and
+   * everything else; resolves with whether there was one. Nothing is
+   * written. */
+  private adoptSavedWording(key: AgentKey, slug: string) {
+    return this.queued(key, async () => {
+      const record = this.records[key];
+      if (!record) return false;
+      const ours = timerIn(asSaved(record), slug);
+      const saved = timerSavedIn(
+        await this.storage.read(recordKey(key)),
+        key,
+        slug,
+      );
+      if (this.records[key] !== record) return false;
+      const { object, interest } = saved;
+      if (
+        !object ||
+        !ours.object ||
+        saved.state?.armedAt !== ours.state?.armedAt ||
+        saved.state?.used !== ours.state?.used ||
+        saved.state?.nextDue !== ours.state?.nextDue
+      )
+        return false;
+      const without = (
+        value: AttentionObject["value"] | undefined,
+        field: "prompt" | "instructions",
+      ) => {
+        if (!value) return value;
+        const { [field]: _, ...rest } = value as Record<string, unknown>;
+        return JSON.stringify(rest);
+      };
+      const same = (a?: AttentionObject, b?: AttentionObject) =>
+        JSON.stringify(a?.value) === JSON.stringify(b?.value);
+      if (
+        without(object.value, "prompt") !==
+          without(ours.object.value, "prompt") ||
+        without(interest?.value, "instructions") !==
+          without(ours.interest?.value, "instructions") ||
+        (same(object, ours.object) && same(interest, ours.interest))
+      )
+        return false;
+      const attention = { ...record.attention, [slug]: object };
+      if (interest) attention[interest.slug] = interest;
+      this.records = { ...this.records, [key]: { ...record, attention } };
       this.update();
       return true;
     });
