@@ -1,8 +1,12 @@
 import { test, expect } from "./source-fixture.mjs";
 import { watchPageErrors } from "./page-errors.mjs";
 import { scrollDownTo, settle, walkRows } from "./timeline.mjs";
+import { fixtureMediaPlugin } from "./fixture-media.mjs";
 
-test.use({ video: "retain-on-failure" });
+test.use({
+  video: "retain-on-failure",
+  sourcePlugins: [fixtureMediaPlugin()],
+});
 
 // Keep the initial reader small enough that the decoded 640×360 root images
 // and newest replies leave a full screen of scrollback. Reopen sizes the reader
