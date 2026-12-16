@@ -4898,6 +4898,7 @@ export function createRelaySession(
                   relay: relayActivity.relayStatus,
                   carryover: relayActivity.isCarried ? "done" : "held",
                   summary: shadowComparer.snapshot(),
+                  health: relayActivity.healthSnapshot(),
                   recentMismatches: shadowComparer.recentMismatches(),
                 }),
                 subscribe: (listener) => {

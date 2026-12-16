@@ -955,3 +955,100 @@ test("forgetActivityList and purgeActivityStorage propagate removeItem errors", 
   expect(() => forgetActivityList("partition")).toThrow("storage blocked");
   expect(() => purgeActivityStorage("partition")).toThrow("storage blocked");
 });
+
+test("healthSnapshot tracks write outcomes, read counts, Retry-After, and settle_ms latency", async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(10_000);
+  const relay = scriptedRelay();
+  relay.read(firstPage([conversationRow(CHANNEL, { unread: true })]));
+  const store = createTestStore({
+    host: relay.host,
+    storage: memoryStorage(),
+    carried: true,
+    nipRsSettled: true,
+  });
+  await store.sync(); // fill = 1
+
+  // Failed read with Retry-After -> failures = 1, retryAfter = 1.
+  relay.read({}, { status: 429, headers: { "retry-after": "5" } });
+  await store.sync();
+  // Retry timer fires after 5 s and receives a reset on since -> reset = 1, fill = 2.
+  relay.read({ rows: [], reset: true, marker: null });
+  relay.read(firstPage([conversationRow(CHANNEL, { unread: true })]));
+  await vi.advanceTimersByTimeAsync(5_000);
+
+  // Write outcomes: 1 applied + 1 blocked + 1 invalid + 1 unknown (failed), plus settle_ms from read mark to echoed read row.
+  const originalRequest = relay.host.request;
+  const held = holdWrites(relay);
+  relay.write({
+    outcomes: ["applied", "blocked", "invalid"],
+    rows: [conversationRow(CHANNEL, { unread: false })],
+  });
+  relay.read({ rows: [], totals: null, marker: "101.0" });
+  const sending = store.send([
+    through(CHANNEL, hex("a")),
+    through(DM, hex("b")),
+    through("bad", hex("c")),
+  ]);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(held.waiting()).toBe(true);
+  vi.advanceTimersByTime(250);
+  held.release();
+  await sending;
+
+  // One failed write (no scripted answer -> 500 -> unknown = 1).
+  relay.host.request = originalRequest;
+  await store.send([through(DM, hex("d"))]);
+
+  const health = store.healthSnapshot();
+  expect(health.writes).toEqual({
+    applied: 1,
+    blocked: 1,
+    invalid: 1,
+    unknown: 1,
+    held: 0,
+    dropped: 0,
+  });
+  expect(health.reads).toMatchObject({
+    fill: 2,
+    reset: 1,
+    failures: 1,
+    retryAfter: 1,
+  });
+  expect(health.settleSamples).toEqual([250]);
+});
+
+test("settle_ms ignores mark_read and uses the latest mark_through start time", async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(10_000);
+  const relay = scriptedRelay();
+  relay.read(firstPage([conversationRow(CHANNEL, { unread: true })]));
+  const store = createTestStore({
+    host: relay.host,
+    storage: memoryStorage(),
+    carried: true,
+    nipRsSettled: true,
+  });
+  await store.sync();
+
+  // Dwell mark_read does not mark the row read and must not start the settle timer.
+  relay.write(applied(1, [conversationRow(CHANNEL, { unread: true })]));
+  relay.read({ rows: [], totals: null, marker: "100.6" });
+  await store.send([
+    { type: "mark_read", target: { channelId: CHANNEL }, messageId: hex("a") },
+  ]);
+
+  // 10 minutes later, a real mark_through settles in 180 ms.
+  await vi.advanceTimersByTimeAsync(10 * 60_000);
+  const held = holdWrites(relay);
+  relay.write(applied(1, [conversationRow(CHANNEL, { unread: false })]));
+  relay.read({ rows: [], totals: null, marker: "100.7" });
+  const sending = store.send([through(CHANNEL, hex("b"))]);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(held.waiting()).toBe(true);
+  vi.advanceTimersByTime(180);
+  held.release();
+  await sending;
+
+  expect(store.healthSnapshot().settleSamples).toEqual([180]);
+});

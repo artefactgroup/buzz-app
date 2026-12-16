@@ -9,6 +9,7 @@
 import type { ActivityRow } from "./activity-api";
 import type { ActivityV1Mode } from "./activity-flag";
 import type {
+  ActivityHealthSnapshot,
   ActivityState,
   ActivityStatus,
   ActivityStore,
@@ -200,6 +201,123 @@ export function sumShadowSummaries(
 export type ShadowRelayStatus = "unsupported" | ActivityStatus;
 export type ShadowCarryoverStatus = "held" | "done";
 
+export type ShadowHealth = Readonly<{
+  writes: Readonly<{
+    applied: number;
+    blocked: number;
+    invalid: number;
+    unknown: number;
+    held: number;
+    dropped: number;
+  }>;
+  reads: Readonly<{
+    since: number;
+    fill: number;
+    reset: number;
+    failures: number;
+    retryAfter: number;
+  }>;
+  settleMs: Readonly<{
+    count: number;
+    p50: number;
+    p95: number;
+  }>;
+}>;
+
+const EMPTY_HEALTH: ShadowHealth = Object.freeze({
+  writes: Object.freeze({
+    applied: 0,
+    blocked: 0,
+    invalid: 0,
+    unknown: 0,
+    held: 0,
+    dropped: 0,
+  }),
+  reads: Object.freeze({
+    since: 0,
+    fill: 0,
+    reset: 0,
+    failures: 0,
+    retryAfter: 0,
+  }),
+  settleMs: Object.freeze({ count: 0, p50: 0, p95: 0 }),
+});
+
+export const emptyShadowHealth = (): ShadowHealth => EMPTY_HEALTH;
+
+function percentile(sorted: readonly number[], p: number): number {
+  if (!sorted.length) return 0;
+  const idx = Math.min(
+    sorted.length - 1,
+    Math.max(0, Math.ceil((p / 100) * sorted.length) - 1),
+  );
+  return sorted[idx] as number;
+}
+
+export function aggregateShadowHealth(
+  snapshots: Iterable<ActivityHealthSnapshot>,
+): ShadowHealth {
+  const writes = {
+    applied: 0,
+    blocked: 0,
+    invalid: 0,
+    unknown: 0,
+    held: 0,
+    dropped: 0,
+  };
+  const reads = {
+    since: 0,
+    fill: 0,
+    reset: 0,
+    failures: 0,
+    retryAfter: 0,
+  };
+  const samples: number[] = [];
+  for (const snap of snapshots) {
+    writes.applied += snap.writes.applied;
+    writes.blocked += snap.writes.blocked;
+    writes.invalid += snap.writes.invalid;
+    writes.unknown += snap.writes.unknown;
+    writes.held += snap.writes.held;
+    writes.dropped += snap.writes.dropped;
+    reads.since += snap.reads.since;
+    reads.fill += snap.reads.fill;
+    reads.reset += snap.reads.reset;
+    reads.failures += snap.reads.failures;
+    reads.retryAfter += snap.reads.retryAfter;
+    for (const ms of snap.settleSamples) samples.push(ms);
+  }
+  samples.sort((a, b) => a - b);
+  return Object.freeze({
+    writes: Object.freeze(writes),
+    reads: Object.freeze(reads),
+    settleMs: Object.freeze({
+      count: samples.length,
+      p50: percentile(samples, 50),
+      p95: percentile(samples, 95),
+    }),
+  });
+}
+
+function equalShadowHealth(a: ShadowHealth, b: ShadowHealth): boolean {
+  return (
+    a.writes.applied === b.writes.applied &&
+    a.writes.blocked === b.writes.blocked &&
+    a.writes.invalid === b.writes.invalid &&
+    a.writes.unknown === b.writes.unknown &&
+    a.writes.held === b.writes.held &&
+    a.writes.dropped === b.writes.dropped &&
+    a.reads.since === b.reads.since &&
+    a.reads.fill === b.reads.fill &&
+    a.reads.reset === b.reads.reset &&
+    a.reads.failures === b.reads.failures &&
+    a.reads.retryAfter === b.reads.retryAfter &&
+    a.settleMs.count === b.settleMs.count &&
+    a.settleMs.p50 === b.settleMs.p50 &&
+    a.settleMs.p95 === b.settleMs.p95
+  );
+}
+
 export type ShadowReport = Readonly<{
   mode: Exclude<ActivityV1Mode, "off">;
   relay: ShadowRelayStatus;
@@ -207,6 +325,7 @@ export type ShadowReport = Readonly<{
   compared: ShadowSummary["compared"];
   mismatch: ShadowSummary["mismatch"];
   kinds: ShadowSummary["kinds"];
+  health: ShadowHealth;
 }>;
 
 export type ShadowSessionReport = Readonly<{
@@ -214,6 +333,7 @@ export type ShadowSessionReport = Readonly<{
   relay: ShadowRelayStatus;
   carryover: ShadowCarryoverStatus;
   summary: ShadowSummary;
+  health?: ActivityHealthSnapshot;
   recentMismatches?: readonly ShadowDiagnosticMismatch[];
 }>;
 
@@ -249,7 +369,8 @@ function equalShadowReport(
     a.mode === b.mode &&
     a.relay === b.relay &&
     a.carryover === b.carryover &&
-    equalShadowSummary(a, b)
+    equalShadowSummary(a, b) &&
+    equalShadowHealth(a.health, b.health)
   );
 }
 
@@ -271,6 +392,7 @@ export function createShadowReportRegistry(): ShadowReportRegistry {
       let supportedCount = 0;
       let doneCount = 0;
       const summaries: ShadowSummary[] = [];
+      const healthSnapshots: ActivityHealthSnapshot[] = [];
       for (const source of sources.keys()) {
         const entry = source.snapshot();
         if (entry.mode === "on") mode = "on";
@@ -281,10 +403,14 @@ export function createShadowReportRegistry(): ShadowReportRegistry {
           if (entry.carryover === "done") doneCount++;
         }
         summaries.push(entry.summary);
+        if (entry.health) healthSnapshots.push(entry.health);
         if (entry.recentMismatches?.length)
           combinedRecent.push(...entry.recentMismatches);
       }
       const summary = sumShadowSummaries(summaries);
+      const health = healthSnapshots.length
+        ? aggregateShadowHealth(healthSnapshots)
+        : emptyShadowHealth();
       next = Object.freeze({
         mode,
         relay: RELAY_PRIORITY[relayRank] as ShadowRelayStatus,
@@ -293,6 +419,7 @@ export function createShadowReportRegistry(): ShadowReportRegistry {
         compared: summary.compared,
         mismatch: summary.mismatch,
         kinds: summary.kinds,
+        health,
       });
     }
     combinedRecent.sort((a, b) => b.at - a.at);

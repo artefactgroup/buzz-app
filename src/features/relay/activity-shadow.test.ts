@@ -11,6 +11,7 @@ import {
   totals,
 } from "./activity-relay-fixture";
 import {
+  aggregateShadowHealth,
   compareUnread,
   createShadowComparer,
   SHADOW_DEBOUNCE_MS,
@@ -722,4 +723,46 @@ describe("createShadowComparer", () => {
     comparer.dispose();
     store.dispose();
   });
+});
+
+it("aggregateShadowHealth sums write/read counters and computes p50/p95 settle_ms across sessions", () => {
+  const health = aggregateShadowHealth([
+    {
+      writes: {
+        applied: 3,
+        blocked: 1,
+        invalid: 0,
+        unknown: 1,
+        held: 2,
+        dropped: 0,
+      },
+      reads: { since: 4, fill: 1, reset: 0, failures: 1, retryAfter: 1 },
+      settleSamples: [100, 200, 300, 400, 500],
+    },
+    {
+      writes: {
+        applied: 7,
+        blocked: 0,
+        invalid: 2,
+        unknown: 0,
+        held: 1,
+        dropped: 3,
+      },
+      reads: { since: 6, fill: 2, reset: 1, failures: 0, retryAfter: 0 },
+      settleSamples: [600, 700, 800, 900, 1000],
+    },
+  ]);
+  expect(health).toEqual({
+    writes: {
+      applied: 10,
+      blocked: 1,
+      invalid: 2,
+      unknown: 1,
+      held: 3,
+      dropped: 3,
+    },
+    reads: { since: 10, fill: 3, reset: 1, failures: 1, retryAfter: 1 },
+    settleMs: { count: 10, p50: 500, p95: 1000 },
+  });
+  expect(Object.isFrozen(health)).toBe(true);
 });
