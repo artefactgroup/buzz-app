@@ -117,6 +117,7 @@ import {
 } from "../decisions/service";
 import {
   CATCH_UP_PREFIX,
+  POLL_OVERLAP,
   MENTIONS,
   PRIVATE_MENTIONS,
   readCheckpoints,
@@ -16313,7 +16314,7 @@ it.each(["relaunch", "cancel"])(
     const release = await first.service.holdForRestart();
     assert.exists(release);
     const saved = readCheckpoints(open());
-    const wake = { channel, root, text: "plugin request" };
+    const wake = { channel, topLevel: true, text: "plugin request" };
     expect(() => first.plugin.agents.wake(bot, wake)).toThrow(/busy/);
     await expect(
       first.plugin.agents.wake(bot, wake, { current: () => true }),
@@ -33626,6 +33627,8 @@ it("moves the progress of every stream of an agent with many watches on a tick w
       Object.values(watchCheckpoints(storage)).map(({ through }) => through);
     await vi.advanceTimersByTimeAsync(5_000);
     await vi.advanceTimersByTimeAsync(5_000);
+    // Live coverage keeps a replay overlap open for a late event.
+    vi.setSystemTime(Date.now() + POLL_OVERLAP * 1_000);
     const first = through();
     expect(first).toHaveLength(channels.length);
     await vi.advanceTimersByTimeAsync(5_000);

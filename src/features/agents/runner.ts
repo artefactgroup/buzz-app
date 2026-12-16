@@ -2364,10 +2364,7 @@ export class AgentRunners {
                 !checkpoint.upper &&
                 checkpoint.through < through
               )
-                move(
-                  stream.key,
-                  heardOf({ through, read: now }, checkpoint.heard ?? []),
-                );
+                move(stream.key, { through, read: now });
             }
           const behind = streams.filter(
             (stream) => through(stream) < due(stream),
