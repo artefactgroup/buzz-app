@@ -117,9 +117,6 @@ for (const [metadata, preview] of [
     expect(next.container.querySelector("img")).toHaveStyle({
       visibility: "hidden",
     });
-    // A timeline copy that fails to decode hands over to the original,
-    // covered on its own below.
-    if (preview) return;
     const retry = decode(next);
     await retry.fail();
     expect(next.getByRole("link")).toHaveStyle({ aspectRatio: "360 / 30" });
