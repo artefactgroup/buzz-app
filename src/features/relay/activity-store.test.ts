@@ -1,6 +1,10 @@
 import { afterEach, expect, test, vi } from "vitest";
-import { MAX_HELD_INTENTS } from "./activity-store";
-import { browserActivityStorage } from "./activity-storage";
+import { LIST_MAX_ROWS, MAX_HELD_INTENTS } from "./activity-store";
+import {
+  browserActivityStorage,
+  forgetActivityList,
+  purgeActivityStorage,
+} from "./activity-storage";
 import { relayPartition } from "./partition";
 import { purgeRelayCache, purgeRelayPartition } from "./partition-purge";
 import {
@@ -773,7 +777,6 @@ test("a since read redelivering the same preview id with a different relay at ke
   expect(row(store, `channel:${CHANNEL}`)?.unread).toBe(false);
   expect(store.snapshot().totals?.channel).toBe(0);
 });
-
 test("held marks queued before the first read still apply once their rows load", async () => {
   const relay = scriptedRelay();
   const store = createTestStore({
@@ -831,7 +834,6 @@ test("held marks queued before the first read still apply once their rows load",
   await store.sync();
   expect(row(store, `channel:${noPreview}`)?.unread).toBe(true);
 });
-
 test("a failed held-mark flush keeps only unknown and unsent batches for backoff retry without restoring stale rows", async () => {
   vi.useFakeTimers();
   const relay = scriptedRelay();
@@ -888,4 +890,68 @@ test("a failed held-mark flush keeps only unknown and unsent batches for backoff
   ).toHaveLength(1);
   expect(row(store, `dm:${DM}`)?.unread).toBe(false);
   store.dispose();
+});
+
+test("trims list to LIST_MAX_ROWS evicting oldest read unmuted rows on reads and echoed writes", async () => {
+  const relay = scriptedRelay();
+  // Fill 5,000 read rows across 10 pages of 500, plus 1 unread row on page 10.
+  for (let page = 0; page < 10; page++) {
+    const rows = Array.from({ length: 500 }, (_, i) => {
+      const idx = page * 500 + i;
+      return {
+        ...conversationRow(`ch-${idx}`, {
+          unread: idx === 0, // oldest row is unread and must be kept
+          muted: idx === 1, // second oldest is muted and must be kept
+        }),
+        at: 1000 + idx,
+      };
+    });
+    relay.read(
+      page === 0
+        ? firstPage(rows, { next: "p1", totals: totals({ channel: 1 }) })
+        : { rows, next: page < 9 ? `p${page + 1}` : null, marker: "100.5" },
+    );
+  }
+  const store = createTestStore({
+    host: relay.host,
+    storage: memoryStorage(),
+    carried: true,
+    nipRsSettled: true,
+  });
+  await store.sync();
+  expect(store.snapshot().rows.size).toBe(LIST_MAX_ROWS);
+
+  // A since read adding 5 new rows trims back to LIST_MAX_ROWS, evicting oldest read unmuted rows (ch-2..ch-6).
+  const extraReadRows = Array.from({ length: 5 }, (_, i) => ({
+    ...conversationRow(`new-read-${i}`, { unread: false }),
+    at: 9000 + i,
+  }));
+  relay.read({ rows: extraReadRows, totals: null, marker: "101.0" });
+  await store.sync();
+  expect(store.snapshot().rows.size).toBe(LIST_MAX_ROWS);
+  expect(store.snapshot().rows.has("channel:ch-0")).toBe(true);
+  expect(store.snapshot().rows.has("channel:ch-1")).toBe(true);
+  expect(store.snapshot().rows.has("channel:ch-2")).toBe(false);
+
+  // An echoed write returning 3 more rows also trims to LIST_MAX_ROWS.
+  const echoedRows = Array.from({ length: 3 }, (_, i) => ({
+    ...conversationRow(`echo-${i}`, { unread: false }),
+    at: 9500 + i,
+  }));
+  relay.write(applied(1, echoedRows));
+  relay.read({ rows: [], totals: null, marker: "102.0" });
+  await store.send([through("ch-0")]);
+  expect(store.snapshot().rows.size).toBe(LIST_MAX_ROWS);
+});
+
+test("forgetActivityList and purgeActivityStorage propagate removeItem errors", () => {
+  vi.stubGlobal("localStorage", {
+    getItem: () => null,
+    setItem: () => {},
+    removeItem: () => {
+      throw new Error("storage blocked");
+    },
+  });
+  expect(() => forgetActivityList("partition")).toThrow("storage blocked");
+  expect(() => purgeActivityStorage("partition")).toThrow("storage blocked");
 });
