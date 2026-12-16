@@ -4189,8 +4189,12 @@ export class AgentRunners {
       },
       // A resumed mention must not reuse its resume marker on retry.
       addressed(trigger) && !job.guardedWake
-        ? () =>
-            void this.enqueue(runner, {
+        ? () => {
+            if (this.restartHeld)
+              throw new Error(
+                "The agent is busy and could not retry this request",
+              );
+            this.enqueue(runner, {
               trigger:
                 trigger.type === "mention"
                   ? { type: "mention", event: trigger.event }
@@ -4200,7 +4204,8 @@ export class AgentRunners {
               ...(job.nativePlacement ? { nativePlacement: true } : {}),
               ...(job.note ? { note: job.note } : {}),
               ...(job.placed ? { placed: job.placed } : {}),
-            })
+            });
+          }
         : undefined,
       trigger.type === "mention"
         ? { author: trigger.event.pubkey, text: trigger.event.content }
