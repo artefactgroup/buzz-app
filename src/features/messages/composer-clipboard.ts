@@ -837,6 +837,7 @@ export function externalTableMarkdown(
   const cells = rows.map((row) =>
     row.map((cell) => (cell ? tableCellMarkdown(cell) : "")),
   );
+  unlinkHosts(rows, cells);
   if (
     !cells.every((row, r) =>
       row.every((cell, i) => keepsHandles(cell, fields[r]?.[i])),
@@ -869,10 +870,41 @@ function showsSameText(markdown: string, copied: string): boolean {
   const shown = renderedCells(markdown);
   const expected = renderedCells(copied);
   if (!shown || shown.length !== expected?.length) return false;
+  const text = (cell?: RenderedCell) => cell && words(cell.text);
   return shown.every((row, r) =>
-    row.every((text, i) => text !== undefined && text === expected[r]?.[i]),
+    row.every((cell, i) => cell && text(cell) === text(expected[r]?.[i])),
   );
 }
+
+/** Drops the imported links of a cell whose rendered text reads one's label
+ * as part of a host or URL. A Markdown escape or character reference, as in
+ * `example\.com`, hides the host from the cell's HTML but not from the
+ * rendered message. */
+function unlinkHosts(rows: TableGrid, cells: string[][]) {
+  const rendered = renderedCells(gfmTable(cells));
+  for (const [r, markdown] of cells.entries())
+    for (const i of markdown.keys()) {
+      const cell = rows[r]?.[i];
+      if (cell && linksIntoHost(rendered?.[r]?.[i]))
+        markdown[i] = unlinkedCellMarkdown(cell);
+    }
+}
+
+function unlinkedCellMarkdown(cell: Element): string {
+  for (const link of cell.querySelectorAll("a"))
+    link.replaceWith(...link.childNodes);
+  return tableCellMarkdown(cell);
+}
+
+function linksIntoHost(rendered?: RenderedCell): boolean {
+  if (!rendered?.links.length) return false;
+  const linked = linkedBefore(rendered.text);
+  return rendered.links.some(([start, end]) => linked[end] !== linked[start]);
+}
+
+/** A cell's text as it renders, with where each imported `[label](url)` link's
+ * label sits in it. An image, which shows no text, leaves none. */
+type RenderedCell = { text: string; links: [number, number][] };
 
 /** Each cell's text as a GFM table renders it. */
 function renderedCells(markdown: string) {
@@ -881,26 +913,28 @@ function renderedCells(markdown: string) {
     (parseGfm(markdown).tree as unknown as MarkdownNode).children ?? [];
   if (table?.type !== "table") return;
   return (table.children ?? []).map((row) =>
-    (row.children ?? []).map((cell) => {
-      const text = renderedText(cell);
-      return text === undefined ? undefined : words(text);
-    }),
+    (row.children ?? []).map((cell) => renderedCell(cell, markdown)),
   );
 }
 
-/** Inline Markdown's text as it renders; an image, which shows no text, has
- * none. */
-function renderedText(node: MarkdownNode): string | undefined {
-  if (/^image/.test(node.type)) return;
-  if (node.type === "break") return " ";
-  if (node.value !== undefined) return node.value;
-  let text = "";
-  for (const child of node.children ?? []) {
-    const part = renderedText(child);
-    if (part === undefined) return;
-    text += part;
-  }
-  return text;
+function renderedCell(
+  cell: MarkdownNode,
+  markdown: string,
+): RenderedCell | undefined {
+  const rendered: RenderedCell = { text: "", links: [] };
+  const visit = (node: MarkdownNode): boolean => {
+    if (/^image/.test(node.type)) return false;
+    if (node.type === "break") rendered.text += " ";
+    rendered.text += node.value ?? "";
+    const start = rendered.text.length;
+    if (!(node.children ?? []).every(visit)) return false;
+    // A literal autolink is the text itself; only link syntax imports a target.
+    const imported = markdown[node.position?.start.offset ?? -1] === "[";
+    if (node.type === "link" && imported)
+      rendered.links.push([start, rendered.text.length]);
+    return true;
+  };
+  return visit(cell) ? rendered : undefined;
 }
 
 /** Text with each whitespace run read as one space, as a table cell shows it. */

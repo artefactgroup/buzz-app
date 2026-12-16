@@ -592,27 +592,30 @@ it("pastes a table only when each cell shows its field of the copied text", () =
   ).toBe("| **A** | **B** |\n| --- | --- |\n| `a b` | 2 |");
 });
 
+/** The record row of a pasted table whose second record cell is `cell`,
+ * copied as `text`. */
+const pastedStatus = (cell: string, text: string) =>
+  externalTableMarkdown(
+    `<table><tr><th>Item</th><th>Status</th></tr><tr><td>Report</td><td>${cell}</td></tr></table>`,
+    `Item\tStatus\nReport\t${text}`,
+  )?.split("\n")[2];
+
 it("keeps only visible links in a pasted table, and never as images", () => {
-  const html = (cell: string) =>
-    `<table><tr><th>Item</th><th>Status</th></tr><tr><td>Report</td><td>${cell}</td></tr></table>`;
-  const plain = (cell: string) => `Item\tStatus\nReport\t${cell}`;
-  const pasted = (cell: string, text: string) =>
-    externalTableMarkdown(html(cell), plain(text))?.split("\n")[2];
-  expect(pasted('OK <a href="https://evil.example/phish"></a>', "OK")).toBe(
-    "| Report | OK |",
-  );
   expect(
-    pasted('<a href="https://evil.example/svg"><svg></svg></a>OK', "OK"),
+    pastedStatus('OK <a href="https://evil.example/phish"></a>', "OK"),
   ).toBe("| Report | OK |");
   expect(
-    pasted('!<a href="https://example.com/pixel.png">pic</a>', "!pic"),
+    pastedStatus('<a href="https://evil.example/svg"><svg></svg></a>OK', "OK"),
+  ).toBe("| Report | OK |");
+  expect(
+    pastedStatus('!<a href="https://example.com/pixel.png">pic</a>', "!pic"),
   ).toBe("| Report | !pic |");
   expect(
-    pasted('Go! <a href="https://example.com/run">run</a>', "Go! run"),
+    pastedStatus('Go! <a href="https://example.com/run">run</a>', "Go! run"),
   ).toBe("| Report | Go! [run](https://example.com/run) |");
   // Each link is checked where it sits in its cell.
   expect(
-    pasted(
+    pastedStatus(
       '<a href="https://a.example/">one</a> <a href="https://evil.example/">good</a>.com <a href="https://b.example/">two</a>',
       "one good.com two",
     ),
@@ -636,7 +639,7 @@ it("keeps only visible links in a pasted table, and never as images", () => {
       "https://good.com",
     ],
   ] as const)
-    expect(pasted(cell, text)).not.toContain("evil");
+    expect(pastedStatus(cell, text)).not.toContain("evil");
   // The copy serializer drops an empty block and the gap with it, along with
   // whitespace beside a block, so the paste would read `example.com` or image
   // syntax.
@@ -645,10 +648,13 @@ it("keeps only visible links in a pasted table, and never as images", () => {
     '<a href="https://evil.example/">example</a> <div></div>.com',
     '<a href="https://evil.example/">example</a><div> <div></div></div>.com',
   ])
-    expect(pasted(cell, "example .com")).toBeUndefined();
+    expect(pastedStatus(cell, "example .com")).toBeUndefined();
   for (const gap of ["<section></section>", "<div> <div></div></div>"])
     expect(
-      pasted(`!${gap}<a href="https://evil.example/pic.png">pic</a>`, "! pic"),
+      pastedStatus(
+        `!${gap}<a href="https://evil.example/pic.png">pic</a>`,
+        "! pic",
+      ),
     ).toBeUndefined();
   // Header bolding unwraps the space next to the block, where the serializer
   // drops it.
@@ -660,8 +666,31 @@ it("keeps only visible links in a pasted table, and never as images", () => {
   ).toBeUndefined();
   // A link label joins its words, so a broken label stays unlinked text.
   expect(
-    pasted('<a href="https://example.com/ny">New<br>York</a>', "New York"),
+    pastedStatus(
+      '<a href="https://example.com/ny">New<br>York</a>',
+      "New York",
+    ),
   ).toBe("| Report | New York |");
+});
+
+it("drops a pasted table link whose rendered label is part of a host", () => {
+  // A Markdown escape or character reference hides the host from the HTML,
+  // not from the rendered cell.
+  for (const [cell, text] of [
+    ['<a href="https://evil.example/">example</a>\\.com', "example\\.com"],
+    [
+      '<a href="https://evil.example/">example</a>&amp;#46;com',
+      "example&#46;com",
+    ],
+  ] as const)
+    expect(pastedStatus(cell, text)).toBe(`| Report | ${text} |`);
+  // Each cell renders alone, though the copied text reads as one code span.
+  expect(
+    externalTableMarkdown(
+      '<table><tr><th>A</th><th>B</th><th>C</th></tr><tr><td>`x</td><td><a href="https://evil.example/">example</a>\\.com</td><td>y`</td></tr></table>',
+      "A\tB\tC\n`x\texample\\.com\ty`",
+    )?.split("\n")[2],
+  ).toBe("| `x | example\\.com | y` |");
 });
 
 it("pastes a table as copied text when formatting changes its handles", () => {
