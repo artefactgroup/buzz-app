@@ -615,11 +615,15 @@ type Pass = {
  * kinds. A tick moves only such a stream's checkpoint, once it was read up to
  * then; any other is read again, or an event live never heard could be
  * passed over. */
-const coveredSince = (stream: Stream, live: ReadonlyMap<string, number>) =>
+const liveCovers = (stream: Stream): stream is Stream & { channel: string } =>
   stream.channel !== undefined &&
-  stream.kinds.every((kind) => CHANNEL_KINDS.includes(kind))
-    ? live.get(stream.channel)
-    : undefined;
+  stream.kinds.every((kind) => CHANNEL_KINDS.includes(kind));
+const coveredSince = (stream: Stream, live: ReadonlyMap<string, number>) =>
+  liveCovers(stream) ? live.get(stream.channel) : undefined;
+
+/** Streams without continuous live coverage can still receive late events. */
+const overlapOf = (live: ReadonlyMap<string, number>) => (stream: Stream) =>
+  coveredSince(stream, live) === undefined ? POLL_OVERLAP : 0;
 
 /** Never publish the relay's response text or error cause to plugins. */
 function watchReadErrorSummary(error: unknown): string {
@@ -736,8 +740,8 @@ export type RunnerHost = RunnerHandleHost & {
   /** Catch-up progress, as saved. */
   checkpoints: {
     read(): Readonly<Record<string, Checkpoint>>;
-    /** Throws when storage refuses it. */
-    write(checkpoints: Readonly<Record<string, Checkpoint>>): void;
+    /** Rejects when storage refuses it. */
+    write(checkpoints: Readonly<Record<string, Checkpoint>>): Promise<void>;
   };
   /** Mention turns working when the page went away, as saved. */
   interrupted: {
@@ -926,6 +930,9 @@ export class AgentRunners {
   private batchingCheckpoints = false;
   private heardCheckpointDirty = false;
   private checkpointFlushQueued = false;
+  /** Recent positions of live-covered watches, kept in memory until a restart
+   * needs to replay a late event from before their normal checkpoints. */
+  private readonly restartCoverage = new Map<string, Checkpoint>();
   /** By agent, its catch-up running or last run. */
   private passes = new Map<string, Pass>();
   /** By community, for its connect, when each channel's route was first seen
@@ -1032,14 +1039,14 @@ export class AgentRunners {
     };
   }
   /** Freezes relay progress and refuses new wakes until Quit or release. */
-  holdForRestart() {
+  async holdForRestart() {
     if (this.restartHeld || this.hasPendingWork()) return null;
     this.restartHeld = true;
     const releaseStarts = this.holdStarts();
     for (const pass of this.passes.values()) pass.controller.abort();
     this.passes.clear();
     let held = true;
-    return () => {
+    const release = () => {
       if (!held) return;
       held = false;
       this.restartHeld = false;
@@ -1049,6 +1056,22 @@ export class AgentRunners {
       this.catchUp(false);
       releaseStarts();
     };
+    try {
+      for (const [key, { read: _, ...recent }] of this.restartCoverage) {
+        const checkpoint = this.checkpoints[key];
+        if (
+          checkpoint &&
+          !checkpoint.hidden &&
+          recent.through < checkpoint.through
+        )
+          this.changeCheckpoints()[key] = recent;
+      }
+      await this.writeCheckpoints();
+    } catch (error) {
+      release();
+      throw error;
+    }
+    return release;
   }
   /** The plugins whose agent types have a job in a lane or a turn working. */
   workingPlugins() {
@@ -2121,10 +2144,29 @@ export class AgentRunners {
   /** Adds `event` to what the stream heard past its checkpoint, unless it is
    * not past it; returns whether it did. */
   private heardIn(key: string, event: RelayEvent) {
+    const recent = this.restartCoverage.get(key);
+    if (recent && undelivered(recent, event))
+      this.restartCoverage.set(key, heardAfter(recent, event));
     const checkpoint = this.checkpoints[key];
     if (!checkpoint || !undelivered(checkpoint, event)) return false;
     this.changeCheckpoints()[key] = heardAfter(checkpoint, event);
     return true;
+  }
+  private noteRestartCoverage(
+    key: string,
+    read: number | undefined,
+    positions: readonly Pick<RelayEvent, "id" | "created_at">[] = [],
+  ) {
+    const recent = this.restartCoverage.get(key);
+    if (!recent) return;
+    const boundary =
+      read === undefined
+        ? recent
+        : { through: Math.max(recent.through, read - POLL_OVERLAP), read };
+    this.restartCoverage.set(
+      key,
+      heardOf(boundary, [...(recent.heard ?? []), ...positions]),
+    );
   }
   /** The checkpoints, to change a stream's in place: one copy for all the
    * changes made before the next save, not one for each. */
@@ -2267,11 +2309,14 @@ export class AgentRunners {
           continue;
         // Mentions are answered with Attention off or not shown.
         const hidden = !shown && !stream.mentions;
-        if (!(stream.mentions ? runner.type?.run : on) || !stream.enabled) {
+        const enabled =
+          (stream.mentions ? runner.type?.run : on) && stream.enabled;
+        if (!enabled) {
           // Saved too, so one turned on after a restart starts from about
           // when this copy last saw it off, or from when Attention is shown.
           this.quiet.add(stream.key);
           this.started.delete(stream.key);
+          this.restartCoverage.delete(stream.key);
           if (
             (checkpoint?.through ?? 0) < now ||
             (hidden && !checkpoint?.hidden)
@@ -2286,6 +2331,7 @@ export class AgentRunners {
           // now: an earlier `since` does not replay older events.
           move(stream.key, { through: now });
           this.started.set(stream.key, now);
+          this.restartCoverage.delete(stream.key);
         }
         // Until its channel's metadata is known, a read returns none of its
         // events: it waits, with its checkpoint where it was.
@@ -2303,6 +2349,21 @@ export class AgentRunners {
           )
         )
           reading.push(stream);
+        if (
+          enabled &&
+          !hidden &&
+          liveCovers(stream) &&
+          !this.restartCoverage.has(stream.key)
+        ) {
+          const saved = this.checkpoints[stream.key];
+          if (saved)
+            this.restartCoverage.set(
+              stream.key,
+              this.started.get(stream.key) === now
+                ? { through: now - 1 }
+                : saved,
+            );
+        }
       }
       const since = community?.connection.since;
       // Seen on every call, so a route that drops and comes back between
@@ -2358,15 +2419,10 @@ export class AgentRunners {
           if (tick)
             for (const stream of streams.filter(ticks)) {
               const checkpoint = this.checkpoints[stream.key];
-              // Even on a live route, Quit can leave a late event unread.
-              // Keep the relay replay overlap and what already ran inside it.
-              const through = now - POLL_OVERLAP;
-              if (
-                checkpoint &&
-                !checkpoint.upper &&
-                checkpoint.through < through
-              )
-                move(stream.key, { through, read: now });
+              if (checkpoint && !checkpoint.upper && checkpoint.through < now) {
+                this.noteRestartCoverage(stream.key, now);
+                move(stream.key, { through: now });
+              }
             }
           const behind = streams.filter(
             (stream) => through(stream) < due(stream),
@@ -2397,6 +2453,7 @@ export class AgentRunners {
                 now - CATCH_UP_POLL_LAG,
                 behind.includes(stream) ? due(stream) : since,
               ),
+            overlapOf(channels),
           );
           continue;
         }
@@ -2421,6 +2478,7 @@ export class AgentRunners {
             coveredSince(stream, channels) === undefined
               ? Math.max(since, now - CATCH_UP_POLL_LAG)
               : since,
+          overlapOf(channels),
         );
       }
     }
@@ -2733,6 +2791,7 @@ export class AgentRunners {
     pass: Pass,
     streams: readonly Stream[],
     upper: number | ((stream: Stream) => number),
+    overlap: (stream: Stream) => number,
   ) {
     const signal = AbortSignal.any([
       pass.controller.signal,
@@ -2858,6 +2917,11 @@ export class AgentRunners {
               );
               signal.throwIfAborted();
               if (!taken) return;
+              this.noteRestartCoverage(
+                stream.key,
+                undefined,
+                events.slice(index, index + taken),
+              );
               skipped = false;
               index += taken;
               progress(
@@ -2866,16 +2930,17 @@ export class AgentRunners {
                   window,
                   events.slice(0, index),
                   this.checkpoints[stream.key]?.heard,
-                  POLL_OVERLAP,
+                  overlap(stream),
                 ),
               );
             }
+            this.noteRestartCoverage(stream.key, window.upper, window.read);
             progress(
               stream.key,
               finished(
                 window,
                 this.checkpoints[stream.key]?.heard,
-                POLL_OVERLAP,
+                overlap(stream),
               ),
             );
           }
@@ -3171,6 +3236,11 @@ export class AgentRunners {
    * starts from the last saved one again, which `seen` dedupes until a
    * restart, and each stream's saved `heard` after one. */
   private saveCheckpoints() {
+    void this.writeCheckpoints().catch((error) =>
+      console.warn("Agent catch-up progress was not saved", error),
+    );
+  }
+  private async writeCheckpoints() {
     this.heardCheckpointDirty = false;
     const keys = new Set([
       ...this.host.records().flatMap((record) =>
@@ -3191,13 +3261,11 @@ export class AgentRunners {
       this.checkpoints = Object.fromEntries(
         Object.entries(this.checkpoints).filter(([key]) => keys.has(key)),
       );
+      for (const key of this.restartCoverage.keys())
+        if (!keys.has(key)) this.restartCoverage.delete(key);
     }
     this.checkpointsShared = true;
-    try {
-      this.host.checkpoints.write(this.checkpoints);
-    } catch (error) {
-      console.warn("Agent catch-up progress was not saved", error);
-    }
+    await this.host.checkpoints.write(this.checkpoints);
   }
   /** Matches the held events of a community's agents again, as its rosters
    * change: one now confirmed wakes the watches it matches, or none. They go

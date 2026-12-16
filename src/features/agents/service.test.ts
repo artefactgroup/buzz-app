@@ -118,7 +118,6 @@ import {
 } from "../decisions/service";
 import {
   CATCH_UP_PREFIX,
-  POLL_OVERLAP,
   MENTIONS,
   PRIVATE_MENTIONS,
   readCheckpoints,
@@ -13204,9 +13203,8 @@ it.each([false, true])(
         await settle();
       }
       vi.setSystemTime((start + 60) * 1000);
-      const earlier = posted("first", start + 10);
       history.push(
-        earlier,
+        posted("first", start + 10),
         eventDto(
           message(author, channel, "second", start + 20, [["t", "second"]]),
         ),
@@ -13215,8 +13213,8 @@ it.each([false, true])(
       if (atCapacity) {
         await vi.waitFor(() =>
           expect(
-            watchCheckpoints(storage).some(({ heard }) =>
-              heard?.some(({ id }) => id === earlier.id),
+            Object.values(readCheckpoints(storage)).some(
+              ({ after }) => after?.created_at === start + 10,
             ),
           ).toBe(true),
         );
@@ -13292,18 +13290,18 @@ it("catches a kind 9 watch up on what it missed, oldest first in batches, and no
     });
     expect(reads[5]).toMatchObject({ until: start + 100 });
     first.connect(false);
-    // A late relay event can arrive inside the window it already read.
+    // Started again a minute later, it reads only what came after.
     vi.setSystemTime((start + 260) * 1000);
     const second = await setup({
       storage,
       identities: [echo],
-      history: [...first.history, posted("late", start + 150)],
+      history: [...first.history, posted("late", start + 230)],
     });
     await vi.waitFor(() => expect(second.run).toHaveBeenCalledTimes(1));
     await settle();
     expect(heard(second.run)).toEqual(["late"]);
     expect(catchUpReads(second.session)[0]).toMatchObject({
-      since: start + 1,
+      since: start + 201,
       until: start + 260,
     });
   } finally {
@@ -16308,32 +16306,32 @@ it.each(["relaunch", "cancel"])(
       attention: { ...chat, "watch/channel": null },
     });
     // Let the named watch's live route cover a tick before admission.
-    await vi.advanceTimersByTimeAsync(60_000);
-    const sameSecond = nowSeconds();
-    const prior = posted("already heard", sameSecond);
+    await vi.advanceTimersByTimeAsync(30_000);
+    const sentAt = nowSeconds();
+    const prior = posted("already heard", sentAt);
     first.emit({ channelId: channel, events: [prior] });
-    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(30_000);
     expect(heard(first.run)).toEqual(["already heard"]);
+    const watch = streamKey(bot, "watch/chat", channel);
+    expect(readCheckpoints(open())[watch]).toEqual({ through: nowSeconds() });
 
     const release = await agentRestartControls(first.service).holdForRestart();
     assert.exists(release);
     const saved = readCheckpoints(open());
+    expect(saved[watch]?.through).toBeLessThan(sentAt);
+    expect(saved[watch]?.heard).toContainEqual({
+      id: prior.id,
+      created_at: sentAt,
+    });
     const wake = { channel, topLevel: true, text: "plugin request" } as const;
     expect(() => first.plugin.agents.wake(bot, wake)).toThrow(/busy/);
     await expect(
       first.plugin.agents.wake(bot, wake, { current: () => true }),
     ).resolves.toMatchObject({ status: "dropped" });
-    const tagged = ownerMessage(channel, "late mention", sameSecond, [
-      ["p", bot],
-    ]);
-    const watched = posted("late watch", sameSecond);
+    const tagged = ownerMessage(channel, "late mention", sentAt, [["p", bot]]);
+    const watched = posted("late watch", sentAt);
     // The relay can store a frame that never made it onto the live route.
-    first.history.push(
-      prior,
-      tagged,
-      watched,
-      posted("relay only", sameSecond),
-    );
+    first.history.push(prior, tagged, watched, posted("relay only", sentAt));
     first.emit({ channelId: channel, events: [tagged, watched] });
     await vi.advanceTimersByTimeAsync(60_000);
     expect(heard(first.run)).toEqual(["already heard"]);
@@ -17182,7 +17180,7 @@ it("reads what a route missed while it was down, though it comes back between re
     const chats = Object.entries(readCheckpoints(storage)).filter(([key]) =>
       key.includes("watch/chat"),
     );
-    expect(chats.map(([, { read }]) => (read ?? 0) >= now + 8)).toEqual([true]);
+    expect(chats.map(([, { through }]) => through >= now + 8)).toEqual([true]);
     // Reading the stream that came back up to now does not take the others
     // past their lag behind now.
     expect(notes.length).toBeGreaterThan(0);
@@ -17232,12 +17230,12 @@ describe("catch-up lane capacity", () => {
       history.push(...events);
       recover();
       // Nine turns are handed on, the last at the end of its 576th event.
-      const lastQueued = events[575]?.id;
+      const progress = () =>
+        watchCheckpoints(storage).map(
+          ({ through, after }) => after?.created_at ?? through,
+        )[0] ?? 0;
       await vi.waitFor(() =>
-        expect(watchCheckpoints(storage)[0]?.heard).toContainEqual({
-          id: lastQueued,
-          created_at: now + 576,
-        }),
+        expect(progress()).toBeGreaterThanOrEqual(now + 576),
       );
       expect(caught).toHaveLength(1);
       release();
@@ -33642,8 +33640,6 @@ it("moves the progress of every stream of an agent with many watches on a tick w
       Object.values(watchCheckpoints(storage)).map(({ through }) => through);
     await vi.advanceTimersByTimeAsync(5_000);
     await vi.advanceTimersByTimeAsync(5_000);
-    // Live coverage keeps a replay overlap open for a late event.
-    vi.setSystemTime(Date.now() + POLL_OVERLAP * 1_000);
     const first = through();
     expect(first).toHaveLength(channels.length);
     await vi.advanceTimersByTimeAsync(5_000);

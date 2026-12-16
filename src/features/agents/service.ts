@@ -1511,15 +1511,18 @@ export class AgentsService extends Service implements Agents {
       checkpoints: {
         read: () => (savedProgress = readCheckpoints(this.storage)),
         write: (checkpoints) => {
-          void writeCheckpoints(this.storage, checkpoints, savedProgress).catch(
-            (error) => {
-              console.warn("Agent catch-up progress was not saved", error);
-              // The copy went back to what is saved: the next save compares
-              // with that.
-              savedProgress = readCheckpoints(this.storage);
-            },
+          const saving = writeCheckpoints(
+            this.storage,
+            checkpoints,
+            savedProgress,
           );
           savedProgress = checkpoints;
+          return saving.catch((error) => {
+            // A newer write may already own this copy's progress.
+            if (savedProgress === checkpoints)
+              savedProgress = readCheckpoints(this.storage);
+            throw error;
+          });
         },
       },
       interrupted: {
@@ -3516,7 +3519,7 @@ export class AgentsService extends Service implements Agents {
   /** Reserves an idle restart and saves the relay replay boundary before Quit.
    * Call the returned release if the restart is canceled or fails. */
   async #holdForRestart() {
-    const release = runnersOf(this).holdForRestart();
+    const release = await runnersOf(this).holdForRestart();
     if (!release) return null;
     try {
       await this.mentionListeners.prepareRestart();
