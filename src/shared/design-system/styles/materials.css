@@ -83,26 +83,6 @@
   }
 }
 
-/* A scroller inside rounded corners keeps its scrollbar clear of them:
-   transparent borders stop the scrollport --scroll-inset short of the edge,
-   and the padding shrinks to match, so content stays --scroll-edge from it. */
-@utility scroll-inset {
-  border-block: var(--scroll-inset) solid transparent;
-  padding-block: calc(var(--scroll-edge) - var(--scroll-inset));
-
-  @media (forced-colors: active) {
-    border-block-color: Canvas;
-  }
-}
-@utility scroll-inset-bottom {
-  border-bottom: var(--scroll-inset) solid transparent;
-  padding-bottom: calc(var(--scroll-edge) - var(--scroll-inset));
-
-  @media (forced-colors: active) {
-    border-bottom-color: Canvas;
-  }
-}
-
 /*
  * Interactive glass: the material plus its hover, for a glass surface you can
  * click. Separate utilities rather than a `:hover` inside the two above,
@@ -267,5 +247,25 @@
   @media (prefers-reduced-transparency: reduce), (forced-colors: active) {
     background: var(--surface-popover);
     backdrop-filter: none;
+  }
+}
+
+/* A scroller inside rounded corners keeps its scrollbar clear of them:
+   transparent borders stop the scrollport --scroll-inset short of the edge,
+   and the padding shrinks to match, so content stays --scroll-edge from it. */
+@utility scroll-inset {
+  border-block: var(--scroll-inset) solid transparent;
+  padding-block: calc(var(--scroll-edge) - var(--scroll-inset));
+
+  @media (forced-colors: active) {
+    border-block-color: Canvas;
+  }
+}
+@utility scroll-inset-bottom {
+  border-bottom: var(--scroll-inset) solid transparent;
+  padding-bottom: calc(var(--scroll-edge) - var(--scroll-inset));
+
+  @media (forced-colors: active) {
+    border-bottom-color: Canvas;
   }
 }
