@@ -5,10 +5,12 @@ import type { RegisteredPanel } from "../../features/panels/service";
 
 export function PanelLaunchers({
   panels,
+  covered,
   selected,
   launch,
 }: {
   panels: readonly RegisteredPanel[];
+  covered: boolean;
   selected: RegisteredPanel | undefined;
   launch(panel: RegisteredPanel, trigger: HTMLButtonElement): void;
 }) {
@@ -27,6 +29,7 @@ export function PanelLaunchers({
           type="button"
           key={`${panel.key}:${panel.revision}`}
           variant="chrome"
+          hidden={covered}
           aria-label={panel.title}
           title={panel.title}
           aria-expanded={panel === selected}

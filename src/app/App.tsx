@@ -1178,11 +1178,8 @@ function ConnectedAppContent({ services }: { services: AppServices }) {
               <UpdateAction updates={services.updates} />
               <PluginUpdateAction />
               <PanelLaunchers
-                panels={
-                  pluginsPage && companionPageKey
-                    ? launcher.available.filter((panel) => panel.toolbar)
-                    : launcher.available
-                }
+                panels={launcher.available}
+                covered={pluginsPage && !!companionPageKey}
                 selected={selectedPanel}
                 launch={launcher.launch}
               />

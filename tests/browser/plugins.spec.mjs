@@ -105,6 +105,9 @@ test("the launched card works with an empty Channels roster", async ({
     "aria-expanded",
     "true",
   );
+  await button(page, "Close Companion fixture panel").click();
+  await expect(companionLauncher(page, "Companion fixture")).toBeFocused();
+  await companionLauncher(page, "Companion fixture").click();
   await button(page, "Notes").click();
   await expect(card(page, "Notes")).toHaveCount(1);
   await expect(card(page, "Companion fixture")).toHaveCount(0);
