@@ -628,6 +628,8 @@ it("keeps only visible links in a pasted table, and never as images", () => {
     ],
     ['<a href="https://evil.example/">good.com</a>', "good.com"],
     ['<a href="https://evil.example/">good</a>.com', "good.com"],
+    // A break parts words, so the host is read across it as the paste shows it.
+    ['<a href="https://evil.example/">good</a>.com<br>today', "good.com today"],
     ['www.<a href="https://evil.example/">good</a>.com/x', "www.good.com/x"],
     [
       'https://<a href="https://evil.example/">good.com</a>',
@@ -651,6 +653,8 @@ it("pastes a table as copied text when formatting splits a handle", () => {
     ["@Robin<b>-a</b>", "@Robin-a"],
     // The bold @Robin would otherwise stand in for the split @Robinson.
     ["@Robin<b>son</b> <b>@Robin</b>", "@Robinson @Robin"],
+    // Italics write `_Ask @Robin_`, whose closing underscore joins the name.
+    ["<em>Ask @Robin</em>", "Ask @Robin"],
   ] as const)
     expect(externalTableMarkdown(html(cell), plain(text))).toBeUndefined();
   expect(

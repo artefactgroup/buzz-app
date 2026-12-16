@@ -829,12 +829,18 @@ export function externalTableMarkdown(
 ): string | undefined {
   const copied = plain ? copiedTable(html, plain, maxLength) : undefined;
   if (!copied || splitsHandle(copied.table)) return;
-  const { table, rows } = copied;
+  const { table, rows, fields } = copied;
   keepOnlyWebLinks(table);
   emboldenHeaders(rows);
   const cells = rows.map((row) =>
     row.map((cell) => (cell ? tableCellMarkdown(cell) : "")),
   );
+  if (
+    !cells.every((row, r) =>
+      row.every((cell, i) => keepsHandles(cell, fields[r]?.[i])),
+    )
+  )
+    return;
   const line = (row: string[]) => `| ${row.join(" | ")} |`;
   const [header = [], ...records] = cells;
   return [
@@ -853,8 +859,9 @@ function copiedTable(html: string, plain: string, maxLength: number) {
   const rows = table && !nested.length ? gfmRows(table) : undefined;
   if (!table || !rows) return;
   if (leastSourceLength(rows, plain) > maxLength) return;
-  return showsOnlyPlainCells(body, rows, tsvRows(plain))
-    ? { table, rows }
+  const fields = tsvRows(plain);
+  return showsOnlyPlainCells(body, rows, fields)
+    ? { table, rows, fields }
     : undefined;
 }
 
@@ -927,6 +934,15 @@ function showsOnlyPlainCells(
 /** A cell's text as the paste will show it: the copy serializer parts words
  * on both sides of a block and at a break. */
 function cellText(cell: Element): string {
+  return shownText(cell).replace(/\s+/g, " ").trim();
+}
+
+/** A cell's text with a space wherever the copy serializer parts words, each
+ * element visited at the offset where it starts. */
+function shownText(
+  cell: Element,
+  visit?: (node: Node, offset: number) => void,
+): string {
   let text = "";
   const open: Node[] = [];
   const walker = cell.ownerDocument.createTreeWalker(
@@ -939,12 +955,13 @@ function cellText(cell: Element): string {
       text += " ";
     }
     if (node instanceof Text) text += node.data;
-    else if (partsWords(node)) {
+    else visit?.(node, text.length);
+    if (partsWords(node)) {
       text += " ";
       open.push(node);
     }
   }
-  return text.replace(/\s+/g, " ").trim();
+  return text;
 }
 
 function partsWords(node: Node): boolean {
@@ -991,6 +1008,18 @@ function splitsHandle(table: Element): boolean {
   return false;
 }
 
+/** Each handle in a cell's source names one the copied field does, in order.
+ * Formatting can hide a handle, as `**@Robin**` does, but must never rename
+ * one, as the closing `_` of `_Ask @Robin_` would. */
+function keepsHandles(markdown: string, field = ""): boolean {
+  const copied = pastedHandles(field).map(({ name }) => name);
+  let next = 0;
+  return pastedHandles(markdown).every(({ name }) => {
+    next = copied.indexOf(name, next) + 1;
+    return next > 0;
+  });
+}
+
 const endsInHandle = /(?:^|[\s([{])@[\p{L}\p{M}\p{N}_.-]*$/u;
 const extendsHandle = /^[\p{L}\p{M}\p{N}_@/[.-]/u;
 
@@ -1028,45 +1057,27 @@ type CellLink = { link: Element; href: string; label: string; start: number };
  * visible on one line, since a link label joins its words; not a URL or host,
  * alone or with the cell text around it, that could name another site; and
  * not right after `!`, which would make it Markdown image syntax. The cell's
- * text is scanned once, however many links it has. */
+ * text is read with its breaks, as the paste shows it, and scanned once,
+ * however many links it has. */
 function honestLinks(cell: Element): CellLink[] {
-  const links = safeLinks(cell).filter(({ link, label }) => {
+  const safe: CellLink[] = [];
+  const text = shownText(cell, (link, start) => {
+    const href =
+      link instanceof HTMLAnchorElement &&
+      safeLinkUrl(link.getAttribute("href") ?? "");
+    if (href) safe.push({ link, href, label: link.textContent ?? "", start });
+  });
+  const links = safe.filter(({ link, label }) => {
     if (!/[^\s\p{Cf}\u2800]/u.test(label)) return false;
     if ([...link.querySelectorAll("*")].some(partsWords)) return false;
     return !linkedSpans(label).length;
   });
   if (!links.length) return [];
-  const text = cell.textContent ?? "";
   const linked = linkedBefore(text);
   return links.filter(({ label, start }) => {
     const end = start + label.length;
     return text[start - 1] !== "!" && linked[end] === linked[start];
   });
-}
-
-/** The cell's links with safe web targets, by where each label starts in the
- * cell's text. */
-function safeLinks(cell: Element): CellLink[] {
-  const links: CellLink[] = [];
-  let offset = 0;
-  const walker = cell.ownerDocument.createTreeWalker(
-    cell,
-    NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT,
-  );
-  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-    if (node instanceof Text) offset += node.data.length;
-    else if (node instanceof Element && node.tagName === "A") {
-      const href = safeLinkUrl(node.getAttribute("href") ?? "");
-      if (href)
-        links.push({
-          link: node,
-          href,
-          label: node.textContent ?? "",
-          start: offset,
-        });
-    }
-  }
-  return links;
 }
 
 /** How many characters before each offset of `text` read as a URL, a
