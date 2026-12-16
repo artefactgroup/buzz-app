@@ -358,6 +358,8 @@ export function createUpdates(
       });
       await current.install();
       update = null;
+      // A disposed owner can't restart, so the hold goes back in `finally`.
+      if (disposed) return;
       installed = current.version;
       reserved = false;
       setStatus({
@@ -692,6 +694,9 @@ export function createUpdates(
       revision++;
       clearInterval(interval);
       void closeUpdate();
+      // No restart follows an install that waits for one.
+      if (installed) void platform.releaseRestart?.().catch(() => {});
+      installed = null;
     },
   };
 }

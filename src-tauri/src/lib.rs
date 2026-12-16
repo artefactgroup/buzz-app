@@ -803,11 +803,11 @@ async fn update_restart<R: tauri::Runtime>(app: tauri::AppHandle<R>) -> Result<(
 /// start until it restarts or calls this off with [`update_release_restart`].
 #[tauri::command]
 fn update_reserve_restart(terminals: tauri::State<'_, Terminals>) -> bool {
-    terminals.stop_admission_if_idle()
+    terminals.reserve_update_restart()
 }
 #[tauri::command]
 fn update_release_restart(terminals: tauri::State<'_, Terminals>) {
-    terminals.resume_admission();
+    terminals.release_update_restart();
 }
 fn commands<R: tauri::Runtime>() -> impl Fn(tauri::ipc::Invoke<R>) -> bool + Send + Sync + 'static {
     tauri::generate_handler![
@@ -1575,6 +1575,7 @@ pub fn run() {
                 webview.state::<federated_identity::socket::Sockets>().clear();
                 webview.state::<federated_identity::FederatedIdentity>().clear_discoveries();
                 webview.state::<HostProcesses>().stop_all();
+                webview.state::<Terminals>().page_load();
                 webview.state::<managed::ManagedLocks>().page_load();
                 webview.state::<agent_env::AgentEnvs>().page_load();
                 webview.state::<HostMcpServers>().stop_all();

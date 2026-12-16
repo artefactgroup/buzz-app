@@ -227,3 +227,43 @@ it("releases the hold when the install fails", async () => {
   expect(agentHolds).toBe(0);
   expect(platform.relaunch).not.toHaveBeenCalled();
 });
+
+it("releases both holds when the page's updates close during the install", async () => {
+  let finish = () => {};
+  install.mockImplementationOnce(
+    () => new Promise<void>((resolve) => (finish = resolve)),
+  );
+  await launch("beta", ["beta"]);
+  await vi.waitFor(() => expect(install).toHaveBeenCalledOnce());
+  automatic?.dispose();
+  updates?.dispose();
+
+  finish();
+  await vi.waitFor(() =>
+    expect(platform.releaseRestart).toHaveBeenCalledOnce(),
+  );
+  expect(agentHolds).toBe(0);
+  await tick();
+  expect(platform.relaunch).not.toHaveBeenCalled();
+});
+
+it("releases the terminal hold when the page's updates close while the restart waits", async () => {
+  install.mockImplementationOnce(async () => {
+    busy = true;
+  });
+  await launch("beta", ["beta"]);
+  await vi.waitFor(() =>
+    expect(updates?.snapshot()).toMatchObject({ step: "restarting" }),
+  );
+  expect(platform.releaseRestart).not.toHaveBeenCalled();
+
+  automatic?.dispose();
+  updates?.dispose();
+  await vi.waitFor(() =>
+    expect(platform.releaseRestart).toHaveBeenCalledOnce(),
+  );
+  busy = false;
+  await tick();
+  expect(platform.relaunch).not.toHaveBeenCalled();
+  expect(install).toHaveBeenCalledOnce();
+});
