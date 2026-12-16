@@ -4858,7 +4858,6 @@ export function createRelaySession(
                       : "channel",
                 muted: muted.has(channel.id),
                 name: channel.name,
-                quietAgents: !!quietAgents?.names(channel.id),
               }));
           },
           subscribeMembers: (listener) =>
@@ -4883,6 +4882,12 @@ export function createRelaySession(
                   subscribeBadgeGates: gates.subscribe,
                 };
               })()
+            : {}),
+          ...(quietAgents
+            ? {
+                quietAgents: (channelId: string, rootId?: string) =>
+                  Boolean(quietAgents.match(channelId, rootId)),
+              }
             : {}),
           otherDeviceRead: (channelId, rootId) =>
             reads.hasRemoteOnlyFrontier(channelId, rootId),

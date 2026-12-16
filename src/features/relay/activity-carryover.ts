@@ -65,26 +65,53 @@ const storesAny = (state: ReadState) =>
 type Listed = Readonly<{
   id: string;
   dm: boolean;
-  row: ActivityRow;
+  /** The cached relay row if present; absent for channels past the row cap or
+   * not yet listed, which still carry NIP-RS unreads and listed threads. */
+  row: ActivityRow | undefined;
   /** The threads the relay lists in this channel. */
   threads: readonly ActivityRow[];
   snapshot: UnreadSnapshot;
 }>;
 
-/** The channels the relay lists, each with its row, listed threads and
- * NIP-RS's evidence. */
+/** Every member channel (plus any channel with cached relay threads), paired
+ * with its optional cached relay row, listed threads and NIP-RS evidence. */
 function listedEvidence(source: CarryoverSource, store: ActivityStore) {
   const rows = store.snapshot().rows;
   const threads = new Map<string, ActivityRow[]>();
-  for (const row of rows.values())
-    if (row.kind === "thread")
-      threads.set(row.channelId, [...(threads.get(row.channelId) ?? []), row]);
-  return source.channels().flatMap(({ id, dm }): Listed[] => {
-    const row = conversationRow(rows, id);
-    if (!row) return [];
-    const snapshot = source.base.snapshot({ kind: "channel", channelId: id });
-    return [{ id, dm, row, threads: threads.get(id) ?? [], snapshot }];
-  });
+  for (const row of rows.values()) {
+    if (row.kind !== "thread") continue;
+    let list = threads.get(row.channelId);
+    if (!list) {
+      list = [];
+      threads.set(row.channelId, list);
+    }
+    list.push(row);
+  }
+  const seen = new Set<string>();
+  const listed: Listed[] = [];
+  for (const { id, dm } of source.channels()) {
+    seen.add(id);
+    listed.push({
+      id,
+      dm,
+      row: conversationRow(rows, id),
+      threads: threads.get(id) ?? [],
+      snapshot: source.base.snapshot({ kind: "channel", channelId: id }),
+    });
+  }
+  // Evaluate retained relay threads independently even if their parent channel
+  // is absent from `source.channels()` or was evicted past the row cap.
+  for (const [channelId, channelThreads] of threads) {
+    if (seen.has(channelId)) continue;
+    listed.push({
+      id: channelId,
+      dm: false,
+      row: conversationRow(rows, channelId),
+      threads: channelThreads,
+      snapshot: source.base.snapshot({ kind: "channel", channelId }),
+    });
+  }
+  return listed;
 }
 
 /** What the evidence shows for this channel is all there is to know: it is
@@ -108,13 +135,16 @@ const newest = (...times: (number | undefined)[]) => {
 
 /** Whether a row's preview, its newest message, is unread under NIP-RS: it is
  * someone else's and newer than every read position `readThrough` finds for
- * it. Undefined for a row with no preview. */
+ * it. False for an empty row with no preview (no message can be unread);
+ * undefined when no relay row is cached. */
 function previewUnread(
   source: CarryoverSource,
-  { preview }: ActivityRow,
+  row: ActivityRow | undefined,
   readThrough: (messageId: string) => number | undefined,
 ) {
-  if (!preview) return undefined;
+  if (!row) return undefined;
+  const { preview } = row;
+  if (!preview) return false;
   if (preview.pubkey === source.viewer) return false;
   const through = readThrough(preview.id);
   return through === undefined || preview.createdAt > through;
@@ -242,20 +272,23 @@ export function carryIntents(
     const timeline = decided
       ? channelStored(state, channelId) &&
         carryRowUnread(channel.snapshot, channel.dm, muted.has(channelId))
-      : timelineVerdict(source, state, channel, muted) !== false;
+      : timelineVerdict(source, state, channel, muted) === true;
     const rowThreads = decided
       ? []
       : threadVerdicts(source, state, channel)
-          .filter(({ unread }) => unread !== false)
+          .filter(({ unread }) => unread === true)
           .map(({ row }) => row.id);
+    const carriedThreads = new Set<string>([
+      ...unreadThreads(source.base, channelId)
+        .map(({ rootId }) => rootId)
+        .filter((rootId) => threadStored(state, channelId, rootId)),
+      ...rowThreads,
+    ]);
     return [
       ...(timeline ? [carryUnread({ channelId })] : []),
-      ...[
-        ...unreadThreads(source.base, channelId)
-          .map(({ rootId }) => rootId)
-          .filter((rootId) => threadStored(state, channelId, rootId)),
-        ...rowThreads,
-      ].map((rootId) => carryUnread({ channelId, rootId })),
+      ...[...carriedThreads].map((rootId) =>
+        carryUnread({ channelId, rootId }),
+      ),
     ];
   });
 }
@@ -276,45 +309,62 @@ const threadStored = (state: ReadState, channelId: string, rootId: string) =>
 
 type SetState = Extract<ReadIntent, { type: "set_state" }>;
 
-/** `set_state` muted for each conversation the relay lists, other than a
- * thread, that sidebar preferences mute and its row does not. Never default:
- * a mute the relay holds that preferences lack was set elsewhere and the move
- * must not undo it. */
+/** `set_state` muted for every channel in sidebar `muted` preferences unless a
+ * cached relay row already shows it muted, so channels past the 5,000-row cap
+ * or still loading are moved too. Never sends `default`: a mute the relay
+ * holds that preferences lack was set elsewhere and the move must not undo it. */
 export function muteIntents(
   muted: ReadonlySet<string>,
   store: ActivityStore,
 ): SetState[] {
-  return [...store.snapshot().rows.values()]
-    .filter((row) => row.kind !== "thread" && muted.has(row.channelId))
-    .filter((row) => !row.muted)
-    .map((row) => ({
+  const rows = store.snapshot().rows;
+  const intents: SetState[] = [];
+  for (const channelId of muted) {
+    const row = conversationRow(rows, channelId);
+    if (row?.muted) continue;
+    intents.push({
       type: "set_state",
-      target: { channelId: row.channelId },
+      target: { channelId },
       state: "muted",
-    }));
+    });
+  }
+  return intents;
 }
 
 /** Sends `intents`, re-sending only those whose outcome is unknown on a 200
  * response, and stopping immediately on any failed HTTP request or `Retry-After`
- * wait so the caller honours backoff and rate limits. */
-async function settle(
+ * wait so the caller honours backoff and rate limits without replaying
+ * already-applied batches. */
+async function settle<T extends ReadIntent>(
   store: ActivityStore,
-  intents: readonly ReadIntent[],
-): Promise<{ done: boolean; retryAfterMs: number }> {
+  intents: readonly T[],
+): Promise<{
+  done: boolean;
+  remaining: readonly T[];
+  applied: readonly T[];
+  retryAfterMs: number;
+}> {
   let left = intents;
+  const applied: T[] = [];
   for (let attempt = 0; attempt < ATTEMPTS && left.length; attempt++) {
     const { outcomes, retryAfterMs, failed } = await store.carry(left);
-    left = left.filter((_, index) => outcomes[index] === "unknown");
-    if (failed || retryAfterMs > 0) return { done: false, retryAfterMs };
+    const next: T[] = [];
+    left.forEach((intent, index) => {
+      const outcome = outcomes[index];
+      if (outcome === "applied") applied.push(intent);
+      else if (!outcome || outcome === "unknown") next.push(intent);
+    });
+    left = next;
+    if (failed || retryAfterMs > 0)
+      return { done: false, remaining: left, applied, retryAfterMs };
   }
-  return { done: !left.length, retryAfterMs: 0 };
+  return { done: !left.length, remaining: left, applied, retryAfterMs: 0 };
 }
 
 /** The sidebar mutes, once the move can run: a read of the relay list has
  * succeeded this session, NIP-RS has settled and the mutes are known. */
 function readyMutes(source: CarryoverSource, store: ActivityStore) {
-  const { status } = store.snapshot();
-  if (status !== "ready" || !store.isRefreshed) return;
+  if (store.relayStatus !== "ready" || !store.isRefreshed) return;
   if (!nipRsSettled(source.base.sync())) return;
   store.setNipRsSettled(true);
   return source.muted();
@@ -329,23 +379,42 @@ type MoveOutcome =
   | { kind: "evidence" }
   | { kind: "retry"; retryAfterMs: number };
 
+type PendingMove = {
+  mutes: readonly SetState[] | undefined;
+  carries: readonly ReadIntent[] | undefined;
+};
+
 async function move(
   source: CarryoverSource,
   store: ActivityStore,
   proceed: (ready: boolean) => boolean,
+  pending: PendingMove,
+  onMutesApplied?: (applied: readonly SetState[]) => void,
 ): Promise<MoveOutcome> {
   await source.base.ensure().catch(() => {});
   const muted = readyMutes(source, store);
   if (!muted) return { kind: "done" };
   if (!store.isMutesMoved) {
-    const res = await settle(store, muteIntents(muted, store));
-    if (!res.done) return { kind: "retry", retryAfterMs: res.retryAfterMs };
+    const batch = pending.mutes ?? muteIntents(muted, store);
+    const res = await settle(store, batch);
+    if (res.applied.length) onMutesApplied?.(res.applied);
+    if (!res.done) {
+      pending.mutes = res.remaining;
+      return { kind: "retry", retryAfterMs: res.retryAfterMs };
+    }
+    pending.mutes = undefined;
     store.settleMutes();
   }
   if (!source.confirmed()) return { kind: "done" };
-  if (!proceed(evidenceReady(source, store))) return { kind: "evidence" };
-  const res = await settle(store, carryIntents(source, store));
-  if (!res.done) return { kind: "retry", retryAfterMs: res.retryAfterMs };
+  if (!pending.carries && !proceed(evidenceReady(source, store)))
+    return { kind: "evidence" };
+  const carryBatch = pending.carries ?? carryIntents(source, store);
+  const res = await settle(store, carryBatch);
+  if (!res.done) {
+    pending.carries = res.remaining;
+    return { kind: "retry", retryAfterMs: res.retryAfterMs };
+  }
+  pending.carries = undefined;
   store.settleCarryover();
   return { kind: "done" };
 }
@@ -383,19 +452,27 @@ export function createCarryover(
   source: CarryoverSource,
   store: ActivityStore,
   random: () => number = Math.random,
+  onMutesApplied?: (applied: readonly SetState[]) => void,
 ) {
   let running: Promise<void> | undefined;
   let failures = 0;
   let waiting: ReturnType<typeof setTimeout> | undefined;
   let closed = false;
   const evidence = evidenceWait();
+  const pending: PendingMove = { mutes: undefined, carries: undefined };
   const backoff = (moved: Exclude<MoveOutcome, { kind: "done" }>) =>
     moved.kind === "evidence"
       ? carryBackoff(evidence.unready() - 1, random)
       : Math.max(moved.retryAfterMs, carryBackoff(failures++, random));
   async function attempt() {
     if (!due(source, store)) return;
-    const moved = await move(source, store, evidence.proceed);
+    const moved = await move(
+      source,
+      store,
+      evidence.proceed,
+      pending,
+      onMutesApplied,
+    );
     if (moved.kind === "done" || closed) return;
     waiting = setTimeout(() => {
       const retry = () => {
@@ -433,14 +510,14 @@ export function followMutes(
   const follower = new MuteFollower(store, muted, random);
   return Object.assign(follower.follow, {
     hasUnsettled: () => follower.hasUnsettled(),
+    seedApplied: (applied: readonly SetState[]) =>
+      follower.seedApplied(applied),
     dispose: () => follower.dispose(),
   });
 }
 
 const relayListsMoved = (store: ActivityStore) =>
-  store.isMutesMoved &&
-  store.isRefreshed &&
-  store.snapshot().status === "ready";
+  store.isMutesMoved && store.isRefreshed && store.relayStatus === "ready";
 
 class MuteFollower {
   private running = false;
@@ -480,6 +557,19 @@ class MuteFollower {
     return this.unsettled.size > 0;
   }
 
+  /** Seeds applied states from the initial one-time mute migration so an
+   * immediate reversal before the post-write `since` read lands cannot settle
+   * against a stale cached row. */
+  seedApplied(applied: readonly SetState[]) {
+    if (!applied.length) return;
+    this.baseline ??= new Set(this.muted() ?? []);
+    for (const { target, state } of applied) {
+      this.written.set(target.channelId, state);
+      if (state === "muted") this.baseline.add(target.channelId);
+      else this.baseline.delete(target.channelId);
+    }
+  }
+
   dispose() {
     this.closed = true;
     clearTimeout(this.waiting);
@@ -497,52 +587,47 @@ class MuteFollower {
     else this.baseline?.delete(channelId);
   }
 
-  private changes() {
+  private changes(): SetState[] {
     const muted = this.muted();
     if (!muted) return [];
     this.baseline ??= new Set(muted);
     if (!relayListsMoved(this.store)) return [];
-    const rows = [...this.store.snapshot().rows.values()];
-    this.dropUnlisted(muted, rows);
-    return rows.flatMap((row) => this.change(row, muted));
-  }
-
-  private dropUnlisted(
-    muted: ReadonlySet<string>,
-    rows: readonly ActivityRow[],
-  ) {
-    const listed = new Set(
-      rows.filter((row) => row.kind !== "thread").map((row) => row.channelId),
-    );
-    for (const channelId of this.baseline ?? [])
-      if (!muted.has(channelId) && !listed.has(channelId))
-        this.baseline?.delete(channelId);
-    for (const channelId of this.written.keys())
-      if (!listed.has(channelId)) this.written.delete(channelId);
-  }
-
-  private change(row: ActivityRow, muted: ReadonlySet<string>): SetState[] {
-    if (row.kind === "thread") return [];
-    const { channelId } = row;
-    const wanted = muted.has(channelId);
-    const unsettledAt = this.unsettled.get(channelId);
-    const changed =
-      wanted !== this.baseline?.has(channelId) || unsettledAt !== undefined;
-    if (!changed) return [];
-    const state = wanted ? "muted" : "default";
-    // Require either a differing relay row, a post-write `since` read after an
-    // unknown outcome, or a change from the last applied write before settling.
-    const postWriteConfirmed =
-      unsettledAt === undefined || this.store.sinceReadCompleted > unsettledAt;
-    const lastWritten = this.written.get(channelId);
-    if (
-      wanted !== row.muted ||
-      !postWriteConfirmed ||
-      (lastWritten !== undefined && lastWritten !== state)
-    )
-      return [{ type: "set_state", target: { channelId }, state }];
-    this.settle(channelId, state);
-    return [];
+    const rows = this.store.snapshot().rows;
+    const candidates = new Set<string>([
+      ...muted,
+      ...this.baseline,
+      ...this.unsettled.keys(),
+    ]);
+    const intents: SetState[] = [];
+    for (const channelId of candidates) {
+      const wanted = muted.has(channelId);
+      const unsettledAt = this.unsettled.get(channelId);
+      const changed =
+        wanted !== this.baseline.has(channelId) || unsettledAt !== undefined;
+      if (!changed) continue;
+      const state: SetState["state"] = wanted ? "muted" : "default";
+      const row = conversationRow(rows, channelId);
+      // Unlisted channels (newly joined, row still loading, or evicted past
+      // the row cap) cannot settle against a cached row: send `set_state`.
+      if (!row) {
+        intents.push({ type: "set_state", target: { channelId }, state });
+        continue;
+      }
+      const postWriteConfirmed =
+        unsettledAt === undefined ||
+        this.store.sinceReadCompleted > unsettledAt;
+      const lastWritten = this.written.get(channelId);
+      if (
+        wanted !== row.muted ||
+        !postWriteConfirmed ||
+        (lastWritten !== undefined && lastWritten !== state)
+      ) {
+        intents.push({ type: "set_state", target: { channelId }, state });
+        continue;
+      }
+      this.settle(channelId, state);
+    }
+    return intents;
   }
 
   private start(changes: readonly SetState[]) {

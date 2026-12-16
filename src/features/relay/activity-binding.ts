@@ -68,8 +68,10 @@ export function bindRelayActivity({
   random = Math.random,
   target = typeof window === "undefined" ? undefined : window,
 }: RelayActivityBinding) {
-  const carryover = createCarryover(source, store, random);
   const mutes = followMutes(store, source.muted, random);
+  const carryover = createCarryover(source, store, random, (applied) =>
+    mutes.seedApplied(applied),
+  );
   let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
   let mutesReady = false;
   let lastSinceSeq = store.sinceReadCompleted;
@@ -79,9 +81,7 @@ export function bindRelayActivity({
    * row scan on every unrelated live message or read emit. */
   const checkMutesReady = () => {
     const ready =
-      store.isMutesMoved &&
-      store.isRefreshed &&
-      store.snapshot().status === "ready";
+      store.isMutesMoved && store.isRefreshed && store.relayStatus === "ready";
     const transitioned = ready && !mutesReady;
     mutesReady = ready;
     const sinceSeq = store.sinceReadCompleted;

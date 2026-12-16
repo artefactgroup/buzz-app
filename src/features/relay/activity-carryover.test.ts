@@ -474,3 +474,87 @@ it("carryIntents excludes device-only message marks on both channels and threads
     { type: "carry_unread", target: { channelId: DM } },
   ]);
 });
+
+it("carries unlisted channels and retained threads independently of parent row, skips read empty channels, and never replays applied batches on 429", async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(1_000_000);
+  const emptyCh = "33333333-3333-3333-3333-333333333333";
+  const evictedCh = "44444444-4444-4444-4444-444444444444";
+  const orphanThread = hex("9");
+  const { relay, store } = makeStore([
+    // Empty read channel (preview: null) must NOT be carried as unread even when cutOff.
+    { ...conversationRow(emptyCh, { unread: false }), preview: null },
+    // Retained thread whose parent channel (evictedCh) is absent from the cached relay rows.
+    threadRow(orphanThread, evictedCh, { unread: false }),
+  ]);
+  await store.sync();
+
+  const source = makeSource({
+    channels: [
+      { id: emptyCh, dm: false },
+      { id: evictedCh, dm: false },
+    ],
+    snapshots: {
+      [emptyCh]: {
+        target: { kind: "channel", channelId: emptyCh },
+        observedCount: 0,
+        attentionCount: 0,
+        coverage: "observed",
+        freshness: "observed",
+        manual: "none",
+      },
+      [evictedCh]: makeSnapshot(evictedCh, { observedCount: 2 }),
+    },
+    cutOff: new Set([emptyCh]),
+    threads: {
+      [evictedCh]: [{ rootId: orphanThread, unreadCount: 1 }],
+    },
+    muted: new Set([evictedCh]),
+    readState: {
+      frontiers: {
+        [emptyCh]: 50,
+        [evictedCh]: 50,
+        [`thread:${orphanThread}`]: 50,
+      },
+      overrides: {},
+    },
+  });
+
+  // Unlisted channel in muted preferences still emits set_state muted.
+  expect(muteIntents(new Set([evictedCh]), store)).toEqual([
+    { type: "set_state", target: { channelId: evictedCh }, state: "muted" },
+  ]);
+  // Read empty channel is skipped; unlisted channel's unread + orphan thread are both carried.
+  expect(carryIntents(source, store)).toEqual([
+    {
+      type: "carry_unread",
+      target: { channelId: evictedCh, rootId: orphanThread },
+    },
+  ]);
+
+  // 101 mute intents: batch 1 (100) applies, batch 2 (1) hits 429; retry sends ONLY the 1 remaining intent.
+  const manyMuted = new Set(
+    Array.from({ length: 101 }, (_, i) => `ch-muted-${i}`),
+  );
+  const batchSource = makeSource({
+    channels: [],
+    muted: manyMuted,
+    readState: EMPTY_READ_STATE,
+  });
+  relay.write(applied(100));
+  relay.write({}, { status: 429, headers: { "retry-after": "30" } });
+  const carryover = createCarryover(batchSource, store, () => 0);
+  await carryover.run();
+  expect(relay.writes()).toHaveLength(2);
+  expect(store.isMutesMoved).toBe(false);
+
+  relay.write(applied(1));
+  relay.read({ rows: [], totals: null, marker: "100.6" });
+  await vi.advanceTimersByTimeAsync(30_000);
+  await vi.waitFor(() => expect(store.isCarried).toBe(true));
+  expect(relay.writes()).toHaveLength(3);
+  expect(
+    (relay.writes()[2]?.body as { intents: unknown[] } | undefined)?.intents,
+  ).toHaveLength(1);
+  carryover.dispose();
+});

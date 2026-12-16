@@ -16,6 +16,8 @@ import {
   aggregateShadowHealth,
   compareUnread,
   createShadowComparer,
+  createShadowReportRegistry,
+  emptyShadowSummary,
   formatShadowReportForCopy,
   SHADOW_DEBOUNCE_MS,
   SHADOW_PERSISTENCE_MS,
@@ -725,6 +727,104 @@ describe("createShadowComparer", () => {
 
     comparer.dispose();
     store.dispose();
+  });
+
+  it("classifies thread mismatches using thread mute and thread-scoped quietAgents, and keeps registry health counters monotonic when sessions leave", () => {
+    const threadA = "t-muted";
+    const threadB = "t-other";
+    const summary = compareUnread(
+      makeBase(
+        { [CHANNEL]: snap(CHANNEL, 0, 0) },
+        {
+          [CHANNEL]: [
+            { rootId: threadA, unreadCount: 1 },
+            { rootId: threadB, unreadCount: 1 },
+          ],
+        },
+      ),
+      relayState(
+        [
+          row("channel", CHANNEL, CHANNEL, false, false),
+          // threadA is muted on the relay while parent is unmuted on both sides -> "muted".
+          row("thread", threadA, CHANNEL, false, true),
+          // threadB is unmuted and read on the relay, unread locally, NOT matched by threadA's quiet rule -> "unexplained".
+          row("thread", threadB, CHANNEL, false, false),
+        ],
+        null,
+      ),
+      [{ id: CHANNEL, kind: "channel", muted: false }],
+      {
+        quietAgents: (channelId, rootId) =>
+          channelId === CHANNEL && rootId === threadA,
+      },
+    );
+    expect(summary.kinds.muted).toBe(1);
+    expect(summary.kinds.unexplained).toBe(1);
+    expect(summary.kinds["quiet-agents"]).toBe(0);
+
+    // Registry banks departing session counters so active totals stay monotonic.
+    const registry = createShadowReportRegistry();
+    let healthB = {
+      writes: {
+        applied: 100,
+        blocked: 0,
+        invalid: 0,
+        unknown: 0,
+        held: 0,
+        dropped: 0,
+      },
+      reads: { since: 1, fill: 1, reset: 0, failures: 0, retryAfter: 0 },
+      settleSamples: [] as readonly number[],
+    };
+    const listenersB = new Set<() => void>();
+    const stopA = registry.register({
+      snapshot: () => ({
+        mode: "shadow",
+        relay: "ready",
+        carryover: "done",
+        summary: emptyShadowSummary(),
+        health: {
+          writes: {
+            applied: 1_000,
+            blocked: 0,
+            invalid: 0,
+            unknown: 0,
+            held: 0,
+            dropped: 0,
+          },
+          reads: { since: 5, fill: 1, reset: 0, failures: 0, retryAfter: 0 },
+          settleSamples: [],
+        },
+      }),
+      subscribe: () => () => {},
+    });
+    const stopB = registry.register({
+      snapshot: () => ({
+        mode: "shadow",
+        relay: "ready",
+        carryover: "done",
+        summary: emptyShadowSummary(),
+        health: healthB,
+      }),
+      subscribe: (fn) => {
+        listenersB.add(fn);
+        return () => void listenersB.delete(fn);
+      },
+    });
+    expect(registry.snapshot()?.health.writes.applied).toBe(1_100);
+
+    // Disconnect session A and record 10 failures on session B: applied stays 1,100 (monotonic), unknown rises to 10.
+    stopA();
+    healthB = {
+      ...healthB,
+      writes: { ...healthB.writes, unknown: 10 },
+    };
+    for (const fn of listenersB) fn();
+    expect(registry.snapshot()?.health.writes.applied).toBe(1_100);
+    expect(registry.snapshot()?.health.writes.unknown).toBe(10);
+
+    stopB();
+    registry.dispose();
   });
 });
 

@@ -386,7 +386,7 @@ export class ActivityStore {
     failures: 0,
     retryAfter: 0,
   };
-  private readonly settleStarted = new Map<string, number>();
+  private readonly settleStarted = new Map<string, number[]>();
   private readonly settleSamples: number[] = [];
   private writing: Promise<unknown> = Promise.resolve();
   private state: ActivityState | undefined;
@@ -449,20 +449,30 @@ export class ActivityStore {
     return this.held.length > 0 || this.inFlight.size > 0;
   }
 
+  /** Precomputed set of target keys with held or in-flight writes (`channelId`
+   * for channel-wide writes, `channelId/rootId` for thread writes) so shadow
+   * comparison can check pending writes in O(1) per mismatch. */
+  pendingWriteKeys(): ReadonlySet<string> {
+    const keys = new Set<string>();
+    const add = (intent: ReadIntent) => {
+      keys.add(
+        intent.target.rootId === undefined
+          ? intent.target.channelId
+          : `${intent.target.channelId}/${intent.target.rootId}`,
+      );
+    };
+    for (const entry of this.held) add(entry.intent);
+    for (const intent of this.inFlight) add(intent);
+    return keys;
+  }
+
   /** Whether any held or in-flight write currently targets this scope. */
   hasPendingWrite(channelId: string, rootId?: string): boolean {
-    const matchesTarget = (intent: ReadIntent) =>
-      intent.target.channelId === channelId &&
-      (rootId === undefined ||
-        intent.target.rootId === rootId ||
-        intent.target.rootId === undefined);
-    for (const entry of this.held) {
-      if (matchesTarget(entry.intent)) return true;
-    }
-    for (const intent of this.inFlight) {
-      if (matchesTarget(intent)) return true;
-    }
-    return false;
+    const keys = this.pendingWriteKeys();
+    return (
+      keys.has(channelId) ||
+      (rootId !== undefined && keys.has(`${channelId}/${rootId}`))
+    );
   }
 
   /** Point-in-time snapshot of write outcomes, read counts, and settle latencies. */
@@ -483,14 +493,17 @@ export class ActivityStore {
     for (const intent of intents) {
       if (intent.type !== "mark_through") continue;
       const key = `${intent.target.channelId}/${intent.target.rootId ?? ""}`;
-      if (
-        !this.settleStarted.has(key) &&
-        this.settleStarted.size >= SETTLE_PENDING_MAX
-      ) {
-        const oldest = this.settleStarted.keys().next().value;
-        if (oldest !== undefined) this.settleStarted.delete(oldest);
+      let queue = this.settleStarted.get(key);
+      if (!queue) {
+        if (this.settleStarted.size >= SETTLE_PENDING_MAX) {
+          const oldest = this.settleStarted.keys().next().value;
+          if (oldest !== undefined) this.settleStarted.delete(oldest);
+        }
+        queue = [];
+        this.settleStarted.set(key, queue);
       }
-      this.settleStarted.set(key, t);
+      queue.push(t);
+      if (queue.length > 10) queue.shift();
     }
   }
 
@@ -503,9 +516,10 @@ export class ActivityStore {
         row.kind === "thread"
           ? `${row.channelId}/${row.id}`
           : `${row.channelId}/`;
-      const started = this.settleStarted.get(key);
+      const queue = this.settleStarted.get(key);
+      const started = queue?.shift();
       if (started === undefined) continue;
-      this.settleStarted.delete(key);
+      if (!queue?.length) this.settleStarted.delete(key);
       this.settleSamples.push(Math.max(0, t - started));
       if (this.settleSamples.length > SETTLE_SAMPLES_MAX)
         this.settleSamples.shift();
@@ -795,6 +809,7 @@ export class ActivityStore {
         // update is never overwritten by a stale pre-flush row snapshot.
         const before = batch.map((intent) => this.list.intend(intent));
         this.emit();
+        this.recordSettleStart(batch);
         await this.post(batch, before);
       }
     };

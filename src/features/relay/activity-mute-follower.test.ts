@@ -250,6 +250,57 @@ it("does not settle an unknown mute against an overlapping pre-write since read 
   h.follow.dispose();
 });
 
+it("sends set_state for unlisted channels, reconciles seeded initial-move mutes on immediate unmute, and retries after HTTP failure", async () => {
+  vi.useFakeTimers();
+  const h = await setupFollower();
+
+  // 1. Muting an unlisted channel (not yet in cached relay rows) still sends set_state muted.
+  const newlyJoined = "55555555-5555-5555-5555-555555555555";
+  h.relay.write(applied(1));
+  h.relay.read({ rows: [], totals: null, marker: "100.6" });
+  h.setMuted([newlyJoined]);
+  await vi.waitFor(() => expect(h.relay.writes()).toHaveLength(1));
+  expect(h.relay.writes()[0]?.body).toEqual({
+    intents: [
+      {
+        type: "set_state",
+        target: { channel_id: newlyJoined },
+        state: "muted",
+      },
+    ],
+  });
+
+  // 2. Initial migration applied mute on CHANNEL (without echoing rows) + immediate unmute must send default.
+  h.follow.seedApplied([
+    { type: "set_state", target: { channelId: CHANNEL }, state: "muted" },
+  ]);
+  h.relay.write(applied(1));
+  h.relay.read({ rows: [], totals: null, marker: "100.7" });
+  h.setMuted([newlyJoined]);
+  await vi.waitFor(() => expect(h.relay.writes()).toHaveLength(2));
+  expect(h.relay.writes()[1]?.body).toEqual({
+    intents: [
+      { type: "set_state", target: { channel_id: CHANNEL }, state: "default" },
+    ],
+  });
+
+  // 3. HTTP 500 failure on mute + immediate unmute retries with set_state default (never silently settled).
+  h.relay.write({}, { status: 500 });
+  h.setMuted([newlyJoined, CHANNEL]);
+  await vi.waitFor(() => expect(h.relay.writes()).toHaveLength(3));
+  h.relay.write(applied(1));
+  h.relay.read({ rows: [], totals: null, marker: "100.8" });
+  h.setMuted([newlyJoined]);
+  await vi.advanceTimersByTimeAsync(2_000);
+  await vi.waitFor(() => expect(h.relay.writes()).toHaveLength(4));
+  expect(h.relay.writes()[3]?.body).toEqual({
+    intents: [
+      { type: "set_state", target: { channel_id: CHANNEL }, state: "default" },
+    ],
+  });
+  h.follow.dispose();
+});
+
 it("honours 429 Retry-After on mute follower writes", async () => {
   vi.useFakeTimers();
   vi.setSystemTime(1_000_000);

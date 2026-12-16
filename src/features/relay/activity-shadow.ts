@@ -67,7 +67,7 @@ export type ShadowMember = Readonly<{
 }>;
 
 export type ShadowCompareContext = Readonly<{
-  quietAgents?: (channelId: string) => boolean;
+  quietAgents?: (channelId: string, rootId?: string) => boolean;
   otherDeviceRead?: (channelId: string, rootId?: string) => boolean;
   pendingWrite?: (channelId: string, rootId?: string) => boolean;
   hasAnyPendingWrite?: () => boolean;
@@ -290,23 +290,41 @@ function percentile(sorted: readonly number[], p: number): number {
   return sorted[idx] as number;
 }
 
+type CumulativeHealthBaseline = Readonly<{
+  writes: Readonly<{
+    applied: number;
+    blocked: number;
+    invalid: number;
+    unknown: number;
+    dropped: number;
+  }>;
+  reads: Readonly<{
+    since: number;
+    fill: number;
+    reset: number;
+    failures: number;
+    retryAfter: number;
+  }>;
+}>;
+
 export function aggregateShadowHealth(
   snapshots: Iterable<ActivityHealthSnapshot>,
+  departed?: CumulativeHealthBaseline,
 ): ShadowHealth {
   const writes = {
-    applied: 0,
-    blocked: 0,
-    invalid: 0,
-    unknown: 0,
+    applied: departed?.writes.applied ?? 0,
+    blocked: departed?.writes.blocked ?? 0,
+    invalid: departed?.writes.invalid ?? 0,
+    unknown: departed?.writes.unknown ?? 0,
     held: 0,
-    dropped: 0,
+    dropped: departed?.writes.dropped ?? 0,
   };
   const reads = {
-    since: 0,
-    fill: 0,
-    reset: 0,
-    failures: 0,
-    retryAfter: 0,
+    since: departed?.reads.since ?? 0,
+    fill: departed?.reads.fill ?? 0,
+    reset: departed?.reads.reset ?? 0,
+    failures: departed?.reads.failures ?? 0,
+    retryAfter: departed?.reads.retryAfter ?? 0,
   };
   const samples: number[] = [];
   for (const snap of snapshots) {
@@ -414,6 +432,13 @@ function equalShadowReport(
 export function createShadowReportRegistry(): ShadowReportRegistry {
   let closed = false;
   const sources = new Map<ShadowSessionSource, () => void>();
+  const lastHealth = new Map<ShadowSessionSource, ActivityHealthSnapshot>();
+  /** Cumulative write/read counters banked from unregistered sessions so
+   * multi-session totals stay strictly monotonic across disconnects/evictions. */
+  const departed = {
+    writes: { applied: 0, blocked: 0, invalid: 0, unknown: 0, dropped: 0 },
+    reads: { since: 0, fill: 0, reset: 0, failures: 0, retryAfter: 0 },
+  };
   const listeners = new Set<() => void>();
   let current: ShadowReport | undefined;
   let recent: readonly ShadowDiagnosticMismatch[] = freezeArray([]);
@@ -439,14 +464,29 @@ export function createShadowReportRegistry(): ShadowReportRegistry {
           if (entry.carryover === "done") doneCount++;
         }
         summaries.push(entry.summary);
-        if (entry.health) healthSnapshots.push(entry.health);
+        if (entry.health) {
+          lastHealth.set(source, entry.health);
+          healthSnapshots.push(entry.health);
+        }
         if (entry.recentMismatches?.length)
           combinedRecent.push(...entry.recentMismatches);
       }
       const summary = sumShadowSummaries(summaries);
-      const health = healthSnapshots.length
-        ? aggregateShadowHealth(healthSnapshots)
-        : emptyShadowHealth();
+      const hasDeparted =
+        departed.writes.applied > 0 ||
+        departed.writes.blocked > 0 ||
+        departed.writes.invalid > 0 ||
+        departed.writes.unknown > 0 ||
+        departed.writes.dropped > 0 ||
+        departed.reads.since > 0 ||
+        departed.reads.fill > 0 ||
+        departed.reads.reset > 0 ||
+        departed.reads.failures > 0 ||
+        departed.reads.retryAfter > 0;
+      const health =
+        healthSnapshots.length || hasDeparted
+          ? aggregateShadowHealth(healthSnapshots, departed)
+          : emptyShadowHealth();
       next = Object.freeze({
         mode,
         relay: RELAY_PRIORITY[relayRank] as ShadowRelayStatus,
@@ -478,6 +518,20 @@ export function createShadowReportRegistry(): ShadowReportRegistry {
       return () => {
         const unsubscribe = sources.get(source);
         if (!unsubscribe) return;
+        const banked = lastHealth.get(source);
+        if (banked) {
+          departed.writes.applied += banked.writes.applied;
+          departed.writes.blocked += banked.writes.blocked;
+          departed.writes.invalid += banked.writes.invalid;
+          departed.writes.unknown += banked.writes.unknown;
+          departed.writes.dropped += banked.writes.dropped;
+          departed.reads.since += banked.reads.since;
+          departed.reads.fill += banked.reads.fill;
+          departed.reads.reset += banked.reads.reset;
+          departed.reads.failures += banked.reads.failures;
+          departed.reads.retryAfter += banked.reads.retryAfter;
+          lastHealth.delete(source);
+        }
         sources.delete(source);
         unsubscribe();
         recompute();
@@ -502,6 +556,7 @@ export function createShadowReportRegistry(): ShadowReportRegistry {
       closed = true;
       for (const stop of sources.values()) stop();
       sources.clear();
+      lastHealth.clear();
       listeners.clear();
       current = undefined;
       recent = freezeArray([]);
@@ -703,9 +758,11 @@ function diffUnread(
             pendingWrite:
               !!member.pendingWrite ||
               !!context?.pendingWrite?.(member.id, rootId),
-            mutedDisagrees: member.muted !== !!parentRow?.muted,
+            mutedDisagrees:
+              Boolean(row?.muted) || member.muted !== !!parentRow?.muted,
             quietAgents:
-              !!member.quietAgents || !!context?.quietAgents?.(member.id),
+              !!member.quietAgents ||
+              !!context?.quietAgents?.(member.id, rootId),
             otherDeviceRead:
               !!member.otherDeviceRead ||
               !!context?.otherDeviceRead?.(member.id, rootId),
@@ -798,7 +855,7 @@ export type ShadowComparerOptions = Readonly<{
     | "subscribe"
     | "sinceReadStarted"
     | "sinceReadCompleted"
-    | "hasPendingWrite"
+    | "pendingWriteKeys"
     | "hasAnyPendingWrite"
   >;
   members: () => readonly ShadowMember[];
@@ -806,6 +863,7 @@ export type ShadowComparerOptions = Readonly<{
   subscribePreferences?: (listener: () => void) => () => void;
   badgeAllows?: (channelId: string) => boolean;
   subscribeBadgeGates?: (listener: () => void) => () => void;
+  quietAgents?: (channelId: string, rootId?: string) => boolean;
   otherDeviceRead?: (channelId: string, rootId?: string) => boolean;
   now?: () => number;
 }>;
@@ -836,6 +894,7 @@ export function createShadowComparer({
   subscribePreferences,
   badgeAllows,
   subscribeBadgeGates,
+  quietAgents,
   otherDeviceRead,
   now = Date.now,
 }: ShadowComparerOptions): ShadowComparer {
@@ -868,14 +927,17 @@ export function createShadowComparer({
       return;
     }
 
+    const pendingKeys = store.pendingWriteKeys();
     const { compared, entries } = diffUnread(
       base,
       state,
       members(),
       {
         pendingWrite: (channelId, rootId) =>
-          store.hasPendingWrite(channelId, rootId),
-        hasAnyPendingWrite: () => store.hasAnyPendingWrite,
+          pendingKeys.has(channelId) ||
+          (rootId !== undefined && pendingKeys.has(`${channelId}/${rootId}`)),
+        hasAnyPendingWrite: () => pendingKeys.size > 0,
+        ...(quietAgents ? { quietAgents } : {}),
         ...(otherDeviceRead ? { otherDeviceRead } : {}),
       },
       badgeAllows,
