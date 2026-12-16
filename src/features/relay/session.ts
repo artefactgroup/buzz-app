@@ -107,6 +107,7 @@ import {
   createShadowComparer,
   emptyShadowSummary,
   type ShadowMember,
+  type ShadowBadgeGates,
   type ShadowReportRegistry,
 } from "./activity-shadow";
 import { viewerMember } from "./membership";
@@ -324,6 +325,8 @@ export function createRelaySession(
     quietAgents?: QuietAgentRegistry;
     /** Host-side registry collecting this session's unread shadow report. */
     shadowReports?: ShadowReportRegistry;
+    /** Notification gates (e.g. Focus) matching `observeCommunityUnread` badge filtering. */
+    badgeGates?: ShadowBadgeGates;
   } = {},
 ) {
   let closed = false;
@@ -4826,6 +4829,25 @@ export function createRelaySession(
             channels.queries.subscribeList(listener, { traffic: false }),
           subscribePreferences: (listener) =>
             sidebarPreferences.queries.subscribe(listener),
+          ...(options.badgeGates && transport?.viewer && transport.scope
+            ? (() => {
+                const gates = options.badgeGates;
+                const scope = {
+                  viewer: transport.viewer,
+                  communityOrigin: transport.scope,
+                };
+                return {
+                  badgeAllows: (channelId: string) =>
+                    gates.allows({
+                      version: 1,
+                      kind: "conversation",
+                      scope,
+                      channelId,
+                    }),
+                  subscribeBadgeGates: gates.subscribe,
+                };
+              })()
+            : {}),
         })
       : undefined;
   const stopShadowReport =
@@ -4835,12 +4857,25 @@ export function createRelaySession(
             ? {
                 snapshot: () => ({
                   mode: activityMode,
-                  relay: relayActivity.snapshot().status,
+                  relay: relayActivity.relayStatus,
                   carryover: relayActivity.isCarried ? "done" : "held",
                   summary: shadowComparer.snapshot(),
                 }),
                 subscribe: (listener) => {
-                  const stopStore = relayActivity.subscribe(listener);
+                  let lastStatus = relayActivity.relayStatus;
+                  let lastCarried = relayActivity.isCarried;
+                  const stopStore = relayActivity.subscribe(() => {
+                    const nextStatus = relayActivity.relayStatus;
+                    const nextCarried = relayActivity.isCarried;
+                    if (
+                      nextStatus === lastStatus &&
+                      nextCarried === lastCarried
+                    )
+                      return;
+                    lastStatus = nextStatus;
+                    lastCarried = nextCarried;
+                    listener();
+                  });
                   const stopComparer = shadowComparer.subscribe(listener);
                   return () => {
                     stopStore();

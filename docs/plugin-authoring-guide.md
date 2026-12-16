@@ -649,6 +649,21 @@ list and returns a remover; disabling the plugin removes it too.
 Read `unread` with `ctx.reflect.get`, not `inject`. Older hosts don't provide
 it, and agents' messages there count like anyone's.
 
+### Unread shadow diagnostics
+
+When relay `/buzz/v1` unread shadow mode is active, `unread` also exposes a
+frozen, read-only summary (`shadow()`) and subscription (`subscribeShadow(listener)`)
+containing only aggregate counts and status enums (no conversation or message
+identifiers). Observability and diagnostics plugins can read it via
+`ctx.reflect.get("unread")`:
+
+- Feature-detect both methods (`typeof unread?.shadow === "function"` and
+  `typeof unread?.subscribeShadow === "function"`): older hosts can expose
+  `unread` without either method, and `shadow()` returns `undefined` when shadow
+  mode is off or no relay session is active.
+- Register subscriptions inside `ctx.effect(() => unread.subscribeShadow(listener))`
+  so disabling or reloading the plugin unsubscribes cleanly.
+
 ## Speech providers
 
 The host owns speech to text end to end: the microphone, a WebRTC peer

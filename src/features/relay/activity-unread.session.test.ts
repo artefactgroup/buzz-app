@@ -343,6 +343,48 @@ it("a device-marked DM thread reply opens the reply even with a newer NIP-RS-unr
   expect(mixed?.threadOnly).toBeUndefined();
 });
 
+it("refreshes a device-marked DM reply preview and notifies inbox subscribers when edited after marking", async () => {
+  const h = markable();
+  const dmRoot = message(h.viewer, DM, "dm root", 15);
+  const dmReply = message(h.peer, DM, "original marked reply", 16, [
+    ["e", dmRoot.id, "", "reply"],
+  ]);
+  const dmNewer = message(h.peer, DM, "newer base preview", 18);
+  h.receive([dmRoot, dmReply]);
+  await h.unread.reading(DM).catchUp(dmReply.id);
+  h.receive([dmNewer]);
+
+  // Mark the older reply unread while the newer top-level DM remains the base preview.
+  await h.mark(DM, dmReply.id);
+  const before = h.unread.inbox().items.find((item) => item.channelId === DM);
+  expect(before).toMatchObject({
+    preview: "original marked reply",
+    previewMessageId: dmReply.id,
+  });
+
+  const notified = vi.fn();
+  const stop = h.unread.subscribeInbox(notified);
+  // Deliver an edit (kind 40003) to the marked reply after Activity was already displayed.
+  const edit = signed(h.peer, {
+    kind: 40003,
+    content: "edited marked reply",
+    created_at: 19,
+    tags: [
+      ["h", DM],
+      ["e", dmReply.id],
+    ],
+  });
+  h.receive([edit], { phase: "live", channelId: DM });
+  await vi.waitFor(() => expect(notified).toHaveBeenCalled());
+
+  const after = h.unread.inbox().items.find((item) => item.channelId === DM);
+  expect(after).toMatchObject({
+    preview: "edited marked reply",
+    previewMessageId: dmReply.id,
+  });
+  stop();
+});
+
 it("a device-marked DM preview reuses folded edits and image attachment labels, and rejects non-content thread roots", async () => {
   const h = markable();
   const dmRoot = message(h.viewer, DM, "dm root", 15);

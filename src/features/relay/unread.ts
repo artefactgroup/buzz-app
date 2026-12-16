@@ -2423,7 +2423,24 @@ export function createUnread({
     const marks = reads
       .localUnreadKeys()
       .filter((key) => key.startsWith("msg:"))
-      .map((key) => `${key}@${reads.localUnread(key)}`)
+      .map((key) => {
+        const id = key.slice(4);
+        const entry = byId.get(id);
+        const row = entry
+          ? folded(entry.channelId).find((item) => item.id === id)
+          : undefined;
+        const proj = row
+          ? JSON.stringify([
+              previewText(row),
+              rowPreviewMentions(row),
+              entry?.rootId ?? "",
+              entry?.parentId ?? "",
+            ])
+          : entry
+            ? `${entry.event.id}:${entry.rootId ?? ""}:${entry.parentId ?? ""}`
+            : "";
+        return `${key}@${reads.localUnread(key)}:${proj}`;
+      })
       .join(" ");
     // Keep React's snapshot stable for irrelevant evidence and duplicate deliveries.
     if (!inboxSnapshot || inboxMarks !== marks || inboxChanged(next)) {

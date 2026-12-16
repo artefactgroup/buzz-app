@@ -252,35 +252,54 @@ export function createShadowReportRegistry(): ShadowReportRegistry {
   };
 }
 
+export type ShadowBadgeGates = Readonly<{
+  allows: (target: {
+    version: 1;
+    kind: "conversation";
+    scope: { viewer: string; communityOrigin: string };
+    channelId: string;
+  }) => boolean;
+  subscribe: (listener: () => void) => () => void;
+}>;
+
 function diffUnread(
   base: ShadowBase,
   relayRows: ShadowRelayState,
   members: readonly ShadowMember[],
+  badgeAllows?: (channelId: string) => boolean,
 ): { compared: MutableCounts; entries: DiffEntry[] } {
   const compared = zeroCompared();
   const entries: DiffEntry[] = [];
 
   const conversations = new Map<string, ActivityRow>();
-  const threads: ActivityRow[] = [];
+  const relayThreadsByChannel = new Map<string, Map<string, ActivityRow>>();
   for (const row of relayRows.rows.values()) {
-    if (row.kind === "thread") threads.push(row);
-    else conversations.set(row.channelId, row);
+    if (row.kind === "thread") {
+      let byRoot = relayThreadsByChannel.get(row.channelId);
+      if (!byRoot) {
+        byRoot = new Map();
+        relayThreadsByChannel.set(row.channelId, byRoot);
+      }
+      byRoot.set(row.id, row);
+    } else {
+      conversations.set(row.channelId, row);
+    }
   }
 
-  const memberIds = new Set<string>();
   let baseBadgeUnread = false;
   let baseBadgeAttention = 0;
 
   for (const member of members) {
-    memberIds.add(member.id);
     const snap = base.snapshot({ kind: "channel", channelId: member.id });
     const row = conversations.get(member.id);
     const localUnread = rowUnread(snap, member.kind === "dm", member.muted);
     const localAttentionCount = (snap.row ?? snap).attentionCount ?? 0;
     const localAttention = localAttentionCount > 0;
 
-    if (localUnread) baseBadgeUnread = true;
-    baseBadgeAttention += localAttentionCount;
+    if (!badgeAllows || badgeAllows(member.id)) {
+      if (localUnread) baseBadgeUnread = true;
+      baseBadgeAttention += localAttentionCount;
+    }
 
     const relayUnread = row ? (row.muted ? localAttention : row.unread) : false;
     const relayAttention =
@@ -313,32 +332,30 @@ function diffUnread(
     }
   }
 
-  const activityByChannel = new Map<string, ReadonlySet<string>>();
-  const unreadThreadsIn = (channelId: string) => {
-    let set = activityByChannel.get(channelId);
-    if (!set) {
-      const items = base.activity(channelId).items ?? [];
-      set = new Set(
-        items
-          .filter((item) => item.unreadCount > 0 || !!item.marked)
-          .map((item) => item.rootId),
-      );
-      activityByChannel.set(channelId, set);
+  for (const member of members) {
+    const relayThreads = relayThreadsByChannel.get(member.id);
+    const items = base.activity(member.id).items ?? [];
+    const localUnreadThreads = new Set(
+      items
+        .filter((item) => item.unreadCount > 0 || !!item.marked)
+        .map((item) => item.rootId),
+    );
+    const roots = new Set<string>(localUnreadThreads);
+    if (relayThreads) {
+      for (const rootId of relayThreads.keys()) roots.add(rootId);
     }
-    return set;
-  };
-
-  for (const row of threads) {
-    if (!memberIds.has(row.channelId)) continue;
-    compared.thread++;
-    const localThreadUnread = unreadThreadsIn(row.channelId).has(row.id);
-    const relayThreadUnread = !row.muted && row.unread;
-    if (relayThreadUnread !== localThreadUnread) {
-      entries.push({
-        key: `thread:${row.channelId}:${row.id}`,
-        scope: "thread",
-        direction: relayThreadUnread ? "relayOnly" : "nipRsOnly",
-      });
+    for (const rootId of roots) {
+      compared.thread++;
+      const row = relayThreads?.get(rootId);
+      const localThreadUnread = localUnreadThreads.has(rootId);
+      const relayThreadUnread = row ? !row.muted && row.unread : false;
+      if (relayThreadUnread !== localThreadUnread) {
+        entries.push({
+          key: `thread:${member.id}:${rootId}`,
+          scope: "thread",
+          direction: relayThreadUnread ? "relayOnly" : "nipRsOnly",
+        });
+      }
     }
   }
 
@@ -373,8 +390,14 @@ export function compareUnread(
   base: ShadowBase,
   relayRows: ShadowRelayState,
   members: readonly ShadowMember[],
+  badgeAllows?: (channelId: string) => boolean,
 ): ShadowSummary {
-  const { compared, entries } = diffUnread(base, relayRows, members);
+  const { compared, entries } = diffUnread(
+    base,
+    relayRows,
+    members,
+    badgeAllows,
+  );
   const mismatch = zeroMismatch();
   for (const entry of entries) mismatch[entry.scope][entry.direction]++;
   return freezeShadowSummary(compared, mismatch);
@@ -389,6 +412,8 @@ export type ShadowComparerOptions = Readonly<{
   members: () => readonly ShadowMember[];
   subscribeMembers: (listener: () => void) => () => void;
   subscribePreferences?: (listener: () => void) => () => void;
+  badgeAllows?: (channelId: string) => boolean;
+  subscribeBadgeGates?: (listener: () => void) => () => void;
   now?: () => number;
 }>;
 
@@ -414,6 +439,8 @@ export function createShadowComparer({
   members,
   subscribeMembers,
   subscribePreferences,
+  badgeAllows,
+  subscribeBadgeGates,
   now = Date.now,
 }: ShadowComparerOptions): ShadowComparer {
   let closed = false;
@@ -444,7 +471,12 @@ export function createShadowComparer({
       return;
     }
 
-    const { compared, entries } = diffUnread(base, state, members());
+    const { compared, entries } = diffUnread(
+      base,
+      state,
+      members(),
+      badgeAllows,
+    );
     const t = now();
     const started = store.sinceReadStarted;
     const completed = store.sinceReadCompleted;
@@ -505,26 +537,6 @@ export function createShadowComparer({
     debounceTimer = setTimeout(evaluate, SHADOW_DEBOUNCE_MS);
   };
 
-  /** Subscribe to thread activity only for member channels that have relay
-   * thread rows, avoiding eager thread projection on every channel. */
-  const syncActivitySubscriptions = () => {
-    if (closed) return;
-    const needed = new Set<string>();
-    for (const row of store.snapshot().rows.values()) {
-      if (row.kind === "thread" && channelStops.has(row.channelId))
-        needed.add(row.channelId);
-    }
-    for (const [id, stop] of activityStops) {
-      if (needed.has(id)) continue;
-      stop();
-      activityStops.delete(id);
-    }
-    for (const channelId of needed) {
-      if (activityStops.has(channelId)) continue;
-      activityStops.set(channelId, base.subscribeActivity(channelId, schedule));
-    }
-  };
-
   const syncChannels = () => {
     if (closed) return;
     const current = new Set(members().map((member) => member.id));
@@ -533,24 +545,31 @@ export function createShadowComparer({
       stop();
       channelStops.delete(id);
     }
-    for (const channelId of current) {
-      if (channelStops.has(channelId)) continue;
-      channelStops.set(
-        channelId,
-        base.subscribe({ kind: "channel", channelId }, schedule),
-      );
+    for (const [id, stop] of activityStops) {
+      if (current.has(id)) continue;
+      stop();
+      activityStops.delete(id);
     }
-    syncActivitySubscriptions();
+    for (const channelId of current) {
+      if (!channelStops.has(channelId)) {
+        channelStops.set(
+          channelId,
+          base.subscribe({ kind: "channel", channelId }, schedule),
+        );
+      }
+      if (!activityStops.has(channelId)) {
+        activityStops.set(
+          channelId,
+          base.subscribeActivity(channelId, schedule),
+        );
+      }
+    }
     schedule();
   };
 
-  const onStore = () => {
-    syncActivitySubscriptions();
-    schedule();
-  };
-
-  const stopStore = store.subscribe(onStore);
+  const stopStore = store.subscribe(schedule);
   const stopPreferences = subscribePreferences?.(schedule) ?? (() => {});
+  const stopBadgeGates = subscribeBadgeGates?.(schedule) ?? (() => {});
   const stopMembers = subscribeMembers(syncChannels);
   syncChannels();
 
@@ -575,6 +594,7 @@ export function createShadowComparer({
       clearTimeout(persistTimer);
       stopStore();
       stopPreferences();
+      stopBadgeGates();
       stopMembers();
       for (const stop of channelStops.values()) stop();
       channelStops.clear();

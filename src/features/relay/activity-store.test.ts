@@ -804,4 +804,30 @@ test("held marks queued before the first read still apply once their rows load",
   expect(row(store, `dm:${DM}`)?.unread).toBe(false);
   // mark_through at hex("a") does not hide a newer loaded preview hex("b").
   expect(row(store, `channel:${third}`)?.unread).toBe(true);
+
+  // A loaded row with preview: null that was marked read through M stays read
+  // when a subsequent since read delivers M as its first preview, while a later N lights it.
+  const noPreview = "44444444-4444-4444-4444-444444444444";
+  relay.read({
+    rows: [{ ...conversationRow(noPreview, { unread: false }), preview: null }],
+    totals: totals({ channel: 2 }),
+    marker: "100.6",
+  });
+  await store.sync();
+  await store.send([through(noPreview, hex("d"))]);
+  relay.read({
+    rows: [conversationRow(noPreview, { unread: true, preview: hex("d") })],
+    totals: totals({ channel: 3 }),
+    marker: "100.7",
+  });
+  await store.sync();
+  expect(row(store, `channel:${noPreview}`)?.unread).toBe(false);
+
+  relay.read({
+    rows: [conversationRow(noPreview, { unread: true, preview: hex("e") })],
+    totals: totals({ channel: 3 }),
+    marker: "100.8",
+  });
+  await store.sync();
+  expect(row(store, `channel:${noPreview}`)?.unread).toBe(true);
 });

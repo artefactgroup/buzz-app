@@ -199,22 +199,18 @@ class ActivityList {
   /** Whether a held intent still applies to the confirmed row for
    * `entry.intent`. Non-`mark_through` intents (such as `mark_unread`) stay
    * active once their row is listed, even if queued before the first read.
-   * A `mark_through` stays active while the row still shows its marked or
-   * captured preview (falling back to `at` when the row had no preview, since
-   * live `observe` writes client `at` while the relay writes its arrival `at`). */
+   * A `mark_through` stays active when the row's preview is the marked
+   * message itself, or still matches the preview captured when queued
+   * (falling back to `at` when the row had no preview, since live `observe`
+   * writes client `at` while the relay writes its arrival `at`). */
   matches(entry: HeldIntent) {
     const row = this.rowFor(entry.intent);
     if (!row) return false;
     if (entry.intent.type !== "mark_through") return true;
     const previewId = row.preview?.id ?? null;
-    if (entry.at === undefined) {
-      return previewId === null || previewId === entry.intent.messageId;
-    }
-    if (entry.previewId !== null) {
-      return (
-        previewId === entry.previewId || previewId === entry.intent.messageId
-      );
-    }
+    if (previewId === entry.intent.messageId) return true;
+    if (entry.at === undefined) return previewId === null;
+    if (entry.previewId !== null) return previewId === entry.previewId;
     return previewId === null && row.at === entry.at;
   }
 
@@ -320,6 +316,10 @@ export class ActivityStore {
     const saved = loadSaved(storage);
     this.list = new ActivityList(saved);
     this.status = saved ? "ready" : "empty";
+  }
+
+  get relayStatus(): ActivityStatus {
+    return this.status;
   }
 
   get isCarried() {

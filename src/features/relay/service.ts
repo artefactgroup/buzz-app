@@ -5,7 +5,7 @@ import type { IdentityNames } from "../identity-names/service";
 import type { PresenceActivity } from "../presence/activity";
 import type { Context } from "@deepseek-ai/cordis";
 import { createRelaySession, type RelaySession } from "./session";
-import type { ShadowReportRegistry } from "./activity-shadow";
+import type { ShadowBadgeGates, ShadowReportRegistry } from "./activity-shadow";
 import type { QuietAgentRegistry } from "./quiet-agents";
 import { createHeadPersistence } from "./persistence";
 import { nativeChannelMedia, nativeMediaUrl } from "./native";
@@ -122,6 +122,8 @@ export function provideRelay(
   quietAgents?: QuietAgentRegistry,
   /** Host-side registry collecting per-session unread shadow reports. */
   shadowReports?: ShadowReportRegistry,
+  /** Notification gates matching `observeCommunityUnread` badge filtering. */
+  badgeGates?: ShadowBadgeGates,
 ) {
   let disposed = false;
   let generation = 0;
@@ -432,6 +434,7 @@ export function provideRelay(
             identityNames,
             ...(quietAgents ? { quietAgents } : {}),
             ...(shadowReports ? { shadowReports } : {}),
+            ...(badgeGates ? { badgeGates } : {}),
             agentChoices,
             localAgents,
             ...(ownerMentionStore ? { ownerMentionStore } : {}),

@@ -8,7 +8,6 @@ import {
   memoryStorage,
   ROOT,
   scriptedRelay,
-  threadRow,
   totals,
 } from "./activity-relay-fixture";
 import {
@@ -496,33 +495,116 @@ describe("createShadowComparer", () => {
     h.dispose();
   });
 
-  it("subscribes to thread activity only for member channels that have relay thread rows", async () => {
+  it("includes local-only unread threads absent from the relay list as nipRsOnly mismatches", () => {
+    const summary = compareUnread(
+      makeBase(
+        { [CHANNEL]: snap(CHANNEL, 0, 0) },
+        { [CHANNEL]: [{ rootId: "t-local-only", unreadCount: 2 }] },
+      ),
+      relayState([row("channel", CHANNEL, CHANNEL, false)], totals()),
+      [{ id: CHANNEL, kind: "channel", muted: false }],
+    );
+    expect(summary.compared.thread).toBe(1);
+    expect(summary.mismatch.thread).toEqual({ relayOnly: 0, nipRsOnly: 1 });
+  });
+
+  it("applies badgeAllows gate to local badge comparison and re-evaluates on gate changes", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(1_000_000);
+    const relay = scriptedRelay();
+    relay.read(
+      firstPage(
+        [
+          conversationRow(DM, { kind: "dm", unread: true }),
+          conversationRow(SOLO, { kind: "solo", unread: false }),
+        ],
+        { totals: totals({ dm: 1 }) },
+      ),
+    );
+    const store = createActivityStore({
+      host: relay.host,
+      storage: memoryStorage(),
+    });
+    const base: ShadowBase &
+      Pick<UnreadCapability, "subscribe" | "subscribeActivity"> = {
+      snapshot: (target) =>
+        target.channelId === DM ? snap(DM, 1, 1) : snap(SOLO, 0, 0),
+      activity: (channelId) => ({
+        channelId,
+        coverage: "observed",
+        freshness: "observed",
+        items: [],
+      }),
+      subscribe: () => () => {},
+      subscribeActivity: () => () => {},
+    };
+    let focusOn = true;
+    const gateListeners = new Set<() => void>();
+    const comparer = createShadowComparer({
+      base,
+      store,
+      members: () => [
+        { id: DM, kind: "dm", muted: false },
+        { id: SOLO, kind: "solo", muted: false },
+      ],
+      subscribeMembers: () => () => {},
+      badgeAllows: (channelId) => !focusOn || channelId === SOLO,
+      subscribeBadgeGates: (listener) => {
+        gateListeners.add(listener);
+        return () => void gateListeners.delete(listener);
+      },
+    });
+
+    await store.sync();
+    await vi.advanceTimersByTimeAsync(SHADOW_DEBOUNCE_MS);
+    relay.read({ rows: [], totals: null, marker: "101.0" });
+    await store.sync();
+    await vi.advanceTimersByTimeAsync(
+      SHADOW_PERSISTENCE_MS + SHADOW_DEBOUNCE_MS,
+    );
+    // Focus hides the DM locally while relay totals still count it -> badge relayOnly mismatch.
+    expect(comparer.snapshot().mismatch.badge).toEqual({
+      relayOnly: 1,
+      nipRsOnly: 0,
+    });
+
+    // Turning Focus off re-evaluates and clears the badge mismatch.
+    focusOn = false;
+    for (const fn of gateListeners) fn();
+    await vi.advanceTimersByTimeAsync(SHADOW_DEBOUNCE_MS);
+    expect(comparer.snapshot().mismatch.badge).toEqual({
+      relayOnly: 0,
+      nipRsOnly: 0,
+    });
+
+    comparer.dispose();
+    store.dispose();
+  });
+
+  it("defers store snapshot reads until the debounce fires across bursts of live events", async () => {
     vi.useFakeTimers();
     vi.setSystemTime(1_000_000);
     const h = setupComparer(false);
     await h.store.sync();
-    // Only a channel row exists — no thread activity subscription needed.
-    expect(h.activitySubscriptions.get(CHANNEL)).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(SHADOW_DEBOUNCE_MS);
 
-    // Once a relay thread row arrives for CHANNEL, subscribeActivity attaches.
-    h.relay.read({
-      rows: [threadRow(ROOT, CHANNEL, { unread: true })],
-      totals: totals({ channel: 1, thread: 1 }),
-      marker: "101.0",
-    });
-    await h.store.sync();
-    expect(h.activitySubscriptions.get(CHANNEL)).toBe(1);
+    const snapshotSpy = vi.spyOn(h.store, "snapshot");
+    for (let i = 0; i < 50; i++) {
+      h.store.observe({
+        channelId: CHANNEL,
+        id: `${i}`.padStart(64, "a"),
+        pubkey: "b".repeat(64),
+        createdAt: 100 + i,
+        broadcast: false,
+        agents: false,
+        own: false,
+      });
+    }
+    // Zero full-list snapshot rebuilds happened before the debounce elapsed.
+    expect(snapshotSpy).not.toHaveBeenCalled();
 
-    // Once the thread row is removed, subscribeActivity detaches.
-    h.relay.read({
-      rows: [],
-      removed: [{ kind: "thread", id: ROOT }],
-      totals: totals({ channel: 1 }),
-      marker: "102.0",
-    });
-    await h.store.sync();
-    expect(h.activitySubscriptions.get(CHANNEL)).toBeUndefined();
-
+    await vi.advanceTimersByTimeAsync(SHADOW_DEBOUNCE_MS);
+    expect(snapshotSpy).toHaveBeenCalledTimes(1);
     h.dispose();
   });
 });
