@@ -5,6 +5,7 @@ import {
   useCallback,
   useLayoutEffect,
   useMemo,
+  useRef,
   useSyncExternalStore,
 } from "react";
 import type { RelaySession } from "../../features/relay/session";
@@ -622,6 +623,7 @@ export function useChannelTabState(
   channelId: string | undefined,
   page = "messages",
   navigation?: Navigation,
+  cached = false,
 ) {
   const store = storeOf(session);
   const channels = useSyncExternalStore(store.subscribe, store.snapshot);
@@ -636,6 +638,47 @@ export function useChannelTabState(
   }, [navigation, store]);
   const snapshot = store.snapshot;
   const key = keyOf(page, channelId ?? "");
+  const presented = useRef<{
+    session: RelaySession;
+    cached: boolean;
+    key: string;
+  }>(undefined);
+  useLayoutEffect(() => {
+    const previous = presented.current;
+    presented.current = { session, cached, key };
+    // The workspace stays mounted during cached-to-live hydration, but data
+    // sessions (and their callbacks/editors) do not. Reopen only declarative
+    // Settings intent against the live session, never across an account,
+    // community, channel or deliberate workspace reset.
+    if (
+      !previous?.cached ||
+      cached ||
+      previous.session === session ||
+      previous.key !== key ||
+      !session.viewer ||
+      !session.scope ||
+      previous.session.viewer !== session.viewer ||
+      previous.session.scope !== session.scope
+    )
+      return;
+    const prior = storeOf(previous.session).snapshot()[key];
+    const settings = prior?.settings;
+    if (!settings) return;
+    store.update(key, (state) =>
+      state.settings
+        ? state
+        : {
+            ...state,
+            settings: {
+              id: crypto.randomUUID(),
+              channelId: settings.channelId,
+            },
+            ...(prior.selected === "settings"
+              ? { selected: "settings", paneOpen: prior.paneOpen }
+              : {}),
+          },
+    );
+  }, [session, store, key, cached]);
   // Retain descriptors across navigation, but protect only a mounted workspace.
   useLayoutEffect(() => store.mount(key), [key, store]);
   const state = channels[key] ?? empty;

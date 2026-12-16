@@ -3,6 +3,7 @@ import { cachedRoster } from "../../features/relay/testing";
 import "@testing-library/jest-dom/vitest";
 import { act, cleanup, render, screen } from "@testing-library/react";
 import type { ComponentProps, ReactElement } from "react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { composerDOMFixture } from "../../features/messages/composer-testing";
 import { createNavigationController } from "../../features/navigation/controller";
@@ -479,6 +480,31 @@ it("shows a cached session's rows, then seeks beside them once it connects", asy
       .some((body) => body.holding),
   ).toBe(false);
   expect(timeline("alpha")).toBe(list);
+});
+
+it("keeps channel settings opened from cached content through live hydration", async () => {
+  const h = await channelsPage({ cached: true });
+  h.go(h.visit(h.target("alpha"), "visit"));
+  const user = userEvent.setup();
+  await user.click(
+    await screen.findByRole("button", { name: "Channel actions" }),
+  );
+  await user.click(
+    await screen.findByRole("menuitem", { name: "View channel details" }),
+  );
+  expect(
+    screen.getByRole("complementary", { name: "Channel settings" }),
+  ).toBeVisible();
+  await h.connect();
+  expect(
+    screen.getByRole("complementary", { name: "Channel settings" }),
+  ).toBeVisible();
+  await user.click(
+    screen.getByRole("button", { name: "Close Channel settings tab" }),
+  );
+  expect(
+    screen.queryByRole("complementary", { name: "Channel settings" }),
+  ).not.toBeInTheDocument();
 });
 
 it("seeks nothing and holds nothing under Members", async () => {
