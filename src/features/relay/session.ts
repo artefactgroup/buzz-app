@@ -4797,7 +4797,12 @@ export function createRelaySession(
   const shadowComparer =
     relayActivity && activityMode !== "off"
       ? createShadowComparer({
-          base: unread.capability,
+          base: {
+            snapshot: unread.capability.snapshot,
+            activity: unread.capability.activity,
+            shadowState: unread.shadowState,
+            subscribeShadowDirty: unread.subscribeShadowDirty,
+          },
           store: relayActivity,
           members: (): ShadowMember[] => {
             const viewer = transport?.viewer ?? "";

@@ -12,7 +12,11 @@ import type {
   ActivityStatus,
   ActivityStore,
 } from "./activity-store";
-import { rowUnread, type UnreadCapability } from "./unread";
+import {
+  rowUnread,
+  type ShadowChannelState,
+  type UnreadCapability,
+} from "./unread";
 
 export const SHADOW_SCOPES = [
   "channel",
@@ -39,7 +43,12 @@ export type ShadowMember = Readonly<{
   muted: boolean;
 }>;
 
-export type ShadowBase = Pick<UnreadCapability, "snapshot" | "activity">;
+export type ShadowBase = Pick<UnreadCapability, "snapshot" | "activity"> &
+  Readonly<{
+    /** Passive no-fetch, no-refold read returning `undefined` when a channel
+     * has no local evidence yet. Preferred over `snapshot`/`activity`. */
+    shadowState?: (channelId: string) => ShadowChannelState | undefined;
+  }>;
 export type ShadowRelayState = Pick<ActivityState, "rows" | "totals">;
 
 export const SHADOW_DEBOUNCE_MS = 2_000;
@@ -288,9 +297,20 @@ function diffUnread(
 
   let baseBadgeUnread = false;
   let baseBadgeAttention = 0;
+  let observedAny = false;
+  const localStates = new Map<string, ShadowChannelState>();
 
   for (const member of members) {
-    const snap = base.snapshot({ kind: "channel", channelId: member.id });
+    let snap: ReturnType<ShadowBase["snapshot"]>;
+    if (base.shadowState) {
+      const local = base.shadowState(member.id);
+      if (!local) continue;
+      localStates.set(member.id, local);
+      snap = local.snapshot;
+    } else {
+      snap = base.snapshot({ kind: "channel", channelId: member.id });
+    }
+    observedAny = true;
     const row = conversations.get(member.id);
     const localUnread = rowUnread(snap, member.kind === "dm", member.muted);
     const localAttentionCount = (snap.row ?? snap).attentionCount ?? 0;
@@ -333,13 +353,20 @@ function diffUnread(
   }
 
   for (const member of members) {
+    if (base.shadowState && !localStates.has(member.id)) continue;
     const relayThreads = relayThreadsByChannel.get(member.id);
-    const items = base.activity(member.id).items ?? [];
-    const localUnreadThreads = new Set(
-      items
-        .filter((item) => item.unreadCount > 0 || !!item.marked)
-        .map((item) => item.rootId),
-    );
+    const localState = localStates.get(member.id);
+    const localUnreadThreads = localState
+      ? new Set(
+          [...localState.threads.entries()]
+            .filter(([, info]) => info.unread)
+            .map(([rootId]) => rootId),
+        )
+      : new Set(
+          (base.activity(member.id).items ?? [])
+            .filter((item) => item.unreadCount > 0 || !!item.marked)
+            .map((item) => item.rootId),
+        );
     const roots = new Set<string>(localUnreadThreads);
     if (relayThreads) {
       for (const rootId of relayThreads.keys()) roots.add(rootId);
@@ -359,7 +386,7 @@ function diffUnread(
     }
   }
 
-  if (relayRows.totals !== null) {
+  if (relayRows.totals !== null && (observedAny || members.length === 0)) {
     compared.badge = 1;
     const { totals } = relayRows;
     const relayBadgeAttention =
@@ -404,7 +431,13 @@ export function compareUnread(
 }
 
 export type ShadowComparerOptions = Readonly<{
-  base: ShadowBase & Pick<UnreadCapability, "subscribe" | "subscribeActivity">;
+  base: ShadowBase &
+    Partial<Pick<UnreadCapability, "subscribe" | "subscribeActivity">> &
+    Readonly<{
+      /** Passive O(1) dirty signal; when provided, avoids registering
+       * per-channel `subscribe`/`subscribeActivity` listeners on the live path. */
+      subscribeShadowDirty?: (listener: () => void) => () => void;
+    }>;
   store: Pick<
     ActivityStore,
     "snapshot" | "subscribe" | "sinceReadStarted" | "sinceReadCompleted"
@@ -539,6 +572,10 @@ export function createShadowComparer({
 
   const syncChannels = () => {
     if (closed) return;
+    if (base.subscribeShadowDirty) {
+      schedule();
+      return;
+    }
     const current = new Set(members().map((member) => member.id));
     for (const [id, stop] of channelStops) {
       if (current.has(id)) continue;
@@ -551,13 +588,13 @@ export function createShadowComparer({
       activityStops.delete(id);
     }
     for (const channelId of current) {
-      if (!channelStops.has(channelId)) {
+      if (!channelStops.has(channelId) && base.subscribe) {
         channelStops.set(
           channelId,
           base.subscribe({ kind: "channel", channelId }, schedule),
         );
       }
-      if (!activityStops.has(channelId)) {
+      if (!activityStops.has(channelId) && base.subscribeActivity) {
         activityStops.set(
           channelId,
           base.subscribeActivity(channelId, schedule),
@@ -567,6 +604,7 @@ export function createShadowComparer({
     schedule();
   };
 
+  const stopDirty = base.subscribeShadowDirty?.(schedule) ?? (() => {});
   const stopStore = store.subscribe(schedule);
   const stopPreferences = subscribePreferences?.(schedule) ?? (() => {});
   const stopBadgeGates = subscribeBadgeGates?.(schedule) ?? (() => {});
@@ -592,6 +630,7 @@ export function createShadowComparer({
       closed = true;
       clearTimeout(debounceTimer);
       clearTimeout(persistTimer);
+      stopDirty();
       stopStore();
       stopPreferences();
       stopBadgeGates();

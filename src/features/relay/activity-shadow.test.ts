@@ -607,4 +607,65 @@ describe("createShadowComparer", () => {
     expect(snapshotSpy).toHaveBeenCalledTimes(1);
     h.dispose();
   });
+
+  it("uses shadowState and subscribeShadowDirty without registering per-channel listeners or reading unobserved channels", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(1_000_000);
+    const relay = scriptedRelay();
+    relay.read(firstPage([conversationRow(CHANNEL, { unread: true })]));
+    const store = createActivityStore({
+      host: relay.host,
+      storage: memoryStorage(),
+    });
+    const dirtyListeners = new Set<() => void>();
+    const subscribe = vi.fn(() => () => {});
+    const subscribeActivity = vi.fn(() => () => {});
+    const snapshot = vi.fn();
+    const activity = vi.fn();
+    let observed = false;
+
+    const comparer = createShadowComparer({
+      base: {
+        snapshot: snapshot as unknown as ShadowBase["snapshot"],
+        activity: activity as unknown as ShadowBase["activity"],
+        subscribe,
+        subscribeActivity,
+        shadowState: (channelId) =>
+          observed
+            ? {
+                snapshot: snap(channelId, 0, 0),
+                threads: new Map(),
+              }
+            : undefined,
+        subscribeShadowDirty: (listener) => {
+          dirtyListeners.add(listener);
+          return () => void dirtyListeners.delete(listener);
+        },
+      },
+      store,
+      members: () => [{ id: CHANNEL, kind: "channel", muted: false }],
+      subscribeMembers: () => () => {},
+    });
+
+    await store.sync();
+    await vi.advanceTimersByTimeAsync(SHADOW_DEBOUNCE_MS);
+    // No per-channel subscribe/subscribeActivity listeners, no eager snapshot/activity calls,
+    // and unobserved channels are skipped (compared.channel === 0).
+    expect(subscribe).not.toHaveBeenCalled();
+    expect(subscribeActivity).not.toHaveBeenCalled();
+    expect(snapshot).not.toHaveBeenCalled();
+    expect(activity).not.toHaveBeenCalled();
+    expect(comparer.snapshot().compared.channel).toBe(0);
+
+    // Once local evidence arrives, dirty signal schedules a single debounced evaluation.
+    observed = true;
+    for (const fn of dirtyListeners) fn();
+    await vi.advanceTimersByTimeAsync(SHADOW_DEBOUNCE_MS);
+    expect(comparer.snapshot().compared.channel).toBe(1);
+    expect(snapshot).not.toHaveBeenCalled();
+    expect(activity).not.toHaveBeenCalled();
+
+    comparer.dispose();
+    store.dispose();
+  });
 });

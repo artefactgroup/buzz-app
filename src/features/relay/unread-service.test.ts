@@ -19,8 +19,8 @@ import {
 import { RECONNECT_JITTER_MS } from "./activity-binding";
 import type { LiveCallbacks } from "./live";
 import { createRelaySession } from "./session";
-import { keypair, metadata, roster } from "./testing";
-import { provideUnread, type Unread } from "./unread-service";
+import { keypair, metadata, roster, signed } from "./testing";
+import { type BundledUnread, provideUnread } from "./unread-service";
 
 const owners: ReturnType<typeof createRelaySession>[] = [];
 afterEach(() => {
@@ -138,6 +138,16 @@ function makeSession(
   );
   owners.push(owner);
   receive(channelEvents);
+  // Seed one self-authored message so NIP-RS has observed local evidence (read)
+  // for this channel while the relay lists it unread.
+  receive([
+    signed(viewer, {
+      kind: 9,
+      content: "seeded",
+      created_at: 11,
+      tags: [["h", options.channelId]],
+    }),
+  ]);
   return {
     owner,
     relay,
@@ -155,7 +165,7 @@ it("aggregates two sessions, removes disposed sessions, and exposes only enums a
   vi.spyOn(Math, "random").mockReturnValue(0);
   const root = makeRoot();
   const { shadowReports } = provideUnread(root);
-  const unread = root.reflect.get("unread") as Unread;
+  const unread = root.reflect.get("unread") as BundledUnread;
   expect(unread.shadow()).toBeUndefined();
 
   const changes = vi.fn();
@@ -224,7 +234,7 @@ it("aggregates two sessions, removes disposed sessions, and exposes only enums a
 it("reports relay unsupported when /buzz/v1 is absent in shadow mode and undefined when mode is off", async () => {
   const root = makeRoot();
   const { shadowReports } = provideUnread(root);
-  const unread = root.reflect.get("unread") as Unread;
+  const unread = root.reflect.get("unread") as BundledUnread;
 
   const off = makeSession(shadowReports, {
     channelId: CHANNEL,
@@ -251,14 +261,14 @@ it("reports relay unsupported when /buzz/v1 is absent in shadow mode and undefin
   await root.fiber.dispose();
 });
 
-it("exposes a frozen read-only plugin surface with host registries kept private", async () => {
+it("hides shadow diagnostics from external plugins while exposing a frozen read-only surface to bundled plugins", async () => {
   const root = new CordisContext();
   const scopes = new Map<string, CordisContext>();
   const runtime = new PluginRuntime(root, async ({ manifest }) => ({
     apply: (ctx) => void scopes.set(manifest.id, ctx),
   }));
   const { shadowReports } = provideUnread(root);
-  const plugin: PluginInfo = {
+  const externalPlugin: PluginInfo = {
     manifest: { id: "example.observer", name: "observer", apiVersion: 1 },
     source: "external",
     enabled: true,
@@ -267,11 +277,30 @@ it("exposes a frozen read-only plugin surface with host registries kept private"
     reloadable: true,
     error: null,
   };
-  runtime.reconcile([plugin]);
-  await vi.waitFor(() => expect(scopes.size).toBe(1));
+  const bundledPlugin: PluginInfo = {
+    manifest: { id: "example.bundled", name: "bundled", apiVersion: 1 },
+    source: "bundled",
+    enabled: true,
+    revision: "bundled",
+    previous: null,
+    reloadable: false,
+    error: null,
+  };
+  runtime.reconcile([externalPlugin, bundledPlugin]);
+  await vi.waitFor(() => expect(scopes.size).toBe(2));
 
-  const proxy = scopes.get("example.observer")?.reflect.get("unread") as
-    | (Unread & Record<string, unknown>)
+  const externalProxy = scopes.get("example.observer")?.reflect.get("unread") as
+    | (BundledUnread & Record<string, unknown>)
+    | undefined;
+  expect(externalProxy).toBeDefined();
+  expect(externalProxy?.shadowReports).toBeUndefined();
+  expect(externalProxy?.quietAgents).toBeUndefined();
+  expect(externalProxy?.contributions).toBeUndefined();
+  expect(externalProxy?.shadow).toBeUndefined();
+  expect(externalProxy?.subscribeShadow).toBeUndefined();
+
+  const proxy = scopes.get("example.bundled")?.reflect.get("unread") as
+    | (BundledUnread & Record<string, unknown>)
     | undefined;
   expect(proxy).toBeDefined();
   expect(proxy?.shadowReports).toBeUndefined();
@@ -316,11 +345,11 @@ it("isolates throwing subscribeShadow listeners during session setup and teardow
   const { shadowReports } = provideUnread(root);
   const plugin: PluginInfo = {
     manifest: { id: "example.bad-listener", name: "bad", apiVersion: 1 },
-    source: "external",
+    source: "bundled",
     enabled: true,
-    revision: "one",
+    revision: "bundled",
     previous: null,
-    reloadable: true,
+    reloadable: false,
     error: null,
   };
   runtime.reconcile([plugin]);
@@ -328,7 +357,7 @@ it("isolates throwing subscribeShadow listeners during session setup and teardow
 
   const proxy = scopes
     .get("example.bad-listener")
-    ?.reflect.get("unread") as Unread;
+    ?.reflect.get("unread") as BundledUnread;
   const healthy = vi.fn();
   const stopBad = proxy.subscribeShadow(() => {
     throw new Error("plugin listener failed");

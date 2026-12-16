@@ -294,6 +294,9 @@ export class ActivityStore {
   private nipRsSettled: boolean;
   private held: HeldIntent[] = [];
   private heldDropped = 0;
+  private heldFailures = 0;
+  private heldRetryTimer: ReturnType<typeof setTimeout> | undefined;
+  private flushingHeld = false;
   private writing: Promise<unknown> = Promise.resolve();
   private state: ActivityState | undefined;
   private readonly lifetime = new AbortController();
@@ -509,12 +512,19 @@ export class ActivityStore {
   private async write(intents: readonly ReadIntent[]) {
     try {
       const body = { intents: intents.map(intentWire) };
-      return parseIntentResponse(
-        await this.request("/me/read-state", body),
-        intents.length,
-      );
-    } catch {
-      return { outcomes: intents.map(() => "unknown" as const), rows: [] };
+      return {
+        ...parseIntentResponse(
+          await this.request("/me/read-state", body),
+          intents.length,
+        ),
+        error: undefined as unknown,
+      };
+    } catch (error) {
+      return {
+        outcomes: intents.map(() => "unknown" as const),
+        rows: [],
+        error,
+      };
     }
   }
 
@@ -539,16 +549,16 @@ export class ActivityStore {
   /** Resolves once every dispatched write currently in flight has settled. */
   whenFlushed = (): Promise<void> => this.writing.then(() => {});
 
-  private enqueueWrite(
-    epoch: number,
-    intents: readonly ReadIntent[],
-    before: readonly (ActivityRow | undefined)[],
-  ) {
+  private enqueueWrite(epoch: number, intents: readonly ReadIntent[]) {
     const job = async () => {
       for (let at = 0; at < intents.length; at += ACTIVITY_MAX_INTENTS) {
         if (this.closed || epoch !== this.epoch) return;
-        const end = at + ACTIVITY_MAX_INTENTS;
-        await this.post(intents.slice(at, end), before.slice(at, end));
+        const batch = intents.slice(at, at + ACTIVITY_MAX_INTENTS);
+        // Capture `before` right before each batch so an earlier batch or live
+        // update is never overwritten by a stale pre-flush row snapshot.
+        const before = batch.map((intent) => this.list.intend(intent));
+        this.emit();
+        await this.post(batch, before);
       }
     };
     const result = this.writing.then(job);
@@ -557,29 +567,78 @@ export class ActivityStore {
   }
 
   private flushHeld() {
+    if (
+      this.closed ||
+      !this.writesOpen ||
+      !this.held.length ||
+      this.flushingHeld
+    )
+      return;
+    clearTimeout(this.heldRetryTimer);
+    this.heldRetryTimer = undefined;
+    this.flushingHeld = true;
     const epoch = this.epoch;
-    const entries = this.held.splice(0);
-    if (!entries.length) return;
-    const intents = entries.map((entry) => entry.intent);
-    const before = entries.map((entry) =>
-      this.list.matches(entry) ? this.list.intend(entry.intent) : undefined,
-    );
-    void this.enqueueWrite(epoch, intents, before).then(() => {
-      if (!this.closed && epoch === this.epoch) void this.sync();
-    });
+    const job = async () => {
+      try {
+        while (
+          !this.closed &&
+          epoch === this.epoch &&
+          this.writesOpen &&
+          this.held.length
+        ) {
+          const batch = this.held.slice(0, ACTIVITY_MAX_INTENTS);
+          const { outcomes, rows, error } = await this.write(
+            batch.map((entry) => entry.intent),
+          );
+          if (this.closed || epoch !== this.epoch) return;
+          const retry: HeldIntent[] = [];
+          for (let at = 0; at < batch.length; at++) {
+            const entry = batch[at] as HeldIntent;
+            const outcome = outcomes[at];
+            if (outcome === "unknown") {
+              retry.push(entry);
+            } else if (outcome === "applied" && this.list.matches(entry)) {
+              this.list.intend(entry.intent);
+            }
+          }
+          // Replace the processed prefix with only the entries that had unknown
+          // outcomes; any entries appended while the request was in flight stay in order.
+          this.held.splice(0, batch.length, ...retry);
+          for (const row of rows) this.list.put(row, true);
+          this.persist();
+          this.emit();
+          if (retry.length) {
+            const delay = retryDelay(error, ++this.heldFailures, this.random);
+            this.heldRetryTimer = setTimeout(() => {
+              this.heldRetryTimer = undefined;
+              this.flushHeld();
+            }, delay);
+            return;
+          }
+          this.heldFailures = 0;
+        }
+        if (!this.closed && epoch === this.epoch && !this.held.length)
+          void this.sync();
+      } finally {
+        this.flushingHeld = false;
+      }
+    };
+    const result = this.writing.then(job);
+    this.writing = result.catch(() => {});
   }
 
   /** Sends marks one request at a time, in the order asked: their rows change
    * at once, and a mark the relay did not apply is undone. Until both
-   * `carried` and `nipRsSettled` are true, intents wait in an ordered bounded
-   * queue (cap `MAX_HELD_INTENTS`, dropping oldest) and only overlay
-   * `snapshot()`, never mutating the persisted list; `send` returns right
-   * after queueing. A `since` read afterwards brings the totals the write
-   * changed. A mark asked for before a `clear` sends nothing after it. */
+   * `carried` and `nipRsSettled` are true (or while earlier held marks are
+   * still draining), intents wait in an ordered bounded queue (cap
+   * `MAX_HELD_INTENTS`, dropping oldest) and only overlay `snapshot()`, never
+   * mutating the persisted list; `send` returns right after queueing. A `since`
+   * read afterwards brings the totals the write changed. A mark asked for
+   * before a `clear` sends nothing after it. */
   send = async (intents: readonly ReadIntent[]) => {
     if (this.closed || !intents.length) return;
     const epoch = this.epoch;
-    if (!this.writesOpen) {
+    if (!this.writesOpen || this.held.length > 0) {
       for (const intent of intents) {
         const current = this.list.rowFor(intent);
         this.held.push({
@@ -594,11 +653,22 @@ export class ActivityStore {
         this.heldDropped += drop;
       }
       this.emit();
+      if (this.writesOpen) this.flushHeld();
       return;
     }
-    const before = intents.map((intent) => this.list.intend(intent));
-    this.emit();
-    await this.enqueueWrite(epoch, intents, before);
+    if (intents.length <= ACTIVITY_MAX_INTENTS) {
+      const before = intents.map((intent) => this.list.intend(intent));
+      this.emit();
+      const job = async () => {
+        if (this.closed || epoch !== this.epoch) return;
+        await this.post(intents, before);
+      };
+      const result = this.writing.then(job);
+      this.writing = result.catch(() => {});
+      await result;
+    } else {
+      await this.enqueueWrite(epoch, intents);
+    }
     if (!this.closed && epoch === this.epoch) void this.sync();
   };
 
@@ -614,6 +684,9 @@ export class ActivityStore {
   clear() {
     this.epoch++;
     this.held = [];
+    this.heldFailures = 0;
+    clearTimeout(this.heldRetryTimer);
+    this.heldRetryTimer = undefined;
     this.list = new ActivityList();
     this.status = "empty";
     this.storage.clear();
@@ -627,6 +700,8 @@ export class ActivityStore {
     if (this.closed) return;
     this.closed = true;
     this.held = [];
+    clearTimeout(this.heldRetryTimer);
+    this.heldRetryTimer = undefined;
     clearTimeout(this.retryTimer);
     this.lifetime.abort();
     this.listeners.clear();

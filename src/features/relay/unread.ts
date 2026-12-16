@@ -47,6 +47,14 @@ import {
   type QuietAgentView,
 } from "./quiet-agents";
 
+/** Passive, no-fetch, no-refold unread state for one channel with observed local
+ * evidence, used by debounced shadow comparison without triggering lookups or
+ * message folding. */
+export type ShadowChannelState = Readonly<{
+  snapshot: UnreadSnapshot;
+  threads: ReadonlyMap<string, Readonly<{ unread: boolean; marked: boolean }>>;
+}>;
+
 export type UnreadSnapshot = Readonly<{
   target: ReadTarget;
   /** Latest verified content evidence, including read and self-authored
@@ -605,6 +613,7 @@ export function createUnread({
   const activityListeners = new Map<string, Set<() => void>>();
   const activitySnapshots = new Map<string, ThreadActivitySnapshot>();
   const activityDirty = new Set<string>();
+  const shadowDirtyListeners = new Set<() => void>();
   const inboxListeners = new Set<() => void>();
   let inboxSnapshot: InboxSnapshot | undefined;
   let inboxDirty = true;
@@ -2541,6 +2550,7 @@ export function createUnread({
     for (const channelId of changedActivity)
       for (const listener of activityListeners.get(channelId) ?? [])
         notify(listener);
+    for (const listener of shadowDirtyListeners) notify(listener);
   }
   // The read mark covering each device-local message or thread unread when it
   // was first seen. Any later advance, from this device or a peer, ends it.
@@ -4504,6 +4514,94 @@ export function createUnread({
   });
   return {
     capability,
+    /** Passive, no-fetch, no-refold local unread state for shadow comparison.
+     * Returns `undefined` when `channelId` has no local evidence yet. */
+    shadowState(channelId: string): ShadowChannelState | undefined {
+      if (closed || !allowed(channelId) || !known.has(channelId)) return;
+      indexEvidence();
+      const state = reads.state();
+      const dm = isDm(channelId);
+      const key = targetKey({ kind: "channel", channelId });
+      const manual = reads.localUnread(key)
+        ? "local-only"
+        : overrideActive(
+              ownValue(state.overrides, key),
+              effectiveFrontier(state, key, channelId),
+            )
+          ? "remote"
+          : "none";
+      let count = 0;
+      let attention = 0;
+      let markedCount = 0;
+      let markedAttention = 0;
+      let rowCount = 0;
+      let rowAttention = 0;
+      let rowMarked = 0;
+      const threads = new Map<
+        string,
+        Readonly<{ unread: boolean; marked: boolean }>
+      >();
+      for (const entry of byChannel.get(channelId) ?? []) {
+        const { event, rootId } = entry;
+        if (!isUnread(entry, state, dm)) continue;
+        count++;
+        const hasAttention = !!category(entry, dm);
+        if (hasAttention) attention++;
+        const msgMarked = !!reads.localUnread(`msg:${event.id}`);
+        if (msgMarked) {
+          markedCount++;
+          if (hasAttention) markedAttention++;
+        }
+        if (isUnread(entry, state, dm, rowCut(entry, state, dm))) {
+          rowCount++;
+          if (hasAttention) rowAttention++;
+          else if (msgMarked) rowMarked++;
+        }
+        if (entry.parentId && rootId && activityEvidence(entry)) {
+          const prev = threads.get(rootId);
+          const threadMarked =
+            (prev?.marked ?? !!reads.localUnread(`msg:${rootId}`)) || msgMarked;
+          threads.set(rootId, { unread: true, marked: threadMarked });
+        }
+      }
+      const target: ReadTarget = { kind: "channel", channelId };
+      const snapshot: UnreadSnapshot = Object.freeze({
+        target,
+        observedCount: count,
+        attentionCount: attention,
+        coverage: "observed",
+        freshness,
+        manual,
+        ...(markedCount
+          ? {
+              marked: Object.freeze({
+                count: markedCount,
+                attention: markedAttention,
+              }),
+            }
+          : {}),
+        ...(manual === "none"
+          ? {
+              row: Object.freeze({
+                observedCount: rowCount,
+                attentionCount: rowAttention,
+                threadCount: threads.size,
+                markedCount: rowMarked,
+              }),
+            }
+          : {}),
+      });
+      return { snapshot, threads };
+    },
+    /** O(1) dirty signal for debounced shadow comparison; never triggers
+     * eager `compute()` or `computeActivity()` on the live publish path. */
+    subscribeShadowDirty(listener: () => void) {
+      if (closed) return () => {};
+      shadowDirtyListeners.add(listener);
+      return () => {
+        shadowDirtyListeners.delete(listener);
+      };
+    },
     /** The thread `event` is in for quiet-agent scopes: the root its retained
      * ancestry resolves to, else the root its tags name, else itself. */
     threadRoot: (event: EventData) => quietRoot(event),
@@ -4680,6 +4778,7 @@ export function createUnread({
       activityListeners.clear();
       activitySnapshots.clear();
       activityDirty.clear();
+      shadowDirtyListeners.clear();
       events.clear();
       verifiedRoots.clear();
       rootChannels.clear();

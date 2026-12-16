@@ -831,3 +831,61 @@ test("held marks queued before the first read still apply once their rows load",
   await store.sync();
   expect(row(store, `channel:${noPreview}`)?.unread).toBe(true);
 });
+
+test("a failed held-mark flush keeps only unknown and unsent batches for backoff retry without restoring stale rows", async () => {
+  vi.useFakeTimers();
+  const relay = scriptedRelay();
+  relay.read(
+    firstPage([
+      conversationRow(CHANNEL, { unread: true, preview: hex("a") }),
+      conversationRow(DM, { kind: "dm", unread: true, preview: hex("b") }),
+    ]),
+  );
+  const store = createTestStore({
+    host: relay.host,
+    storage: memoryStorage(),
+    random: () => 0,
+  });
+  await store.sync();
+
+  // Queue 101 held marks: batch 1 (100) marks CHANNEL read; batch 2 (1) marks DM read.
+  const first100 = Array.from({ length: 100 }, () =>
+    through(CHANNEL, hex("a")),
+  );
+  await store.send([...first100, through(DM, hex("b"))]);
+  expect(store.heldCount).toBe(101);
+
+  // Batch 1 succeeds and echoes CHANNEL read; batch 2 fails with 500.
+  relay.write(
+    applied(100, [
+      conversationRow(CHANNEL, { unread: false, preview: hex("a") }),
+    ]),
+  );
+  relay.write({}, { status: 500 });
+  store.setNipRsSettled(true);
+  store.setCarried(true);
+  await store.whenFlushed();
+
+  // Only the 1 failed intent remains held; batch 1 is not replayed and CHANNEL stays read.
+  expect(store.heldCount).toBe(1);
+  expect(relay.writes()).toHaveLength(2);
+  expect(row(store, `channel:${CHANNEL}`)?.unread).toBe(false);
+
+  // Backoff retry sends only the 1 remaining DM intent and succeeds.
+  relay.write(
+    applied(1, [
+      conversationRow(DM, { kind: "dm", unread: false, preview: hex("b") }),
+    ]),
+  );
+  relay.read({ rows: [], totals: null, marker: "101.0" });
+  await vi.advanceTimersByTimeAsync(2_000);
+  await store.whenFlushed();
+
+  expect(store.heldCount).toBe(0);
+  expect(relay.writes()).toHaveLength(3);
+  expect(
+    (relay.writes()[2]?.body as { intents: unknown[] } | undefined)?.intents,
+  ).toHaveLength(1);
+  expect(row(store, `dm:${DM}`)?.unread).toBe(false);
+  store.dispose();
+});

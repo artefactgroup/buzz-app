@@ -241,16 +241,7 @@ export type {
   ReadingHandle,
 } from "../features/relay/unread";
 export type { ReadTarget } from "../features/relay/read-state-model";
-export type {
-  ShadowCarryoverStatus,
-  ShadowDirection,
-  ShadowMismatchCounts,
-  ShadowRelayStatus,
-  ShadowReport,
-  ShadowScope,
-  ShadowSummary,
-  Unread,
-} from "../features/relay/unread-service";
+export type { Unread } from "../features/relay/unread-service";
 export type {
   QuietAgentConversation,
   QuietAgentConversations,
