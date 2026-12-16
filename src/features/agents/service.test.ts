@@ -97,6 +97,7 @@ import {
   type Agents,
   type AgentHandle,
   type AgentSession,
+  agentRestartControls,
   AgentsService,
   type AgentType,
   type AgentVoiceSeat,
@@ -16314,7 +16315,7 @@ it.each(["relaunch", "cancel"])(
     await vi.advanceTimersByTimeAsync(0);
     expect(heard(first.run)).toEqual(["already heard"]);
 
-    const release = await first.service.holdForRestart();
+    const release = await agentRestartControls(first.service).holdForRestart();
     assert.exists(release);
     const saved = readCheckpoints(open());
     const wake = { channel, topLevel: true, text: "plugin request" } as const;

@@ -804,9 +804,24 @@ export function connectAgent(
   return bindOwn(self, agent, live);
 }
 
+let prepareAgentRestart: (
+  service: AgentsService,
+) => Promise<(() => Promise<void>) | null>;
+/** Restart admission belongs to the host. Cordis exposes service methods
+ * to plugins, including methods omitted from the plugin's TypeScript type. */
+export function agentRestartControls(service: AgentsService) {
+  const runners = runnersOf(service);
+  return {
+    hasPendingWork: () => runners.hasPendingWork(),
+    holdStarts: () => runners.holdStarts(),
+    holdForRestart: () => prepareAgentRestart(service),
+  };
+}
+
 export class AgentsService extends Service implements Agents {
   static {
     bindOwn = (service, agent, live) => service.#connectAgent(agent, live);
+    prepareAgentRestart = (service) => service.#holdForRestart();
   }
   private readonly sessionAdmissions;
   readonly invocationSubthreads = true as const;
@@ -3498,13 +3513,9 @@ export class AgentsService extends Service implements Agents {
   /** Whether any local agent has a turn working now, of any kind: mentions,
    * watches, timers and plugin wakes. Quitting or restarting stops it. */
   isWorking = () => runnersOf(this).isWorking();
-  /** Whether any local agent has work that an idle restart would stop. */
-  hasPendingWork = () => runnersOf(this).hasPendingWork();
-  /** Holds new starts during installation while delivery continues. */
-  holdStarts = () => runnersOf(this).holdStarts();
   /** Reserves an idle restart and saves the relay replay boundary before Quit.
    * Call the returned release if the restart is canceled or fails. */
-  holdForRestart = async () => {
+  async #holdForRestart() {
     const release = runnersOf(this).holdForRestart();
     if (!release) return null;
     try {
@@ -3516,7 +3527,7 @@ export class AgentsService extends Service implements Agents {
     let canceled: Promise<void> | undefined;
     return () =>
       (canceled ??= this.mentionListeners.cancelRestart().finally(release));
-  };
+  }
   /** Whether a local agent is in a call, a Huddle or a phone DM voice call. */
   inVoiceCall = () => runnersOf(this).inVoiceCall();
   subscribeWorking = (listener: () => void) =>
