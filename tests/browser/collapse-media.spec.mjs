@@ -751,9 +751,9 @@ test.describe("a forwarded gallery at the latest message", () => {
   test("keeps tile spacing through two wheel round trips", async ({
     page,
     app,
+    browserName,
   }, info) => {
     await page.setViewportSize({ width: 1280, height: 800 });
-    const webkit = page.context().browser()?.browserType().name() === "webkit";
     const { history, row, append } = await openMediaFixture(page, app);
     const { card } = forwardGallery(row, append, "Photo album", true);
     const previews = card.locator(mediaPreview);
@@ -782,15 +782,15 @@ test.describe("a forwarded gallery at the latest message", () => {
     expectInset(initial.control, initial.tiles[0]);
 
     const trips = [];
-    for (const _trip of [1, 2]) {
+    for (const trip of [1, 2]) {
       const start = await galleryGeometry(hide);
       await wheel(page, -560, history);
       const away = await galleryGeometry(hide);
       // WebKit under-corrects by 2-4 px when rows mount above the viewport
-      // mid-wheel, so the first trip can land short of the wheel's distance.
+      // mid-wheel, which happens only on the first trip away.
       expect(
         Math.abs(away.fromLatest - start.fromLatest - 560),
-      ).toBeLessThanOrEqual(webkit ? 4 : 1);
+      ).toBeLessThanOrEqual(browserName === "webkit" && trip === 1 ? 4 : 1);
       expect(away.tiles[0].top).toBeGreaterThan(away.history.bottom);
 
       await wheel(page, 640, history);
