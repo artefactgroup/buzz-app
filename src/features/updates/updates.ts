@@ -30,7 +30,16 @@ export type UpdateStatus =
     }
   | { state: "error"; message: string };
 
-export type InstallStep = "checking" | "downloading" | "installing";
+// "restarting": an unattended install finished and waits for idle agents.
+export type InstallStep =
+  | "checking"
+  | "downloading"
+  | "installing"
+  | "restarting";
+
+/** Holds agents' queued work from starting while a restart nears; the
+ * install calls it off with the returned release. */
+export type RestartAdmission = () => (() => void) | null;
 
 /** A check run while an update waits; the waiting update stays installable. */
 export type RefreshStatus =
@@ -298,22 +307,47 @@ export function createUpdates(
     });
   };
 
+  /** An unattended install that waits to restart, with the terminal hold. */
+  let installed: string | null = null;
+
+  /** Restarts into the installed update once `admit` holds agents' starts.
+   * A refusal keeps the install waiting; a failed restart releases the
+   * terminal hold, and the installed update applies on the next launch. */
+  const restartInstalled = async (admit: RestartAdmission) => {
+    const release = installed && !disposed ? admit() : null;
+    if (!release) return;
+    installed = null;
+    try {
+      await platform.relaunch();
+    } catch (err) {
+      release();
+      installInFlight = false;
+      await platform.releaseRestart?.().catch(() => {});
+      failInstall(err);
+    }
+  };
+
   /** Installs the ready update with no one watching. Unlike a click, it
    * installs the downloaded release without looking for a newer one, so a
    * refusal costs no feed request: the hourly check replaces a stale one. It
-   * holds the restart against terminals first; then `proceed` has the last
-   * word. A refusal leaves the update ready and releases the hold. */
+   * holds the restart against terminals first; then `admit` holds agents'
+   * starts or refuses. A refusal leaves the update ready and releases both.
+   * Work queued during the install defers the restart, which then keeps the
+   * terminal hold until `restartInstalled` succeeds. */
   const installUnattended = async (
     shown: UpdateStatus,
-    proceed: () => boolean,
+    admit: RestartAdmission,
   ) => {
     const current = installTarget(shown);
     if (!current || current.isOlder) return;
     installInFlight = true;
     let reserved = false;
+    let release: (() => void) | null = null;
     try {
       reserved = (await platform.reserveRestart?.()) === true;
-      if (!reserved || disposed || update !== current || !proceed()) return;
+      if (!reserved || disposed || update !== current) return;
+      release = admit();
+      if (!release) return;
       revision++;
       manualResultRequested = false;
       setStatus({
@@ -324,12 +358,20 @@ export function createUpdates(
       });
       await current.install();
       update = null;
-      await platform.relaunch();
+      installed = current.version;
       reserved = false;
+      setStatus({
+        state: "installing",
+        version: current.version,
+        isOlder: false,
+        step: "restarting",
+      });
+      await restartInstalled(admit);
     } catch (err) {
       failInstall(err);
     } finally {
-      installInFlight = false;
+      release?.();
+      if (!installed) installInFlight = false;
       if (reserved) await platform.releaseRestart?.().catch(() => {});
       if (disposed) await closeUpdate();
     }
@@ -644,6 +686,7 @@ export function createUpdates(
       status.state === "ready" && replacement?.revision === revision,
     installAndRelaunch,
     installUnattended,
+    restartInstalled,
     dispose() {
       disposed = true;
       revision++;

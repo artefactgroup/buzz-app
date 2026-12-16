@@ -22,6 +22,7 @@ export function UpdateAction({ updates }: { updates: Updates }) {
           checking: "Checking for updates",
           downloading: `Downloading ${status.version}`,
           installing: "Updating Buzz",
+          restarting: "Buzz will restart when it's idle",
         }[status.step]
       : null;
   const label = busy ?? `${action}. Buzz will restart.`;

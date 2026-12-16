@@ -61,7 +61,8 @@ watch, timer or plugin is lost.
 Launching Buzz with `BUZZ_AUTOMATIC_APP_UPDATES=beta` installs each Beta update
 as soon as it has downloaded, then restarts. Other channels keep the click. It
 waits while a local agent has work, a call is connected, unsent drafts would be
-lost, or a terminal session is open, and never stops an agent. See
+lost, or a terminal session is open, and never stops an agent. Work that
+queues during the install delays the restart until it finishes. See
 [releases](releases.md#automatic-installs).
 
 ## What Buzz is

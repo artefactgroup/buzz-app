@@ -86,9 +86,12 @@ install schedule, it never stops a working agent, because the restart loses work
 an agent started for a watch, timer or plugin; only turns started by a mention
 can resume. No terminal can start from the moment Buzz commits to the install
 until it restarts, and a refusal or failure lets terminals start again. The
-other conditions are checked again right before the install. An older release
-is never installed this way. A failed install waits for the next check to find
-the release again.
+other conditions are checked again right before the install, and from then until
+the restart agents start no queued work. If work queued during the install, the
+restart waits until agents are idle again; the installed update shows as waiting
+to restart and is not installed again. An older release is never installed this
+way. A failed install waits for the next check to find the release again; a
+failed restart leaves the installed update for the next launch.
 
 Older builds that only support interval timers can lose calendar timer wake
 history when they save an agent record. Buzz offers an older release only when

@@ -22,12 +22,15 @@ let platform: UpdatePlatform & {
 let install: ReturnType<typeof vi.fn>;
 let busy: boolean;
 let terminalOpen: boolean;
+/** Holds on agents' starts that the install has not released. */
+let agentHolds: number;
 let updates: Updates | undefined;
 let automatic: ReturnType<typeof createAutomaticInstalls> | undefined;
 
 beforeEach(() => {
   vi.useFakeTimers();
   busy = terminalOpen = false;
+  agentHolds = 0;
   install = vi.fn(async () => {});
   platform = {
     desktop: true,
@@ -76,7 +79,18 @@ async function launch(selected: string, automaticChannels?: string[]) {
     },
   } as unknown as Window;
   updates = createUpdates(platform, host);
-  automatic = createAutomaticInstalls(updates, { agentsWorking: () => busy });
+  automatic = createAutomaticInstalls(
+    updates,
+    { agentsWorking: () => busy },
+    () => {
+      agentHolds++;
+      let held = true;
+      return () => {
+        if (held) agentHolds--;
+        held = false;
+      };
+    },
+  );
   await vi.waitFor(() =>
     expect(["ready", "installing", "error"]).toContain(
       updates?.snapshot().state,
@@ -86,11 +100,57 @@ async function launch(selected: string, automaticChannels?: string[]) {
 
 const tick = () => vi.advanceTimersByTimeAsync(SCHEDULE_TICK_MS);
 
-it("installs a ready update on a listed channel and keeps the hold through the relaunch", async () => {
+it("installs a ready update on a listed channel and keeps both holds through the relaunch", async () => {
+  install.mockImplementationOnce(async () => {
+    expect(agentHolds).toBe(1);
+  });
   await launch("beta", ["beta"]);
   await vi.waitFor(() => expect(platform.relaunch).toHaveBeenCalledOnce());
   expect(install).toHaveBeenCalledOnce();
+  expect(agentHolds).toBe(1);
   expect(platform.releaseRestart).not.toHaveBeenCalled();
+});
+
+it("defers the restart while work queued during the install runs, without installing again", async () => {
+  // A turn queues while the install holds agents' starts.
+  install.mockImplementationOnce(async () => {
+    busy = true;
+  });
+  await launch("beta", ["beta"]);
+  await vi.waitFor(() =>
+    expect(updates?.snapshot()).toMatchObject({
+      state: "installing",
+      step: "restarting",
+    }),
+  );
+  expect(platform.relaunch).not.toHaveBeenCalled();
+  // The queued turn may start; terminals stay held for the restart.
+  expect(agentHolds).toBe(0);
+  expect(platform.releaseRestart).not.toHaveBeenCalled();
+
+  await tick();
+  const shown = updates?.snapshot();
+  if (shown) await updates?.installAndRelaunch(shown);
+  expect(platform.relaunch).not.toHaveBeenCalled();
+  expect(install).toHaveBeenCalledOnce();
+  expect(platform.check).toHaveBeenCalledOnce();
+
+  busy = false;
+  await tick();
+  await vi.waitFor(() => expect(platform.relaunch).toHaveBeenCalledOnce());
+  expect(install).toHaveBeenCalledOnce();
+  expect(agentHolds).toBe(1);
+  expect(platform.releaseRestart).not.toHaveBeenCalled();
+});
+
+it("releases both holds when the restart fails", async () => {
+  platform.relaunch.mockRejectedValueOnce(new Error("no bundle"));
+  await launch("beta", ["beta"]);
+  await vi.waitFor(() =>
+    expect(platform.releaseRestart).toHaveBeenCalledOnce(),
+  );
+  expect(agentHolds).toBe(0);
+  expect(updates?.snapshot()).toEqual({ state: "error", message: "no bundle" });
 });
 
 it("leaves the update for a click when the selected channel isn't listed", async () => {
@@ -149,6 +209,7 @@ it("releases the hold when an agent starts while it is taken", async () => {
     expect(platform.releaseRestart).toHaveBeenCalledOnce(),
   );
   expect(install).not.toHaveBeenCalled();
+  expect(agentHolds).toBe(0);
   expect(updates?.snapshot()).toMatchObject({ state: "ready" });
 
   busy = false;
@@ -163,5 +224,6 @@ it("releases the hold when the install fails", async () => {
     expect(platform.releaseRestart).toHaveBeenCalledOnce(),
   );
   expect(updates?.snapshot()).toEqual({ state: "error", message: "disk full" });
+  expect(agentHolds).toBe(0);
   expect(platform.relaunch).not.toHaveBeenCalled();
 });

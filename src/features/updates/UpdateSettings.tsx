@@ -140,6 +140,7 @@ export function UpdateSettings({
             checking: "Checking for updates…",
             downloading: `Downloading ${status.version}…`,
             installing: "Installing update…",
+            restarting: `Version ${status.version} is installed. Buzz will restart when it's idle.`,
           }[status.step]
         : "",
     ready:

@@ -221,8 +221,7 @@ export function createServices() {
   // A scheduled install waits for agents' turns within its window, and skips
   // the day rather than drop a call: the owner's Huddle, or a phone call whose
   // agent voice runs here. Unsent drafts hold it the same way while Drafts &
-  // sent, which lists them after the restart, is off. An automatic install
-  // waits for all three.
+  // sent, which lists them after the restart, is off.
   const installGuards = {
     agentsWorking: agents.isWorking,
     draftsAtRisk: () =>
@@ -237,7 +236,13 @@ export function createServices() {
       ),
   };
   const installSchedule = createInstallSchedule(updates, installGuards);
-  const automaticInstalls = createAutomaticInstalls(updates, installGuards);
+  // An automatic install also waits for queued agent work, and holds new
+  // turns from starting between its last check and the restart.
+  const automaticInstalls = createAutomaticInstalls(
+    updates,
+    { ...installGuards, agentsWorking: agents.hasPendingWork },
+    agents.holdStarts,
+  );
   ctx.effect(() => plugins.holdUpdates(agents.workingPlugins));
   ctx.effect(() =>
     plugins.protectRemoval({
