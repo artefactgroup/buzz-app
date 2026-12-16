@@ -300,6 +300,8 @@
     "updater:allow-install",
     "core:resources:allow-close",
     "allow-update-restart",
+    "allow-update-reserve-restart",
+    "allow-update-release-restart",
     "allow-update-channels",
     "allow-update-channel-check",
     "core:window:allow-close",
