@@ -791,6 +791,15 @@ test.describe("Inline", () => {
     await expect(pullHeading(github(page))).toBeVisible();
     await page.reload();
     await expect(pullHeading(github(page))).toBeVisible();
+    // The reload starts from the cached session. The live one rebuilds the
+    // composer and the sheet docked in it, so wait for the live composer.
+    await expect(
+      page.getByRole("textbox", {
+        name: "Message #Alpha",
+        exact: true,
+        includeHidden: true,
+      }),
+    ).toBeEditable();
     // The layer closes and its tab opens. The draft stays.
     await moveToSidePanel.click();
     await expect(github(page)).toHaveCount(0);
