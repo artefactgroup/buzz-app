@@ -1295,7 +1295,7 @@ export function Settings({
     routeParams &&
     typeof routeParams === "object" &&
     "category" in routeParams
-      ? pluginCategoryDefinitions.find((c) => c.id === routeParams.category)?.id
+      ? pluginCategoryDefinitions.find((c) => c.id === routeParams.category)
       : undefined;
   const [localPluginFilter, setLocalPluginFilter] =
     useState<(typeof pluginTabs)[number]["value"]>("installed");
@@ -1337,17 +1337,14 @@ export function Settings({
   const pluginOrder = coreView ? coreOrder : installedOrder;
   const alphabetical =
     (coreView || installedView) && pluginOrder === "alphabetical";
-  const intro = browseCategory
-    ? {
-        title: pluginCategoryLabel(browseCategory),
-        description: "Explore the plugins that come with Buzz.",
-      }
-    : installedView
+  const intro =
+    browseCategory ??
+    (installedView
       ? {
-          title: "Installed",
+          label: "Installed",
           description: "Manage your plugins and check for updates.",
         }
-      : undefined;
+      : undefined);
   const pluginSearch = useRef<HTMLElement>(null);
   const searchTrigger = useRef<HTMLButtonElement>(null);
   const [searchOpen, setSearchOpen] = useState(false);
@@ -1492,7 +1489,7 @@ export function Settings({
     if (!pluginsVisited) return EMPTY_PLUGIN_GROUPS;
     if (browseCategory) {
       const category = coreCategories.find(
-        (group) => group.id === browseCategory,
+        (group) => group.id === browseCategory.id,
       );
       return category
         ? [{ id: "core", label: "Core", plugins: category.plugins }]
@@ -2512,7 +2509,7 @@ export function Settings({
                 )}
               {catalog && intro && (
                 <header className={styles.pluginIntro}>
-                  <h1 className={styles.pluginHeadline}>{intro.title}</h1>
+                  <h1 className={styles.pluginHeadline}>{intro.label}</h1>
                   <p className="m-0 text-pretty text-body text-secondary">
                     {intro.description}
                   </p>
