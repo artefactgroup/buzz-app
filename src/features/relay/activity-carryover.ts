@@ -281,15 +281,20 @@ export function muteIntents(
     }));
 }
 
-/** Sends `intents`, re-sending only those whose outcome is unknown, until
- * every outcome is known or the attempts run out. True when all are known. */
-async function settle(store: ActivityStore, intents: readonly ReadIntent[]) {
+/** Sends `intents`, re-sending only those whose outcome is unknown on a 200
+ * response, and stopping immediately on any failed HTTP request or `Retry-After`
+ * wait so the caller honours backoff and rate limits. */
+async function settle(
+  store: ActivityStore,
+  intents: readonly ReadIntent[],
+): Promise<{ done: boolean; retryAfterMs: number }> {
   let left = intents;
   for (let attempt = 0; attempt < ATTEMPTS && left.length; attempt++) {
-    const outcomes: readonly IntentOutcome[] = await store.carry(left);
+    const { outcomes, retryAfterMs, failed } = await store.carry(left);
     left = left.filter((_, index) => outcomes[index] === "unknown");
+    if (failed || retryAfterMs > 0) return { done: false, retryAfterMs };
   }
-  return !left.length;
+  return { done: !left.length, retryAfterMs: 0 };
 }
 
 /** The sidebar mutes, once the move can run: a read of the relay list has
@@ -306,23 +311,30 @@ const CARRY_BACKOFF_MS = 2_000;
 const CARRY_BACKOFF_MAX_MS = 5 * 60_000;
 const CARRY_EVIDENCE_ATTEMPTS = 10;
 
+type MoveOutcome =
+  | { kind: "done" }
+  | { kind: "evidence" }
+  | { kind: "retry"; retryAfterMs: number };
+
 async function move(
   source: CarryoverSource,
   store: ActivityStore,
   proceed: (ready: boolean) => boolean,
-) {
+): Promise<MoveOutcome> {
   await source.base.ensure().catch(() => {});
   const muted = readyMutes(source, store);
-  if (!muted) return true;
+  if (!muted) return { kind: "done" };
   if (!store.isMutesMoved) {
-    if (!(await settle(store, muteIntents(muted, store)))) return false;
+    const res = await settle(store, muteIntents(muted, store));
+    if (!res.done) return { kind: "retry", retryAfterMs: res.retryAfterMs };
     store.settleMutes();
   }
-  if (!source.confirmed()) return true;
-  if (!proceed(evidenceReady(source, store))) return "evidence";
-  if (!(await settle(store, carryIntents(source, store)))) return false;
+  if (!source.confirmed()) return { kind: "done" };
+  if (!proceed(evidenceReady(source, store))) return { kind: "evidence" };
+  const res = await settle(store, carryIntents(source, store));
+  if (!res.done) return { kind: "retry", retryAfterMs: res.retryAfterMs };
   store.settleCarryover();
-  return true;
+  return { kind: "done" };
 }
 
 export function carryBackoff(failures: number, random: () => number) {
@@ -346,14 +358,14 @@ function evidenceWait() {
   };
 }
 
-function refreshFor(moved: false | "evidence", store: ActivityStore) {
-  return moved === "evidence" ? store.sync() : Promise.resolve();
+function refreshFor(moved: MoveOutcome, store: ActivityStore) {
+  return moved.kind === "evidence" ? store.sync() : Promise.resolve();
 }
 
 /** Runs the one-time NIP-RS carryover once ready: mutes first (`set_state`),
  * then `carry_unread` for every NIP-RS-unread channel and listed thread,
- * retrying unknowns until every outcome is known, then opening the write
- * hold via `store.settleCarryover()`. */
+ * retrying unknowns (honouring `Retry-After`) until every outcome is known,
+ * then opening the write hold via `store.settleCarryover()`. */
 export function createCarryover(
   source: CarryoverSource,
   store: ActivityStore,
@@ -364,14 +376,14 @@ export function createCarryover(
   let waiting: ReturnType<typeof setTimeout> | undefined;
   let closed = false;
   const evidence = evidenceWait();
-  const backoff = (moved: false | "evidence") =>
-    moved === "evidence"
+  const backoff = (moved: Exclude<MoveOutcome, { kind: "done" }>) =>
+    moved.kind === "evidence"
       ? carryBackoff(evidence.unready() - 1, random)
-      : carryBackoff(failures++, random);
+      : Math.max(moved.retryAfterMs, carryBackoff(failures++, random));
   async function attempt() {
     if (!due(source, store)) return;
     const moved = await move(source, store, evidence.proceed);
-    if (moved === true || closed) return;
+    if (moved.kind === "done" || closed) return;
     waiting = setTimeout(() => {
       const retry = () => {
         waiting = undefined;
@@ -394,4 +406,152 @@ export function createCarryover(
     },
   };
   return carryover;
+}
+
+/** After mutes have moved, only preference changes made after the baseline are
+ * sent with `set_state`, so a mute set on another device is never undone by
+ * stale preferences. An unknown outcome stays unsettled until either a resend
+ * gets a known outcome or a post-write `since` read confirms the relay row. */
+export function followMutes(
+  store: ActivityStore,
+  muted: () => ReadonlySet<string> | undefined,
+  random: () => number = Math.random,
+) {
+  const follower = new MuteFollower(store, muted, random);
+  return Object.assign(follower.follow, {
+    hasUnsettled: () => follower.hasUnsettled(),
+    dispose: () => follower.dispose(),
+  });
+}
+
+const relayListsMoved = (store: ActivityStore) =>
+  store.isMutesMoved &&
+  store.isRefreshed &&
+  store.snapshot().status === "ready";
+
+class MuteFollower {
+  private running = false;
+  private again = false;
+  private failures = 0;
+  private baseline: Set<string> | undefined;
+  /** Channels whose last write outcome was `"unknown"`, mapped to the
+   * `sinceReadCompleted` count when that unknown outcome arrived so a stale
+   * pre-write row can never prematurely settle a reversed preference. */
+  private readonly unsettled = new Map<string, number>();
+  private waiting: ReturnType<typeof setTimeout> | undefined;
+  private closed = false;
+
+  constructor(
+    private readonly store: ActivityStore,
+    private readonly muted: () => ReadonlySet<string> | undefined,
+    private readonly random: () => number,
+  ) {}
+
+  follow = () => {
+    if (this.closed || this.waiting) return;
+    if (this.running) {
+      this.again = true;
+      return;
+    }
+    const changes = this.changes();
+    if (changes.length) this.start(changes);
+    else this.failures = 0;
+  };
+
+  hasUnsettled() {
+    return this.unsettled.size > 0;
+  }
+
+  dispose() {
+    this.closed = true;
+    clearTimeout(this.waiting);
+  }
+
+  private settle(channelId: string, state: SetState["state"]) {
+    this.unsettled.delete(channelId);
+    if (state === "muted") this.baseline?.add(channelId);
+    else this.baseline?.delete(channelId);
+  }
+
+  private changes() {
+    const muted = this.muted();
+    if (!muted) return [];
+    this.baseline ??= new Set(muted);
+    if (!relayListsMoved(this.store)) return [];
+    const rows = [...this.store.snapshot().rows.values()];
+    this.dropUnlisted(muted, rows);
+    return rows.flatMap((row) => this.change(row, muted));
+  }
+
+  private dropUnlisted(
+    muted: ReadonlySet<string>,
+    rows: readonly ActivityRow[],
+  ) {
+    const listed = new Set(
+      rows.filter((row) => row.kind !== "thread").map((row) => row.channelId),
+    );
+    for (const channelId of this.baseline ?? [])
+      if (!muted.has(channelId) && !listed.has(channelId))
+        this.baseline?.delete(channelId);
+  }
+
+  private change(row: ActivityRow, muted: ReadonlySet<string>): SetState[] {
+    if (row.kind === "thread") return [];
+    const { channelId } = row;
+    const wanted = muted.has(channelId);
+    const unsettledAt = this.unsettled.get(channelId);
+    const changed =
+      wanted !== this.baseline?.has(channelId) || unsettledAt !== undefined;
+    if (!changed) return [];
+    const state = wanted ? "muted" : "default";
+    // Require either a differing relay row OR an unconfirmed unknown outcome
+    // whose post-write `since` read has not yet completed before settling.
+    const postWriteConfirmed =
+      unsettledAt === undefined || this.store.sinceReadCompleted > unsettledAt;
+    if (wanted !== row.muted || !postWriteConfirmed)
+      return [{ type: "set_state", target: { channelId }, state }];
+    this.settle(channelId, state);
+    return [];
+  }
+
+  private start(changes: readonly SetState[]) {
+    this.running = true;
+    void this.send(changes).finally(() => {
+      this.running = false;
+      if (!this.again) return;
+      this.again = false;
+      this.follow();
+    });
+  }
+
+  private async send(changes: readonly SetState[]) {
+    const result = await this.store.carry(changes).catch(() => ({
+      outcomes: [] as readonly IntentOutcome[],
+      retryAfterMs: 0,
+      failed: true,
+    }));
+    if (this.closed) return;
+    let lost = false;
+    const readSeq = this.store.sinceReadCompleted;
+    changes.forEach(({ target, state }, index) => {
+      const outcome = result.outcomes[index];
+      if (outcome && outcome !== "unknown")
+        this.settle(target.channelId, state);
+      else {
+        lost = true;
+        this.unsettled.set(target.channelId, readSeq);
+      }
+    });
+    if (!lost) {
+      this.failures = 0;
+      return;
+    }
+    this.waiting = setTimeout(
+      () => {
+        this.waiting = undefined;
+        this.follow();
+      },
+      Math.max(result.retryAfterMs, carryBackoff(this.failures++, this.random)),
+    );
+  }
 }

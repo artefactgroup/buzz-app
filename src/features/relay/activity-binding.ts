@@ -6,7 +6,11 @@
  * as soon as it can.
  */
 
-import { createCarryover, type CarryoverSource } from "./activity-carryover";
+import {
+  createCarryover,
+  followMutes,
+  type CarryoverSource,
+} from "./activity-carryover";
 import type { ActivityStore } from "./activity-store";
 import { liveMessage } from "./activity-unread";
 import type { RelayEvent } from "./events";
@@ -65,18 +69,44 @@ export function bindRelayActivity({
   target = typeof window === "undefined" ? undefined : window,
 }: RelayActivityBinding) {
   const carryover = createCarryover(source, store, random);
+  const mutes = followMutes(store, source.muted, random);
   let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
+  let mutesReady = false;
+  let lastSinceSeq = store.sinceReadCompleted;
   const sync = () => void store.sync();
-  const carry = () => void carryover.run();
+  /** Trigger `mutes()` only on the transition into ready-after-move or when an
+   * unsettled mute outcome gets a new post-write `since` read, avoiding a full
+   * row scan on every unrelated live message or read emit. */
+  const checkMutesReady = () => {
+    const ready =
+      store.isMutesMoved &&
+      store.isRefreshed &&
+      store.snapshot().status === "ready";
+    const transitioned = ready && !mutesReady;
+    mutesReady = ready;
+    const sinceSeq = store.sinceReadCompleted;
+    const sinceAdvanced = sinceSeq > lastSinceSeq;
+    lastSinceSeq = sinceSeq;
+    if (transitioned || (sinceAdvanced && mutes.hasUnsettled())) mutes();
+  };
+  const carry = () => void carryover.run().then(checkMutesReady);
   const joined = joinWatcher(source, sync);
   const stops = [
-    store.subscribe(carry),
-    source.base.subscribeSync(carry),
+    store.subscribe(() => {
+      if (!store.isCarried) carry();
+      else checkMutesReady();
+    }),
+    source.base.subscribeSync(() => {
+      if (!store.isCarried) carry();
+    }),
     subscribeRoster(() => {
       joined();
-      carry();
+      if (!store.isCarried) carry();
     }),
-    subscribeMuted(carry),
+    subscribeMuted(() => {
+      mutes();
+      if (!store.isCarried) carry();
+    }),
   ];
   target?.addEventListener("focus", sync);
   sync();
@@ -92,6 +122,7 @@ export function bindRelayActivity({
       target?.removeEventListener("focus", sync);
       for (const stop of stops) stop();
       carryover.dispose();
+      mutes.dispose();
       store.dispose();
     },
   };
