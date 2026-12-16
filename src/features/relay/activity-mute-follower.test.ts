@@ -190,6 +190,66 @@ it("sends set_state default when an unmute reverses an applied mute with no echo
   h.follow.dispose();
 });
 
+it("does not settle an unknown mute against an overlapping pre-write since read that finishes after the write", async () => {
+  vi.useFakeTimers();
+  const h = await setupFollower();
+
+  const realRequest = h.relay.host.request;
+  let holdSince = true;
+  const releaseSince: (() => void)[] = [];
+  h.relay.host.request = async (path, body, signal) => {
+    if (holdSince && body === undefined && path.includes("since=")) {
+      await new Promise<void>((resolve) => {
+        releaseSince.push(resolve);
+      });
+    }
+    return realRequest(path, body, signal);
+  };
+
+  // Start a pre-write since read (R1) BEFORE the mute write.
+  h.relay.read({
+    rows: [conversationRow(CHANNEL, { unread: false, muted: false })],
+    totals: totals(),
+    marker: "100.6",
+  });
+  const preWriteSync = h.store.sync();
+  await vi.waitFor(() => expect(releaseSince).toHaveLength(1));
+
+  // Mute write returns unknown (relay actually applied it).
+  h.relay.write({ outcomes: ["unknown"], rows: [] });
+  h.setMuted([CHANNEL]);
+  await vi.waitFor(() => expect(h.relay.writes()).toHaveLength(1));
+
+  // Pre-write since read R1 completes now with stale muted: false, while post-write R2 is held!
+  h.relay.read({
+    rows: [conversationRow(CHANNEL, { unread: false, muted: true })],
+    totals: totals(),
+    marker: "100.7",
+  });
+  releaseSince[0]?.();
+  await vi.waitFor(() => expect(h.store.sinceReadCompleted).toBe(1));
+  await vi.waitFor(() => expect(releaseSince).toHaveLength(2));
+
+  // User unmutes while R2 is still in flight; backoff fires and must NOT settle against R1's stale row!
+  h.relay.write(
+    applied(1, [conversationRow(CHANNEL, { unread: false, muted: false })]),
+  );
+  h.setMuted([]);
+  await vi.advanceTimersByTimeAsync(2_000);
+  await vi.waitFor(() => expect(h.relay.writes()).toHaveLength(2));
+  expect(h.relay.writes()[1]?.body).toEqual({
+    intents: [
+      { type: "set_state", target: { channel_id: CHANNEL }, state: "default" },
+    ],
+  });
+
+  holdSince = false;
+  h.relay.read({ rows: [], totals: null, marker: "100.8" });
+  for (const release of releaseSince.slice(1)) release();
+  await preWriteSync;
+  h.follow.dispose();
+});
+
 it("honours 429 Retry-After on mute follower writes", async () => {
   vi.useFakeTimers();
   vi.setSystemTime(1_000_000);

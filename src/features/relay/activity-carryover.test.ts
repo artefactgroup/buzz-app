@@ -76,7 +76,7 @@ function makeSource(
     snapshots?: Record<string, UnreadSnapshot>;
     threads?: Record<
       string,
-      readonly { rootId: string; unreadCount: number }[]
+      readonly { rootId: string; unreadCount: number; marked?: number }[]
     >;
     cutOff?: ReadonlySet<string>;
     readState?: ReadState;
@@ -106,6 +106,7 @@ function makeSource(
         createdAt: 100,
         preview: "",
         unreadCount: item.unreadCount,
+        ...(item.marked !== undefined ? { marked: item.marked } : {}),
       })),
     }),
     cutOff: (channelId: string) => overrides.cutOff?.has(channelId) ?? false,
@@ -404,4 +405,72 @@ it("honours 429 Retry-After on carryover writes without back-to-back retries", a
   await vi.waitFor(() => expect(store.isCarried).toBe(true));
   expect(relay.writes()).toHaveLength(2);
   carryover.dispose();
+});
+
+it("carryIntents excludes device-only message marks on both channels and threads", async () => {
+  const markedOnlyThread = hex("7");
+  const mixedThread = hex("8");
+  const { store } = makeStore([
+    conversationRow(CHANNEL, { unread: false }),
+    conversationRow(DM, { kind: "dm", unread: false }),
+    threadRow(markedOnlyThread, CHANNEL, { unread: false }),
+    threadRow(mixedThread, CHANNEL, { unread: false }),
+  ]);
+  await store.sync();
+
+  const source = makeSource({
+    channels: [
+      { id: CHANNEL, dm: false },
+      { id: DM, dm: true },
+    ],
+    snapshots: {
+      // CHANNEL has only a device-local message mark: must NOT emit carry_unread.
+      [CHANNEL]: makeSnapshot(CHANNEL, {
+        observedCount: 1,
+        attentionCount: 0,
+        marked: { count: 1, attention: 0 },
+        row: {
+          observedCount: 1,
+          attentionCount: 0,
+          threadCount: 0,
+          markedCount: 1,
+        },
+      }),
+      // DM has 1 device mark plus 1 genuine unread message: MUST emit carry_unread.
+      [DM]: makeSnapshot(DM, {
+        observedCount: 2,
+        attentionCount: 2,
+        marked: { count: 1, attention: 1 },
+        row: {
+          observedCount: 2,
+          attentionCount: 2,
+          threadCount: 0,
+          markedCount: 0,
+        },
+      }),
+    },
+    threads: {
+      [CHANNEL]: [
+        { rootId: markedOnlyThread, unreadCount: 1, marked: 1 },
+        { rootId: mixedThread, unreadCount: 2, marked: 1 },
+      ],
+    },
+    readState: {
+      frontiers: {
+        [CHANNEL]: 50,
+        [DM]: 50,
+        [`thread:${markedOnlyThread}`]: 50,
+        [`thread:${mixedThread}`]: 50,
+      },
+      overrides: {},
+    },
+  });
+
+  expect(carryIntents(source, store)).toEqual([
+    {
+      type: "carry_unread",
+      target: { channelId: CHANNEL, rootId: mixedThread },
+    },
+    { type: "carry_unread", target: { channelId: DM } },
+  ]);
 });

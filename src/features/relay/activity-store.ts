@@ -46,6 +46,10 @@ export type CarryResult = Readonly<{
   outcomes: readonly IntentOutcome[];
   retryAfterMs: number;
   failed: boolean;
+  /** `sinceReadStarted` observed right when the write settled, before any
+   * post-write `sync()` begins, so callers can require a read started *after*
+   * the write to confirm an `"unknown"` outcome. */
+  sinceReadStarted: number;
 }>;
 
 export type ActivityHealthSnapshot = Readonly<{
@@ -911,7 +915,12 @@ export class ActivityStore {
    * stop immediately on rate-limit/error responses and back off cleanly. */
   carry = async (intents: readonly ReadIntent[]): Promise<CarryResult> => {
     if (this.closed || !intents.length)
-      return { outcomes: [], retryAfterMs: 0, failed: false };
+      return {
+        outcomes: [],
+        retryAfterMs: 0,
+        failed: false,
+        sinceReadStarted: this.sinceStarted,
+      };
     const early = (intent: ReadIntent) =>
       intent.type === "carry_unread" || intent.type === "set_state";
     if (!intents.every(early))
@@ -922,14 +931,24 @@ export class ActivityStore {
       for (let at = 0; at < intents.length; at += ACTIVITY_MAX_INTENTS) {
         if (this.closed || epoch !== this.epoch) {
           collected.push(...intents.slice(at).map(() => "unknown" as const));
-          return { outcomes: collected, retryAfterMs: 0, failed: true };
+          return {
+            outcomes: collected,
+            retryAfterMs: 0,
+            failed: true,
+            sinceReadStarted: this.sinceStarted,
+          };
         }
         const batch = intents.slice(at, at + ACTIVITY_MAX_INTENTS);
         const { outcomes, rows, retryAfterMs, failed } =
           await this.write(batch);
         if (this.closed || epoch !== this.epoch) {
           collected.push(...intents.slice(at).map(() => "unknown" as const));
-          return { outcomes: collected, retryAfterMs, failed: true };
+          return {
+            outcomes: collected,
+            retryAfterMs,
+            failed: true,
+            sinceReadStarted: this.sinceStarted,
+          };
         }
         for (const row of rows) this.list.put(row, true);
         this.list.trim();
@@ -939,10 +958,20 @@ export class ActivityStore {
         if (failed || retryAfterMs > 0) {
           const remaining = intents.length - (at + batch.length);
           for (let i = 0; i < remaining; i++) collected.push("unknown");
-          return { outcomes: collected, retryAfterMs, failed: true };
+          return {
+            outcomes: collected,
+            retryAfterMs,
+            failed: true,
+            sinceReadStarted: this.sinceStarted,
+          };
         }
       }
-      return { outcomes: collected, retryAfterMs: 0, failed: false };
+      return {
+        outcomes: collected,
+        retryAfterMs: 0,
+        failed: false,
+        sinceReadStarted: this.sinceStarted,
+      };
     };
     const result = this.writing.then(job);
     this.writing = result.catch(() => {});

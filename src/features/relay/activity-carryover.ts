@@ -20,11 +20,7 @@ import {
   ownValue,
   type ReadState,
 } from "./read-state-model";
-import {
-  rowUnread,
-  type UnreadCapability,
-  type UnreadSnapshot,
-} from "./unread";
+import type { UnreadCapability, UnreadSnapshot } from "./unread";
 
 /** Each request is retried this many times before the move waits for the
  * next trigger to try again. */
@@ -155,6 +151,21 @@ const threadUnread = (
     ),
   );
 
+/** Whether a channel row is unread from shared NIP-RS state, excluding
+ * device-only per-message marks (`msg:`) which are never sent to the relay. */
+function carryRowUnread(snapshot: UnreadSnapshot, dm: boolean, muted: boolean) {
+  if (snapshot.manual !== "none") return true;
+  const base = snapshot.row ?? snapshot;
+  const markedCount = Math.max(
+    snapshot.marked?.count ?? 0,
+    snapshot.row?.markedCount ?? 0,
+  );
+  const markedAttention = snapshot.marked?.attention ?? 0;
+  const observed = Math.max(0, (base.observedCount ?? 0) - markedCount);
+  const attention = Math.max(0, (base.attentionCount ?? 0) - markedAttention);
+  return observed > 0 && (dm || !muted || attention > 0);
+}
+
 /** The channel's timeline when evidence cannot decide it. */
 function timelineVerdict(
   source: CarryoverSource,
@@ -164,7 +175,7 @@ function timelineVerdict(
 ) {
   if (!channelStored(state, channel.id)) return false;
   const { id, dm, snapshot } = channel;
-  return rowUnread(snapshot, dm, muted.has(id))
+  return carryRowUnread(snapshot, dm, muted.has(id))
     ? true
     : timelineUnread(source, state, channel, muted);
 }
@@ -230,7 +241,7 @@ export function carryIntents(
     const decided = evidenceDecides(source, channel, sampled);
     const timeline = decided
       ? channelStored(state, channelId) &&
-        rowUnread(channel.snapshot, channel.dm, muted.has(channelId))
+        carryRowUnread(channel.snapshot, channel.dm, muted.has(channelId))
       : timelineVerdict(source, state, channel, muted) !== false;
     const rowThreads = decided
       ? []
@@ -254,9 +265,11 @@ const carryUnread = (target: ActivityTarget): ReadIntent => ({
   target,
 });
 
-/** A channel's listed threads with unread replies. */
+/** A channel's listed threads with shared (non-device-mark) unread replies. */
 const unreadThreads = (base: UnreadCapability, channelId: string) =>
-  (base.activity(channelId).items ?? []).filter((item) => item.unreadCount > 0);
+  (base.activity(channelId).items ?? []).filter(
+    (item) => item.unreadCount - (item.marked ?? 0) > 0,
+  );
 
 const threadStored = (state: ReadState, channelId: string, rootId: string) =>
   effectiveFrontier(state, `thread:${rootId}`, channelId) !== undefined;
@@ -435,8 +448,9 @@ class MuteFollower {
   private failures = 0;
   private baseline: Set<string> | undefined;
   /** Channels whose last write outcome was `"unknown"`, mapped to the
-   * `sinceReadCompleted` count when that unknown outcome arrived so a stale
-   * pre-write row can never prematurely settle a reversed preference. */
+   * `sinceReadStarted` count when that unknown outcome arrived so neither a
+   * stale cached row nor an overlapping pre-write read can prematurely settle
+   * a reversed preference. */
   private readonly unsettled = new Map<string, number>();
   /** Last state confirmed written by an `"applied"` response, so a reversed
    * preference never settles against a stale cached row before the post-write
@@ -546,10 +560,11 @@ class MuteFollower {
       outcomes: [] as readonly IntentOutcome[],
       retryAfterMs: 0,
       failed: true,
+      sinceReadStarted: this.store.sinceReadStarted,
     }));
     if (this.closed) return;
     let lost = false;
-    const readSeq = this.store.sinceReadCompleted;
+    const readSeq = result.sinceReadStarted;
     changes.forEach(({ target, state }, index) => {
       const outcome = result.outcomes[index];
       if (outcome && outcome !== "unknown")
