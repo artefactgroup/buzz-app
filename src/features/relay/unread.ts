@@ -4564,6 +4564,30 @@ export function createUnread({
           threads.set(rootId, { unread: true, marked: threadMarked });
         }
       }
+      // Include explicit whole-thread unread marks (e.g. Inbox Undo via
+      // `thread:` local unread or active NIP-RS override) even when replies are read.
+      for (const key of reads.localUnreadKeys()) {
+        if (!key.startsWith("thread:")) continue;
+        const root = key.slice(7);
+        const saved = reads.localCover(key);
+        const home =
+          saved?.[2] ?? byId.get(root)?.channelId ?? reads.home(root);
+        if (home !== channelId) continue;
+        const prev = threads.get(root);
+        threads.set(root, { unread: true, marked: prev?.marked ?? false });
+      }
+      for (const [key, value] of Object.entries(state.overrides)) {
+        if (!key.startsWith("thread:")) continue;
+        const root = key.slice(7);
+        const home = byId.get(root)?.channelId ?? reads.home(root);
+        if (
+          home === channelId &&
+          overrideActive(value, effectiveFrontier(state, key, channelId))
+        ) {
+          const prev = threads.get(root);
+          threads.set(root, { unread: true, marked: prev?.marked ?? false });
+        }
+      }
       const target: ReadTarget = { kind: "channel", channelId };
       const snapshot: UnreadSnapshot = Object.freeze({
         target,

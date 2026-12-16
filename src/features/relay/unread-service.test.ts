@@ -9,6 +9,7 @@ import {
   hex,
   memoryStorage,
   scriptedRelay,
+  threadRow,
   totals,
 } from "./activity-relay-fixture";
 import {
@@ -18,7 +19,13 @@ import {
 } from "./activity-shadow";
 import { RECONNECT_JITTER_MS } from "./activity-binding";
 import type { LiveCallbacks } from "./live";
+import { readJournal, type ReadJournal } from "./read-state-storage";
 import { createRelaySession } from "./session";
+import {
+  decodeReadState,
+  signReadState,
+  // @ts-expect-error Test the production Node codec with disposable identities.
+} from "../../../browser-host/read-state.mjs";
 import { keypair, metadata, roster, signed } from "./testing";
 import { type BundledUnread, provideUnread } from "./unread-service";
 
@@ -396,5 +403,144 @@ it("isolates throwing subscribeShadow listeners during session setup and teardow
   stopBad();
   stopHealthyB();
   await runtime.dispose();
+  await root.fiber.dispose();
+});
+
+it("includes manual whole-thread marks (Undo) in shadow comparison whether the relay lists the thread or omits it", async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(1_000_000);
+  vi.spyOn(Math, "random").mockReturnValue(0);
+  vi.stubEnv("VITE_BUZZ_RELAY_V1_UNREAD", "shadow");
+  const root = makeRoot();
+  const { shadowReports } = provideUnread(root);
+  const unread = root.reflect.get("unread") as BundledUnread;
+
+  const viewer = keypair();
+  const peer = keypair();
+  const relayKey = keypair();
+  const rootEvent = signed(viewer, {
+    kind: 9,
+    content: "root",
+    created_at: 11,
+    tags: [["h", CHANNEL]],
+  });
+  const replyEvent = signed(peer, {
+    kind: 9,
+    content: "reply",
+    created_at: 12,
+    tags: [
+      ["h", CHANNEL],
+      ["e", rootEvent.id, "", "root"],
+    ],
+  });
+  const relay = scriptedRelay();
+  const saved = {
+    v: 1,
+    marker: "100.5",
+    rows: [
+      conversationRow(CHANNEL, { unread: false }),
+      threadRow(rootEvent.id, CHANNEL, { unread: false }),
+    ],
+    totals: totals(),
+  };
+  // 1 for initial bind sync, 1 for Step 1 reconnect (plus 1 if roster-join triggers sync).
+  relay.read({ rows: [], totals: null, marker: "100.6" });
+  relay.read({ rows: [], totals: null, marker: "100.7" });
+  relay.read({ rows: [], totals: null, marker: "100.8" });
+  let receive!: (events: ReturnType<typeof signed>[]) => void;
+  let established!: LiveCallbacks["established"];
+  let state!: LiveCallbacks["state"];
+  const channelEvents = [
+    roster(relayKey, CHANNEL, [viewer.pubkey, peer.pubkey], 10),
+    metadata(relayKey, CHANNEL, CHANNEL, 10, []),
+  ];
+  let journal: ReadJournal | undefined;
+  const owner = createRelaySession(
+    {
+      viewer: viewer.pubkey,
+      relayAuthor: relayKey.pubkey,
+      query: async () => channelEvents,
+      media: () => undefined,
+      activityApi: relay.host,
+      readState: {
+        decode: async (events) => decodeReadState(events, viewer.secret),
+        sign: async (intent) => signReadState(intent, viewer.secret),
+        publish: async () => {},
+      },
+      subscribe(callbacks) {
+        receive = callbacks.receive as typeof receive;
+        established = callbacks.established;
+        state = callbacks.state;
+        return { update() {}, retry() {}, dispose() {} };
+      },
+    },
+    {
+      readStateFloor: () => 0,
+      readPublisherLock: async (_signal, work) => work(),
+      readStateStorage: {
+        capture: async () => (journal ? structuredClone(journal) : undefined),
+        async update(change) {
+          journal = readJournal(change(journal), viewer.pubkey);
+          return journal;
+        },
+        close() {},
+      },
+      activityStorage: memoryStorage(saved),
+      shadowReports,
+    },
+  );
+  owners.push(owner);
+  receive(channelEvents);
+  receive([rootEvent, replyEvent]);
+
+  // Read the thread, then choose Undo (manual whole-thread mark while replies stay read).
+  await owner.session.unread
+    .reading(CHANNEL, rootEvent.id)
+    .catchUp(replyEvent.id);
+  await owner.session.unread.markUnreadLocal({
+    kind: "thread",
+    channelId: CHANNEL,
+    rootId: rootEvent.id,
+  });
+
+  // 1. With the relay thread row listed (and held mark_unread overlaying unread: true), both sides agree.
+  await vi.advanceTimersByTimeAsync(SHADOW_DEBOUNCE_MS);
+  state({ status: "retrying", routes: [] });
+  state({ status: "connected", routes: [] });
+  established(undefined, { route: "membership", continuous: true });
+  await vi.advanceTimersByTimeAsync(
+    RECONNECT_JITTER_MS + SHADOW_PERSISTENCE_MS + SHADOW_DEBOUNCE_MS,
+  );
+  expect(unread.shadow()?.compared.thread).toBe(1);
+  expect(unread.shadow()?.mismatch.thread).toEqual({
+    relayOnly: 0,
+    nipRsOnly: 0,
+  });
+
+  // 2. When the relay omits/removes the thread row, the manual thread mark still compares as nipRsOnly.
+  relay.read({
+    rows: [],
+    removed: [{ kind: "thread", id: rootEvent.id }],
+    totals: totals(),
+    marker: "101.0",
+  });
+  state({ status: "retrying", routes: [] });
+  state({ status: "connected", routes: [] });
+  established(undefined, { route: "membership", continuous: true });
+  await vi.advanceTimersByTimeAsync(RECONNECT_JITTER_MS + SHADOW_DEBOUNCE_MS);
+  relay.read({ rows: [], totals: null, marker: "101.1" });
+  state({ status: "retrying", routes: [] });
+  state({ status: "connected", routes: [] });
+  established(undefined, { route: "membership", continuous: true });
+  await vi.advanceTimersByTimeAsync(
+    RECONNECT_JITTER_MS + SHADOW_PERSISTENCE_MS + SHADOW_DEBOUNCE_MS,
+  );
+  expect(unread.shadow()?.compared.thread).toBe(1);
+  expect(unread.shadow()?.mismatch.thread).toEqual({
+    relayOnly: 0,
+    nipRsOnly: 1,
+  });
+
+  owner.dispose();
   await root.fiber.dispose();
 });
