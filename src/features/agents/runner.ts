@@ -90,6 +90,7 @@ import {
   classify,
   notRun,
   type ClassifierContext,
+  textless,
   type ClassifierOutcome,
   type ClassifierInput,
 } from "./classifier";
@@ -3327,16 +3328,21 @@ export class AgentRunners {
     const classifier = trigger.watch.classifier as NonNullable<
       EventWatch["classifier"]
     >;
+    const kinds = trigger.type === "source" ? [] : trigger.watch.kinds;
     const outcomes = Promise.all(
-      inputs.map((input) =>
-        this.classify(runner, agent, classifier, input, live).catch((error) => {
-          console.warn(
-            `Agent ${agent.name} could not classify an event`,
-            error,
-          );
-          return undefined;
-        }),
-      ),
+      inputs.map((input) => {
+        const skipped = "event" in input && textless(input.event, kinds);
+        if (skipped) return skipped.result;
+        return this.classify(runner, agent, classifier, input, live).catch(
+          (error) => {
+            console.warn(
+              `Agent ${agent.name} could not classify an event`,
+              error,
+            );
+            return undefined;
+          },
+        );
+      }),
     );
     const previous = runner.classified;
     runner.classified = (async () => {

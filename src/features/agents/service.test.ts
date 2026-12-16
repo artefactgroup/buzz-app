@@ -12120,7 +12120,10 @@ function sent(jev: FakeJev, i = 0) {
   if (!request) throw new Error(`no call ${i}`);
   return {
     state: JSON.parse(request.state) as {
-      context: { thread: { is_reply: boolean; parent: unknown } };
+      context: {
+        thread: { is_reply: boolean; parent: unknown };
+        reacted_to?: { content: string } | null;
+      };
     },
     questions: request.questions,
   };
@@ -12130,7 +12133,7 @@ const failure = (reason: DecisionFailure): DecisionResult => ({
   backend: "typesafe",
   reason,
 });
-async function classifiedAgent(jev: FakeJev) {
+async function classifiedAgent(jev: FakeJev, kinds: readonly number[] = [9]) {
   const harness = await setup({ jev });
   await harness.service.create({ type: "example/echo", name: "Echo" });
   await harness.service.save(bot, {
@@ -12142,7 +12145,7 @@ async function classifiedAgent(jev: FakeJev) {
         enabled: true,
         since: 1,
         channels: [channel],
-        kinds: [9],
+        kinds,
         classifier: {
           questions: {
             deploy: { question: "Is it about a deploy?", threshold: 0.5 },
@@ -12635,6 +12638,72 @@ it("classifies a watched event of an agent whose community is not selected", asy
     classifier: { outcome: "passed" },
   });
 });
+
+it("gives the classifier the post a reaction reacts to, only from the same channel", async () => {
+  const jev = fakeJev();
+  const { native, emit } = await classifiedAgent(jev, [7]);
+  const target = event("t", { content: "The deploy is failing" });
+  const elsewhere = event("x", { tags: [["h", "other-channel"]] });
+  native.query.mockImplementation(async (_, [filter]) =>
+    [target, elsewhere].filter((post) =>
+      (filter as { ids: string[] }).ids.includes(post.id),
+    ),
+  );
+  emit({
+    events: [
+      event("like", {
+        kind: 7,
+        content: "👍",
+        tags: [
+          ["h", channel],
+          ["e", target.id],
+          ["e", "bad"],
+        ],
+      }),
+      event("away", {
+        kind: 7,
+        content: "👍",
+        tags: [
+          ["h", channel],
+          ["e", elsewhere.id],
+        ],
+      }),
+    ],
+  });
+  await vi.waitFor(() => expect(jev.decide).toHaveBeenCalledTimes(2));
+  expect(sent(jev, 0).state.context.reacted_to?.content).toBe(
+    "The deploy is failing",
+  );
+  expect(sent(jev, 1).state.context.reacted_to).toBeNull();
+});
+
+it.each([
+  { kinds: [5], runs: 1 },
+  { kinds: [], runs: 0 },
+])(
+  "skips the classifier for an event with no text: kinds $kinds runs $runs",
+  async ({ kinds, runs }) => {
+    const jev = fakeJev();
+    const { run, emit } = await classifiedAgent(jev, kinds);
+    emit({
+      events: [
+        event("del", {
+          kind: 5,
+          content: "",
+          tags: [
+            ["h", channel],
+            ["e", "a".repeat(64)],
+          ],
+        }),
+      ],
+    });
+    if (runs) await vi.waitFor(() => expect(run).toHaveBeenCalledOnce());
+    await settle();
+    await settle();
+    expect(run).toHaveBeenCalledTimes(runs);
+    expect(jev.decide).not.toHaveBeenCalled();
+  },
+);
 
 it("classifies a reply without its parent when the parent lookup does not answer", async () => {
   vi.useFakeTimers({ shouldAdvanceTime: true });

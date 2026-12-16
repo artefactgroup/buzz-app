@@ -238,6 +238,7 @@ import {
 } from "../relay/events";
 import { relayPartition } from "../relay/partition";
 import { threadReference } from "../relay/thread-reference";
+import { reactionTarget } from "../relay/reaction-target";
 import { agentSender as classedAsAgent } from "../relay/quiet-agents";
 import {
   type ModelRouter,
@@ -4304,46 +4305,69 @@ export class AgentsService extends Service implements Agents {
         channels?.get?.(channelId))
       : undefined;
     const parent = threadReference(event)?.parentId ?? null;
-    let found: RelayEvent | undefined;
-    const native = this.native;
-    if (parent && native)
-      try {
-        // Bounded: classified events release in order, so a stuck lookup
-        // would hold back every later one.
-        let timer: ReturnType<typeof setTimeout> | undefined;
-        [found] = await Promise.race([
-          native.query(agent, [{ ids: [parent], limit: 1 }]),
-          new Promise<never>((_, reject) => {
-            timer = setTimeout(
-              () => reject(new Error("The parent lookup timed out")),
-              PARENT_LOOKUP_MS,
-            );
-          }),
-        ]).finally(() => clearTimeout(timer));
-      } catch {
-        // The parent stays unknown; the classifier still runs.
-      }
+    const reaction = event.kind === 7 ? reactionTarget(event) : undefined;
+    const [found, reacted] = await Promise.all([
+      parent ? this.lookup(agent, parent) : undefined,
+      reaction ? this.lookup(agent, reaction) : undefined,
+    ]);
+    const quote = (post: RelayEvent | undefined) =>
+      post
+        ? {
+            author: {
+              role:
+                post.pubkey === agent.pubkey
+                  ? ("self" as const)
+                  : post.pubkey === agent.owner
+                    ? ("owner" as const)
+                    : ("other" as const),
+              name: this.displayName(agent, post.pubkey),
+            },
+            content: excerpt(post.content),
+          }
+        : null;
     return {
       channel: { name: summary?.name ?? null },
-      thread: {
-        is_reply: !!parent,
-        parent: found
-          ? {
-              author: {
-                role:
-                  found.pubkey === agent.pubkey
-                    ? "self"
-                    : found.pubkey === agent.owner
-                      ? "owner"
-                      : "other",
-                name: this.displayName(agent, found.pubkey),
-              },
-              content: excerpt(found.content),
-            }
-          : null,
-      },
+      thread: { is_reply: !!parent, parent: quote(found) },
+      // Only a post in the event's own channel, so no other channel leaks in.
+      ...(reaction
+        ? {
+            reacted_to: quote(
+              reacted?.tags.find((tag) => tag[0] === "h")?.[1] === channelId
+                ? reacted
+                : undefined,
+            ),
+          }
+        : {}),
       mentions: mentionFacts(event.tags, agent.pubkey, agent.owner),
     };
+  }
+  /** One event by id from the agent's relay, or undefined. Bounded:
+   * classified events release in order, so a stuck lookup would hold back
+   * every later one. */
+  private async lookup(
+    agent: Agent,
+    id: string,
+  ): Promise<RelayEvent | undefined> {
+    const native = this.native;
+    if (!native) return undefined;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const [found] = await Promise.race([
+        native.query(agent, [{ ids: [id], limit: 1 }]),
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(
+            () => reject(new Error("The event lookup timed out")),
+            PARENT_LOOKUP_MS,
+          );
+        }),
+      ]);
+      return found;
+    } catch {
+      // It stays unknown; the classifier still runs.
+      return undefined;
+    } finally {
+      clearTimeout(timer);
+    }
   }
   private displayName(agent: Agent, pubkey: string) {
     return (
