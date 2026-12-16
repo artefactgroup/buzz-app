@@ -151,6 +151,10 @@ export function UpdateSettings({
         : "",
     error: "",
   };
+  // The installed update can wait a long time for agents to go idle, so
+  // there is no action to show, not even a busy one.
+  const awaitingRestart =
+    status.state === "installing" && status.step === "restarting";
   const label =
     status.state === "ready" || status.state === "installing"
       ? status.isOlder
@@ -289,32 +293,34 @@ export function UpdateSettings({
             </span>
           }
           action={
-            <>
-              <Button
-                type="button"
-                loading={pending}
-                disabled={channel.channels.length > 0 && !channel.selected}
-                onClick={() =>
-                  void (status.state === "ready"
-                    ? updates.installAndRelaunch(status)
-                    : updates.checkForUpdate())
-                }
-              >
-                {label}
-              </Button>
-              {status.state === "ready" && (
+            !awaitingRestart && (
+              <>
                 <Button
                   type="button"
-                  loading={
-                    refresh?.state === "checking" ||
-                    refresh?.state === "downloading"
+                  loading={pending}
+                  disabled={channel.channels.length > 0 && !channel.selected}
+                  onClick={() =>
+                    void (status.state === "ready"
+                      ? updates.installAndRelaunch(status)
+                      : updates.checkForUpdate())
                   }
-                  onClick={() => void updates.checkForUpdate()}
                 >
-                  Check for updates
+                  {label}
                 </Button>
-              )}
-            </>
+                {status.state === "ready" && (
+                  <Button
+                    type="button"
+                    loading={
+                      refresh?.state === "checking" ||
+                      refresh?.state === "downloading"
+                    }
+                    onClick={() => void updates.checkForUpdate()}
+                  >
+                    Check for updates
+                  </Button>
+                )}
+              </>
+            )
           }
         />
       </div>

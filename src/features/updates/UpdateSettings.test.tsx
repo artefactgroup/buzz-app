@@ -160,6 +160,30 @@ it("shows progress, then applies a downloaded update", async () => {
   await vi.waitFor(() => expect(relaunch).toHaveBeenCalledOnce());
 });
 
+it("shows only the status while an installed update waits to restart", async () => {
+  updates = createUpdates({
+    desktop: true,
+    check: async () => null,
+    relaunch: async () => {},
+  });
+  vi.spyOn(updates, "snapshot").mockReturnValue({
+    state: "installing",
+    version: "1.2.4",
+    isOlder: false,
+    step: "restarting",
+  });
+  render(<UpdateSettings updates={updates} active />);
+  expect(
+    await screen.findByText(
+      "Version 1.2.4 is installed. Buzz will restart when it's idle.",
+    ),
+  ).toBeVisible();
+  expect(screen.queryByRole("button", { name: "Update now" })).toBeNull();
+  expect(
+    screen.queryByRole("button", { name: "Check for updates" }),
+  ).toBeNull();
+});
+
 it("reports failures and retries", async () => {
   const check = vi
     .fn<UpdatePlatform["check"]>()
