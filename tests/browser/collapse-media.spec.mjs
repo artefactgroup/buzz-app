@@ -751,7 +751,6 @@ test.describe("a forwarded gallery at the latest message", () => {
   test("keeps tile spacing through two wheel round trips", async ({
     page,
     app,
-    browserName,
   }, info) => {
     await page.setViewportSize({ width: 1280, height: 800 });
     const { history, row, append } = await openMediaFixture(page, app);
@@ -784,13 +783,49 @@ test.describe("a forwarded gallery at the latest message", () => {
     const trips = [];
     for (const trip of [1, 2]) {
       const start = await galleryGeometry(hide);
+      // DIAGNOSTIC: frame-by-frame record of the wheel away.
+      const recorder = await history.evaluateHandle((scroller) => {
+        const log = [];
+        const t0 = performance.now();
+        const read = (kind, extra) =>
+          log.push({
+            kind,
+            t: Math.round(performance.now() - t0),
+            top: scroller.scrollTop,
+            height: scroller.scrollHeight,
+            ...extra,
+          });
+        const onScroll = () => read("scroll");
+        const onCorrection = (event) => read("correction", event.detail);
+        const onEnd = () => read("scrollend");
+        scroller.addEventListener("scroll", onScroll);
+        scroller.addEventListener("scrollend", onEnd);
+        scroller.addEventListener("virtua-scroll-correction", onCorrection);
+        let frame = requestAnimationFrame(function tick() {
+          read("frame");
+          frame = requestAnimationFrame(tick);
+        });
+        return {
+          stop() {
+            cancelAnimationFrame(frame);
+            scroller.removeEventListener("scroll", onScroll);
+            scroller.removeEventListener("scrollend", onEnd);
+            scroller.removeEventListener(
+              "virtua-scroll-correction",
+              onCorrection,
+            );
+            return log;
+          },
+        };
+      });
       await wheel(page, -560, history);
       const away = await galleryGeometry(hide);
-      // WebKit under-corrects by 2-4 px when rows mount above the viewport
-      // mid-wheel, which happens only on the first trip away.
+      console.log(
+        `DIAG trip ${trip} ${JSON.stringify({ start: [start.scroll, start.fromLatest], away: [away.scroll, away.fromLatest], log: await recorder.evaluate((r) => r.stop()) })}`,
+      );
       expect(
         Math.abs(away.fromLatest - start.fromLatest - 560),
-      ).toBeLessThanOrEqual(browserName === "webkit" && trip === 1 ? 4 : 1);
+      ).toBeLessThanOrEqual(1);
       expect(away.tiles[0].top).toBeGreaterThan(away.history.bottom);
 
       await wheel(page, 640, history);
