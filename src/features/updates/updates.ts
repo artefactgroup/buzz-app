@@ -5,6 +5,9 @@ export type UpdateChannel = { id: string; label: string };
 export type UpdateChannelConfig = {
   channels: UpdateChannel[];
   default: string;
+  /** The channels whose ready updates install without a click, as the
+   * person launching Buzz listed them. */
+  automatic?: string[];
 };
 const CHANNEL_KEY = "buzz-update-channel.v1";
 
@@ -154,6 +157,7 @@ export function createUpdates(
     selected: "",
     error: null as string | null,
   };
+  let automaticChannels: readonly string[] = [];
   let revision = 0;
   let disposed = false;
   let update: UpdateHandle | null = null;
@@ -432,6 +436,7 @@ export function createUpdates(
         if (disposed) return false;
         channelsLoaded = true;
         if (config) {
+          automaticChannels = config.automatic ?? [];
           channelState = {
             channels: config.channels,
             selected: "",
@@ -531,6 +536,9 @@ export function createUpdates(
     snapshot: () => status,
     refreshSnapshot: () => refresh,
     channelSnapshot: () => channelState,
+    /** Whether the selected channel's ready updates install without a click. */
+    installsAutomatically: () =>
+      !channelState.error && automaticChannels.includes(channelState.selected),
     selectChannel(id: string) {
       if (disposed || downloadInFlight || installInFlight) return;
       if (!channelState.channels.some((channel) => channel.id === id))

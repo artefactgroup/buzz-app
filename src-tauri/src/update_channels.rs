@@ -1,4 +1,4 @@
-use crate::update_channel_config::{parse, Config};
+use crate::update_channel_config::{parse, Config, AUTOMATIC_ENV};
 use std::time::Duration;
 use tauri::{Manager, State};
 use tauri_plugin_updater::UpdaterExt;
@@ -7,12 +7,14 @@ pub(crate) fn compiled_config() -> Option<Config> {
     if tauri::is_dev() || !cfg!(buzz_updater_enabled) {
         return None;
     }
-    parse(
+    let config = parse(
         option_env!("BUZZ_UPDATER_CHANNELS"),
         option_env!("BUZZ_UPDATER_ENDPOINT"),
         option_env!("BUZZ_UPDATER_PUBLIC_KEY").is_some_and(|key| !key.trim().is_empty()),
     )
-    .expect("Invalid compiled update channel configuration")
+    .expect("Invalid compiled update channel configuration")?;
+    let automatic = std::env::var(AUTOMATIC_ENV).ok();
+    Some(config.with_automatic(automatic.as_deref()))
 }
 
 #[tauri::command]

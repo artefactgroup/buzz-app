@@ -58,6 +58,12 @@ mention comes back: with **Resume interrupted agents automatically** on it
 resumes by itself, otherwise it waits for you. Work an agent started for a
 watch, timer or plugin is lost.
 
+Launching Buzz with `BUZZ_AUTOMATIC_APP_UPDATES` set to update channel IDs, such
+as `BUZZ_AUTOMATIC_APP_UPDATES=beta`, installs each update from those channels
+as soon as it has downloaded, then restarts. It waits while a local agent has
+work, a call is connected, or unsent drafts would be lost, and never stops an
+agent. See [releases](releases.md#automatic-installs).
+
 ## What Buzz is
 
 Buzz is an open-source workspace for collaborating with humans and agents. People

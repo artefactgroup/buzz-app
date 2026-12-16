@@ -13,7 +13,12 @@ pub(crate) struct Channel {
 pub(crate) struct Config {
     pub(crate) channels: Vec<Channel>,
     pub(crate) default: String,
+    /// The channels whose ready updates install without a click.
+    pub(crate) automatic: Vec<String>,
 }
+
+/// Comma-separated channel IDs, read at launch.
+pub(crate) const AUTOMATIC_ENV: &str = "BUZZ_AUTOMATIC_APP_UPDATES";
 
 /// The legacy endpoint names the default channel, so existing release inputs
 /// still choose the first feed used by a fresh install.
@@ -59,7 +64,32 @@ pub(crate) fn parse(
         .ok_or(invalid)?
         .id
         .clone();
-    Ok(Some(Config { channels, default }))
+    Ok(Some(Config {
+        channels,
+        default,
+        automatic: Vec::new(),
+    }))
+}
+
+impl Config {
+    /// Lists the configured channels `value` names, separated by commas. An unset or empty
+    /// value, or one with an item that names no configured channel, lists none.
+    pub(crate) fn with_automatic(mut self, value: Option<&str>) -> Self {
+        self.automatic = value
+            .filter(|text| !text.is_empty())
+            .and_then(|text| {
+                text.split(',')
+                    .map(|id| {
+                        self.channels
+                            .iter()
+                            .any(|channel| channel.id == id)
+                            .then(|| id.to_owned())
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        self
+    }
 }
 
 #[cfg(test)]
@@ -91,9 +121,37 @@ mod tests {
             serde_json::to_value(config).unwrap(),
             serde_json::json!({
                 "default":"beta",
-                "channels":[{"id":"stable","label":"Stable"},{"id":"beta","label":"Beta"}]
+                "channels":[{"id":"stable","label":"Stable"},{"id":"beta","label":"Beta"}],
+                "automatic":[]
             })
         );
+    }
+
+    #[test]
+    fn automatic_installs_list_only_configured_channels() {
+        let config = parse(
+            Some(CHANNELS),
+            Some("https://updates.example.org/stable.json"),
+            true,
+        )
+        .unwrap()
+        .unwrap();
+        for (value, automatic) in [
+            (Some("beta"), vec!["beta"]),
+            (Some("stable,beta"), vec!["stable", "beta"]),
+            (None, vec![]),
+            (Some(""), vec![]),
+            (Some("beta,"), vec![]),
+            (Some("beta, stable"), vec![]),
+            (Some("Beta"), vec![]),
+            (Some("beta,nightly"), vec![]),
+        ] {
+            assert_eq!(
+                config.clone().with_automatic(value).automatic,
+                automatic,
+                "{value:?}"
+            );
+        }
     }
 
     #[test]

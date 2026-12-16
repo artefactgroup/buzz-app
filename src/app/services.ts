@@ -72,6 +72,7 @@ import {
 } from "../features/relay/native";
 import { createUpdates } from "../features/updates/updates";
 import { createInstallSchedule } from "../features/updates/schedule";
+import { createAutomaticInstalls } from "../features/updates/automatic";
 import type { HuddleStatus } from "../features/huddle/service";
 import { PanelsService } from "../features/panels/service";
 import { BackdropsService } from "../features/backdrops/service";
@@ -220,8 +221,9 @@ export function createServices() {
   // A scheduled install waits for agents' turns within its window, and skips
   // the day rather than drop a call: the owner's Huddle, or a phone call whose
   // agent voice runs here. Unsent drafts hold it the same way while Drafts &
-  // sent, which lists them after the restart, is off.
-  const installSchedule = createInstallSchedule(updates, {
+  // sent, which lists them after the restart, is off. An automatic install
+  // waits for all three.
+  const installGuards = {
     agentsWorking: agents.isWorking,
     draftsAtRisk: () =>
       !pluginEnabled(plugins.snapshot().configuration, DRAFTS_AND_SENT) &&
@@ -233,7 +235,9 @@ export function createServices() {
           ctx.reflect.get("huddleStatus") as HuddleStatus | undefined
         )?.phase() ?? "idle",
       ),
-  });
+  };
+  const installSchedule = createInstallSchedule(updates, installGuards);
+  const automaticInstalls = createAutomaticInstalls(updates, installGuards);
   ctx.effect(() => plugins.holdUpdates(agents.workingPlugins));
   ctx.effect(() =>
     plugins.protectRemoval({
@@ -540,6 +544,7 @@ export function createServices() {
       identity?.dispose();
       appearance.dispose();
       installSchedule.dispose();
+      automaticInstalls.dispose();
       updates.dispose();
       shortcutBindings.dispose();
       // Start root cancellation without waiting for plugin-owned cleanup. Cordis
