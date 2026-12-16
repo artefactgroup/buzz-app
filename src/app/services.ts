@@ -46,7 +46,10 @@ import { CommandsService } from "../features/commands/service";
 import { UiContextService } from "../features/commands/ui-context";
 import { DecisionsService } from "../features/decisions/service";
 import { SpeechService } from "../features/speech/service";
-import { AgentsService } from "../features/agents/service";
+import {
+  AgentsService,
+  agentRestartControls,
+} from "../features/agents/service";
 import { deviceSettings, provideDeviceSettings } from "./device-settings";
 import { createShortcutBindings } from "../features/shortcuts/preferences";
 import { ConversationService } from "../features/conversation/service";
@@ -238,10 +241,11 @@ export function createServices() {
   const installSchedule = createInstallSchedule(updates, installGuards);
   // An automatic install also waits for queued agent work, and holds new
   // turns from starting between its last check and the restart.
+  const agentRestart = agentRestartControls(agents);
   const automaticInstalls = createAutomaticInstalls(
     updates,
-    { ...installGuards, agentsWorking: agents.hasPendingWork },
-    agents,
+    { ...installGuards, agentsWorking: agentRestart.hasPendingWork },
+    agentRestart,
   );
   ctx.effect(() => plugins.holdUpdates(agents.workingPlugins));
   ctx.effect(() =>

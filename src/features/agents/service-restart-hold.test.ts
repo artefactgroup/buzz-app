@@ -1,6 +1,7 @@
 // What an unattended restart sees of local agents' work: turns working and
 // jobs queued before they start, and a hold that keeps queued jobs waiting.
 import { afterAll, expect, it, vi } from "vitest";
+import { agentRestartControls } from "./service";
 import { setup } from "./service-setup";
 import { bot, channel, event, viewer } from "./service-testing";
 
@@ -29,34 +30,38 @@ it("counts a mention queued behind its custody claim as pending work", async () 
   run.mockImplementationOnce(
     () => new Promise<void>((resolve) => (finish = resolve)),
   );
-  expect(service.hasPendingWork()).toBe(false);
+  expect(agentRestartControls(service).hasPendingWork()).toBe(false);
 
   emit({ events: [mention("m")], channelId: channel });
   await vi.waitFor(() => expect(native.claim).toHaveBeenCalled());
   expect(run).not.toHaveBeenCalled();
   expect(service.isWorking()).toBe(false);
-  expect(service.hasPendingWork()).toBe(true);
+  expect(agentRestartControls(service).hasPendingWork()).toBe(true);
 
   grant(true);
   await vi.waitFor(() => expect(run).toHaveBeenCalledOnce());
-  expect(service.hasPendingWork()).toBe(true);
+  expect(agentRestartControls(service).hasPendingWork()).toBe(true);
   finish();
-  await vi.waitFor(() => expect(service.hasPendingWork()).toBe(false));
+  await vi.waitFor(() =>
+    expect(agentRestartControls(service).hasPendingWork()).toBe(false),
+  );
 });
 
 it("keeps queued work waiting while starts are held, and starts it on release", async () => {
   const { service, run, emit, native } = await setup();
   await service.create({ type: "example/echo", name: "Echo" });
-  const release = service.holdStarts();
+  const release = agentRestartControls(service).holdStarts();
 
   emit({ events: [mention("m")], channelId: channel });
   await vi.waitFor(() => expect(native.claim).toHaveBeenCalled());
   await new Promise((resolve) => setTimeout(resolve, 10));
   expect(run).not.toHaveBeenCalled();
-  expect(service.hasPendingWork()).toBe(true);
+  expect(agentRestartControls(service).hasPendingWork()).toBe(true);
 
   release();
   release();
   await vi.waitFor(() => expect(run).toHaveBeenCalledOnce());
-  await vi.waitFor(() => expect(service.hasPendingWork()).toBe(false));
+  await vi.waitFor(() =>
+    expect(agentRestartControls(service).hasPendingWork()).toBe(false),
+  );
 });
