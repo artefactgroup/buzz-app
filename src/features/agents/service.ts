@@ -1518,9 +1518,8 @@ export class AgentsService extends Service implements Agents {
           );
           savedProgress = checkpoints;
           return saving.catch((error) => {
-            // A newer write may already own this copy's progress.
-            if (savedProgress === checkpoints)
-              savedProgress = readCheckpoints(this.storage);
+            // Compare the next write with what survived in storage.
+            savedProgress = readCheckpoints(this.storage);
             throw error;
           });
         },

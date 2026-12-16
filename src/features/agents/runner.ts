@@ -610,14 +610,11 @@ type Pass = {
   failedAt?: number;
 };
 
-/** Since when live events have covered `stream`, or undefined when they do
- * not: it names one channel, whose route is live, and live hears all of its
- * kinds. A tick moves only such a stream's checkpoint, once it was read up to
- * then; any other is read again, or an event live never heard could be
- * passed over. */
 const liveCovers = (stream: Stream): stream is Stream & { channel: string } =>
   stream.channel !== undefined &&
   stream.kinds.every((kind) => CHANNEL_KINDS.includes(kind));
+/** Since when a stream's live route has covered it. A tick advances only a
+ * checkpoint read up to that time, so the stream never skips the gap. */
 const coveredSince = (stream: Stream, live: ReadonlyMap<string, number>) =>
   liveCovers(stream) ? live.get(stream.channel) : undefined;
 
