@@ -21,20 +21,30 @@ let platform: UpdatePlatform & {
 };
 let install: ReturnType<typeof vi.fn>;
 let busy: boolean;
+let inCall: boolean;
 let terminalOpen: boolean;
 /** Whether the native terminal hold is taken, as `Terminals` tracks it. */
 let terminalHeld: boolean;
-/** Both holds as the relaunch found them. */
-let atRelaunch: { terminalHeld: boolean; agentHolds: number } | undefined;
+/** The holds as the relaunch found them. */
+let atRelaunch:
+  | { terminalHeld: boolean; agentHolds: number; restartHeld: boolean }
+  | undefined;
 /** Holds on agents' starts that the install has not released. */
 let agentHolds: number;
+/** Whether agents refuse new work for the restart, as `holdForRestart`
+ * leaves them. */
+let restartHeld: boolean;
+/** Settles the next `holdForRestart` save when set; it resolves at once
+ * otherwise. */
+let saveRestart: Promise<void> | undefined;
 let updates: Updates | undefined;
 let automatic: ReturnType<typeof createAutomaticInstalls> | undefined;
 
 beforeEach(() => {
   vi.useFakeTimers();
-  busy = terminalOpen = false;
+  busy = inCall = terminalOpen = restartHeld = false;
   agentHolds = 0;
+  saveRestart = undefined;
   terminalHeld = false;
   atRelaunch = undefined;
   install = vi.fn(async () => {});
@@ -46,7 +56,7 @@ beforeEach(() => {
       .mockResolvedValueOnce(handle("2.0.0"))
       .mockResolvedValue(null),
     relaunch: vi.fn(async () => {
-      atRelaunch = { terminalHeld, agentHolds };
+      atRelaunch = { terminalHeld, agentHolds, restartHeld };
     }),
     // The native hold refuses while a terminal session is open or it is held.
     reserveRestart: vi.fn(async () => {
@@ -95,14 +105,26 @@ async function launch(selected: string, automaticChannels?: string[]) {
   updates = createUpdates(platform, host);
   automatic = createAutomaticInstalls(
     updates,
-    { agentsWorking: () => busy },
-    () => {
-      agentHolds++;
-      let held = true;
-      return () => {
-        if (held) agentHolds--;
-        held = false;
-      };
+    { agentsWorking: () => busy, inCall: () => inCall },
+    {
+      holdStarts: () => {
+        agentHolds++;
+        let held = true;
+        return () => {
+          if (held) agentHolds--;
+          held = false;
+        };
+      },
+      // Like the agents service: refuses while work is pending, and holds
+      // before it saves the replay point.
+      holdForRestart: async () => {
+        if (restartHeld || busy) return null;
+        restartHeld = true;
+        await saveRestart;
+        return async () => {
+          restartHeld = false;
+        };
+      },
     },
   );
   await vi.waitFor(() =>
@@ -124,7 +146,11 @@ it("installs a ready update on a listed channel and restarts holding terminals a
   await launch("beta", ["beta"]);
   await vi.waitFor(() => expect(platform.relaunch).toHaveBeenCalledOnce());
   expect(install).toHaveBeenCalledOnce();
-  expect(atRelaunch).toEqual({ terminalHeld: true, agentHolds: 1 });
+  expect(atRelaunch).toEqual({
+    terminalHeld: true,
+    agentHolds: 0,
+    restartHeld: true,
+  });
 });
 
 it("leaves the update for a click when the selected channel isn't listed", async () => {
@@ -243,7 +269,11 @@ it("defers the restart for queued work and a terminal opened while it waits, wit
   await tick();
   await vi.waitFor(() => expect(platform.relaunch).toHaveBeenCalledOnce());
   expect(install).toHaveBeenCalledOnce();
-  expect(atRelaunch).toEqual({ terminalHeld: true, agentHolds: 1 });
+  expect(atRelaunch).toEqual({
+    terminalHeld: true,
+    agentHolds: 0,
+    restartHeld: true,
+  });
 });
 
 it("rechecks agents after the restart reserves terminals again", async () => {
@@ -285,7 +315,54 @@ it("releases both holds when the restart fails", async () => {
     }),
   );
   await vi.waitFor(() => expect(terminalHeld).toBe(false));
-  expect(agentHolds).toBe(0);
+  expect({ agentHolds, restartHeld }).toEqual({
+    agentHolds: 0,
+    restartHeld: false,
+  });
+});
+
+it.each([
+  ["another guard asks to wait", () => (inCall = true)],
+  ["the update owner closes", () => updates?.dispose()],
+  [
+    "the page's updates close",
+    () => {
+      automatic?.dispose();
+      updates?.dispose();
+    },
+  ],
+])(
+  "releases the restart hold when %s during its save",
+  async (_, interrupt) => {
+    let save = () => {};
+    saveRestart = new Promise<void>((resolve) => (save = resolve));
+    await launch("beta", ["beta"]);
+    await vi.waitFor(() => expect(restartHeld).toBe(true));
+
+    interrupt();
+    save();
+    await vi.waitFor(() => expect(restartHeld).toBe(false));
+    await vi.waitFor(() => expect(terminalHeld).toBe(false));
+    expect(platform.relaunch).not.toHaveBeenCalled();
+    expect(install).toHaveBeenCalledOnce();
+  },
+);
+
+it("restarts on a later try after a guard refused the restart hold", async () => {
+  let save = () => {};
+  saveRestart = new Promise<void>((resolve) => (save = resolve));
+  await launch("beta", ["beta"]);
+  await vi.waitFor(() => expect(restartHeld).toBe(true));
+  inCall = true;
+  save();
+  await vi.waitFor(() => expect(terminalHeld).toBe(false));
+  expect(updates?.snapshot()).toMatchObject({ step: "restarting" });
+
+  saveRestart = undefined;
+  inCall = false;
+  await tick();
+  await vi.waitFor(() => expect(platform.relaunch).toHaveBeenCalledOnce());
+  expect(install).toHaveBeenCalledOnce();
 });
 
 it("releases both holds when the page's updates close during the install", async () => {

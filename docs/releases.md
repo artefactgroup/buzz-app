@@ -91,7 +91,10 @@ the restart agents start no queued work. If work queued during the install, the
 restart waits until agents are idle again; the installed update shows as waiting
 to restart and is not installed again. While it waits, terminals can open; Buzz
 takes the terminal hold again and rechecks every condition before it restarts.
-Reloading the window gives the hold back too. An older release is never installed this
+Reloading the window gives the hold back too. Right before the restart, agents
+refuse new wakes and keep live relay events for catch-up, and Buzz saves the
+mention catch-up point so the relaunched app reads again from there. If the
+restart does not happen, agents take work again. An older release is never installed this
 way. A failed install waits for the next check to find the release again; a
 failed restart leaves the installed update for the next launch.
 

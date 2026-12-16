@@ -4,7 +4,7 @@
 // where a manual update's would. It waits while a terminal session is open,
 // which the restart would end.
 import { SCHEDULE_TICK_MS } from "./schedule";
-import type { RestartAdmission, Updates } from "./updates";
+import type { AgentAdmission, Updates } from "./updates";
 
 /** Each reports a reason for the install to wait. */
 export type InstallGuards = {
@@ -19,9 +19,13 @@ export type InstallGuards = {
   draftsAtRisk?: () => boolean;
 };
 
-/** Holds every local agent's queued work from starting until the returned
- * release. */
-export type HoldAgents = () => () => void;
+/** The local agents' holds: `holdStarts` keeps queued work from starting
+ * during the install; `holdForRestart` refuses new work and saves the relay
+ * replay point before Quit, or returns null while work is pending. */
+export type AgentHolds = {
+  holdStarts: () => () => void;
+  holdForRestart: () => Promise<(() => unknown) | null>;
+};
 
 /** The ready update an automatic install may take. An older release a manual
  * check offered is never installed unasked, and a newer one downloading behind
@@ -50,11 +54,26 @@ function unguarded(updates: Updates, guards: InstallGuards) {
 function nextStep(
   updates: Updates,
   idle: () => boolean,
-  admit: RestartAdmission,
+  admit: AgentAdmission,
 ) {
   if (awaitingRestart(updates)) return updates.restartInstalled(admit);
   const status = installable(updates);
   return status && idle() ? updates.installUnattended(status, admit) : null;
+}
+
+/** Holds agents for the restart. The hold awaits a save, so the other
+ * guards are checked again after it, and a refusal gives the hold back. */
+function restartAdmission(
+  idle: () => boolean,
+  holdForRestart: AgentHolds["holdForRestart"],
+) {
+  return async () => {
+    if (!idle()) return null;
+    const release = await holdForRestart();
+    if (!release || idle()) return release;
+    await release();
+    return null;
+  };
 }
 
 /** Installs ready updates once the guards allow it, rechecked each minute,
@@ -62,15 +81,20 @@ function nextStep(
 export function createAutomaticInstalls(
   updates: Updates,
   guards: InstallGuards = {},
-  holdAgents: HoldAgents = () => () => {},
+  agents: AgentHolds = {
+    holdStarts: () => () => {},
+    holdForRestart: async () => () => {},
+  },
 ) {
   let disposed = false;
   let installing = false;
 
   const idle = () => !disposed && unguarded(updates, guards);
-  // The check and the hold run in one task, so no turn starts between them
-  // and the install or restart that the hold covers.
-  const admit = () => (idle() ? holdAgents() : null);
+  // Each check and its hold run in one task, so no work gets in between.
+  const admit: AgentAdmission = {
+    install: () => (idle() ? agents.holdStarts() : null),
+    restart: restartAdmission(idle, agents.holdForRestart),
+  };
 
   const advance = () => {
     if (installing) return;

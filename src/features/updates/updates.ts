@@ -37,9 +37,15 @@ export type InstallStep =
   | "installing"
   | "restarting";
 
-/** Holds agents' queued work from starting while a restart nears; the
- * install calls it off with the returned release. */
-export type RestartAdmission = () => (() => void) | null;
+/** How an unattended install holds local agents. Each refuses with null when
+ * a guard asks to wait; otherwise its release gives the hold back. */
+export type AgentAdmission = {
+  /** Holds queued work from starting during the install. */
+  install: () => (() => void) | null;
+  /** Refuses new work until Buzz quits. Call the release if the restart
+   * does not happen. */
+  restart: () => Promise<(() => unknown) | null>;
+};
 
 /** A check run while an update waits; the waiting update stays installable. */
 export type RefreshStatus =
@@ -309,20 +315,21 @@ export function createUpdates(
 
   /** The version an unattended install put in place, until Buzz restarts. */
   let installed: string | null = null;
+  const awaitingRestart = () => installed !== null && !disposed;
 
   /** Restarts into the installed update. Terminals stay open to the person
    * while it waits, so each try reserves them again and then has `admit`
-   * recheck every guard after that await and hold agents' starts. A refusal
-   * releases both and keeps the install waiting; a failed restart leaves the
-   * installed update for the next launch. */
-  const restartInstalled = async (admit: RestartAdmission) => {
-    if (!installed || disposed) return;
+   * recheck every guard after that await and hold agents for the restart. A
+   * refusal releases both and keeps the install waiting; a failed restart
+   * leaves the installed update for the next launch. */
+  const restartInstalled = async (admit: AgentAdmission) => {
+    if (!awaitingRestart()) return;
     let reserved = false;
-    let release: (() => void) | null = null;
+    let release: (() => unknown) | null = null;
     try {
       reserved = (await platform.reserveRestart?.()) === true;
-      release = reserved && installed && !disposed ? admit() : null;
-      if (!release) return;
+      release = reserved ? await admit.restart() : null;
+      if (!release || !awaitingRestart()) return;
       installed = null;
       await platform.relaunch();
       // Buzz quits holding both.
@@ -332,7 +339,7 @@ export function createUpdates(
       installInFlight = false;
       failInstall(err);
     } finally {
-      release?.();
+      await Promise.resolve(release?.()).catch(() => {});
       if (reserved) await platform.releaseRestart?.().catch(() => {});
     }
   };
@@ -340,14 +347,14 @@ export function createUpdates(
   /** Installs the ready update with no one watching. Unlike a click, it
    * installs the downloaded release without looking for a newer one, so a
    * refusal costs no feed request: the hourly check replaces a stale one. It
-   * holds the restart against terminals first; then `admit` holds agents'
-   * starts or refuses. A refusal leaves the update ready and releases both.
+   * holds the restart against terminals first; then `admit.install` holds
+   * agents' starts or refuses. A refusal leaves the update ready and releases both.
    * After the install both holds go back until `restartInstalled` takes
    * them again, so work queued during the install, or a terminal opened
    * after it, defers the restart without a second install. */
   const installUnattended = async (
     shown: UpdateStatus,
-    admit: RestartAdmission,
+    admit: AgentAdmission,
   ) => {
     const current = installTarget(shown);
     if (!current || current.isOlder) return;
@@ -357,7 +364,7 @@ export function createUpdates(
     try {
       reserved = (await platform.reserveRestart?.()) === true;
       if (!reserved || disposed || update !== current) return;
-      release = admit();
+      release = admit.install();
       if (!release) return;
       revision++;
       manualResultRequested = false;

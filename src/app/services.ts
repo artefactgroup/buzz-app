@@ -241,7 +241,7 @@ export function createServices() {
   const automaticInstalls = createAutomaticInstalls(
     updates,
     { ...installGuards, agentsWorking: agents.hasPendingWork },
-    agents.holdStarts,
+    agents,
   );
   ctx.effect(() => plugins.holdUpdates(agents.workingPlugins));
   ctx.effect(() =>
