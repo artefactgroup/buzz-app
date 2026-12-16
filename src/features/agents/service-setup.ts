@@ -51,6 +51,7 @@ export async function setup({
     | undefined,
   resumes = false,
   invocationRouting = false,
+  sessionAdmission = false,
   supportsGuardedWake = undefined as AgentType<Config>["supportsGuardedWake"],
   /** Settings the type syncs across devices. */
   syncedSettings = undefined as AgentType<Config>["syncedSettings"],
@@ -160,6 +161,7 @@ export async function setup({
   const run =
     vi.fn<(delivery: Delivery<Config>) => void | Promise<void>>(answer);
   const type: AgentType<Config> = {
+    ...(sessionAdmission ? { sessionAdmission: true } : {}),
     ...(invocationRouting ? { invocationRouting: true } : {}),
     ...(supportsGuardedWake ? { supportsGuardedWake } : {}),
     id: typeId,
