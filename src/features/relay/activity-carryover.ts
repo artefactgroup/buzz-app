@@ -125,6 +125,7 @@ const evidenceDecides = (
 ) =>
   snapshot.freshness !== "stale" &&
   !source.base.cutOff?.(id) &&
+  !source.base.pendingLookups?.(id) &&
   (snapshot.sampled || (sampled && snapshot.coverage === "unknown"));
 
 /** The newest of the read positions that are known, if any. */
@@ -240,6 +241,7 @@ export function evidenceReady(source: CarryoverSource, store: ActivityStore) {
     (channel) =>
       evidenceDecides(source, channel, sampled) ||
       (!!source.base.cutOff?.(channel.id) &&
+        !source.base.pendingLookups?.(channel.id) &&
         timelineVerdict(source, state, channel, muted) !== undefined &&
         threadVerdicts(source, state, channel).every(
           ({ unread }) => unread !== undefined,
@@ -282,6 +284,7 @@ export function carryIntents(
       ...unreadThreads(source.base, channelId)
         .map(({ rootId }) => rootId)
         .filter((rootId) => threadStored(state, channelId, rootId)),
+      ...(source.base.manualThreads?.(channelId) ?? []),
       ...rowThreads,
     ]);
     return [
@@ -301,7 +304,7 @@ const carryUnread = (target: ActivityTarget): ReadIntent => ({
 /** A channel's listed threads with shared (non-device-mark) unread replies. */
 const unreadThreads = (base: UnreadCapability, channelId: string) =>
   (base.activity(channelId).items ?? []).filter(
-    (item) => item.unreadCount - (item.marked ?? 0) > 0,
+    (item) => item.unreadCount - (item.markedReplies ?? item.marked ?? 0) > 0,
   );
 
 const threadStored = (state: ReadState, channelId: string, rootId: string) =>

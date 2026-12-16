@@ -174,9 +174,12 @@ export type ThreadActivityItem = Readonly<{
   participating?: true;
   /** The newest unread reply that mentions the viewer. */
   mention?: MentionActivityItem;
-  /** How many unread replies this device marked unread (device-only), so a
-   * mark alone changes the item. */
+  /** How many unread replies (and marked root) this device marked unread
+   * (device-only), so a mark alone changes the item. */
   marked?: number;
+  /** How many unread *replies* (excluding a marked root) this device marked
+   * unread, so carryover subtracts only device-marked replies from `unreadCount`. */
+  markedReplies?: number;
 }>;
 export type MentionActivityItem = Readonly<{
   channelId: string;
@@ -266,6 +269,12 @@ export interface UnreadCapability {
    * could be unread (`messages().incomplete`'s cut-off case), known even for a
    * channel with no evidence at all. Older hosts may omit it. */
   cutOff?(channelId: string): boolean;
+  /** Thread roots explicitly marked unread as whole threads (local `thread:`
+   * mark or active NIP-RS override) in `channelId`, independent of reply counts. */
+  manualThreads?(channelId: string): ReadonlySet<string>;
+  /** Whether any unread-eligible reply in `channelId` is still waiting on a
+   * parent lookup to decide whether it belongs to the viewer's thread. */
+  pendingLookups?(channelId: string): boolean;
   sync(): ReadSyncSnapshot;
   subscribeSync(listener: () => void): () => void;
   ensure(): Promise<void>;
@@ -1893,16 +1902,19 @@ export function createUnread({
             })
           : current?.mention;
       // A marked root counts toward its thread, as its replies do.
+      const replyMarked = reads.localUnread(`msg:${event.id}`) ? 1 : 0;
       const marked =
         (current
           ? (current.marked ?? 0)
           : reads.localUnread(`msg:${rootId}`)
             ? 1
-            : 0) + (reads.localUnread(`msg:${event.id}`) ? 1 : 0);
+            : 0) + replyMarked;
+      const markedReplies = (current?.markedReplies ?? 0) + replyMarked;
       const marks = {
         ...(participating ? { participating } : {}),
         ...(mention ? { mention } : {}),
         ...(marked ? { marked } : {}),
+        ...(markedReplies ? { markedReplies } : {}),
       };
       if (!current) {
         grouped.set(
@@ -3669,6 +3681,42 @@ export function createUnread({
     messages,
     cutOff: (channelId) =>
       !closed && allowed(channelId) && cutOff(channelId, reads.state()),
+    manualThreads(channelId: string): ReadonlySet<string> {
+      const roots = new Set<string>();
+      if (closed || !allowed(channelId)) return roots;
+      indexEvidence();
+      const state = reads.state();
+      for (const key of reads.localUnreadKeys()) {
+        if (!key.startsWith("thread:")) continue;
+        const root = key.slice(7);
+        const saved = reads.localCover(key);
+        const home =
+          saved?.[2] ?? byId.get(root)?.channelId ?? reads.home(root);
+        if (home === channelId) roots.add(root);
+      }
+      for (const [key, value] of Object.entries(state.overrides)) {
+        if (!key.startsWith("thread:")) continue;
+        const root = key.slice(7);
+        const home = byId.get(root)?.channelId ?? reads.home(root);
+        if (
+          home === channelId &&
+          overrideActive(value, effectiveFrontier(state, key, channelId))
+        )
+          roots.add(root);
+      }
+      return roots;
+    },
+    pendingLookups(channelId: string): boolean {
+      if (closed || !allowed(channelId)) return false;
+      indexEvidence();
+      const state = reads.state();
+      const dm = isDm(channelId);
+      for (const entry of byChannel.get(channelId) ?? []) {
+        if (undecided(entry, dm) && afterFrontier(entry, state, dm))
+          return true;
+      }
+      return false;
+    },
     sync,
     subscribeSync(listener) {
       const stop = reads.subscribe(listener);

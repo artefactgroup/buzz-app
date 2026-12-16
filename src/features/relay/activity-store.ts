@@ -388,6 +388,10 @@ export class ActivityStore {
   };
   private readonly settleStarted = new Map<string, number[]>();
   private readonly settleSamples: number[] = [];
+  /** Monotonic counter incremented whenever health metrics (write outcomes,
+   * read counts, held queue, or settle samples) change, so subscribers can
+   * detect health updates in O(1) without calling `snapshot()`. */
+  private healthSeq = 0;
   private writing: Promise<unknown> = Promise.resolve();
   private state: ActivityState | undefined;
   private readonly lifetime = new AbortController();
@@ -475,6 +479,10 @@ export class ActivityStore {
     );
   }
 
+  get healthVersion(): number {
+    return this.healthSeq;
+  }
+
   /** Point-in-time snapshot of write outcomes, read counts, and settle latencies. */
   healthSnapshot(): ActivityHealthSnapshot {
     return Object.freeze({
@@ -523,6 +531,7 @@ export class ActivityStore {
       this.settleSamples.push(Math.max(0, t - started));
       if (this.settleSamples.length > SETTLE_SAMPLES_MAX)
         this.settleSamples.shift();
+      this.healthSeq++;
     }
   }
 
@@ -680,6 +689,7 @@ export class ActivityStore {
     this.readCounts.failures++;
     if (error instanceof ActivityReadError && error.retryAfterMs > 0)
       this.readCounts.retryAfter++;
+    this.healthSeq++;
     const wait = retryDelay(error, this.failures, this.random);
     this.retryAt = this.now() + wait;
     const known = this.list.rows.size || this.list.marker !== null;
@@ -707,6 +717,7 @@ export class ActivityStore {
       this.list = next;
       this.readCounts.reset += resets;
       this.readCounts[kind]++;
+      this.healthSeq++;
       if (sinceSeq !== undefined) this.sinceCompleted = sinceSeq;
       this.recordSettleDone(changedRows ?? this.list.rows.values());
       this.refreshed = true;
@@ -756,6 +767,7 @@ export class ActivityStore {
         intents.length,
       );
       for (const outcome of parsed.outcomes) this.writeOutcomes[outcome]++;
+      this.healthSeq++;
       return {
         ...parsed,
         retryAfterMs: 0,
@@ -764,6 +776,7 @@ export class ActivityStore {
       };
     } catch (error) {
       this.writeOutcomes.unknown += intents.length;
+      this.healthSeq++;
       const asked = error instanceof ActivityReadError ? error.retryAfterMs : 0;
       return {
         outcomes: intents.map(() => "unknown" as const),
@@ -904,6 +917,7 @@ export class ActivityStore {
         this.held.splice(0, drop);
         this.heldDropped += drop;
       }
+      this.healthSeq++;
       this.emit();
       if (this.writesOpen) this.flushHeld();
       return;
@@ -1008,6 +1022,7 @@ export class ActivityStore {
   clear() {
     this.epoch++;
     this.refreshed = false;
+    if (this.held.length) this.healthSeq++;
     this.held = [];
     this.heldFailures = 0;
     clearTimeout(this.heldRetryTimer);

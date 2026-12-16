@@ -618,6 +618,10 @@ function diffUnread(
 
   let baseBadgeUnread = false;
   let baseBadgeAttention = 0;
+  let baseBadgeUnreadWithoutMarks = false;
+  let baseBadgeAttentionWithoutMarks = 0;
+  let badgeHasMarks = false;
+  const badgeNonMarkKinds = new Set<ShadowMismatchKind>();
   let observedAny = false;
   const localStates = new Map<string, ShadowChannelState>();
 
@@ -634,12 +638,38 @@ function diffUnread(
     observedAny = true;
     const row = conversations.get(member.id);
     const localUnread = rowUnread(snap, member.kind === "dm", member.muted);
-    const localAttentionCount = (snap.row ?? snap).attentionCount ?? 0;
+    const rowOrBase = snap.row ?? snap;
+    const localAttentionCount = rowOrBase.attentionCount ?? 0;
     const localAttention = localAttentionCount > 0;
 
-    if (!badgeAllows || badgeAllows(member.id)) {
+    // Compute local state with device-only message marks removed so
+    // `device-mark` is attributed only when removing marks resolves the diff.
+    const markedCount = Math.max(
+      snap.marked?.count ?? 0,
+      snap.row?.markedCount ?? 0,
+    );
+    const markedAttention = snap.marked?.attention ?? 0;
+    const observedWithoutMarks = Math.max(
+      0,
+      (rowOrBase.observedCount ?? 0) - markedCount,
+    );
+    const attentionWithoutMarks = Math.max(
+      0,
+      localAttentionCount - markedAttention,
+    );
+    const localUnreadWithoutMarks =
+      snap.manual !== "none" ||
+      (observedWithoutMarks > 0 &&
+        (member.kind === "dm" || !member.muted || attentionWithoutMarks > 0));
+    const localAttentionWithoutMarks = attentionWithoutMarks > 0;
+
+    const includedInBadge = !badgeAllows || badgeAllows(member.id);
+    if (includedInBadge) {
       if (localUnread) baseBadgeUnread = true;
       baseBadgeAttention += localAttentionCount;
+      if (localUnreadWithoutMarks) baseBadgeUnreadWithoutMarks = true;
+      baseBadgeAttentionWithoutMarks += attentionWithoutMarks;
+      if (markedCount > 0 || markedAttention > 0) badgeHasMarks = true;
     }
 
     const relayUnread = row ? (row.muted ? localAttention : row.unread) : false;
@@ -661,8 +691,6 @@ function diffUnread(
     compared.attention++;
 
     if (unreadMismatch || attentionMismatch) {
-      const deviceMark =
-        (snap.marked?.count ?? 0) > 0 || (snap.row?.markedCount ?? 0) > 0;
       const pendingWrite =
         !!member.pendingWrite || !!context?.pendingWrite?.(member.id);
       const mutedDisagrees = member.muted !== !!row?.muted;
@@ -675,18 +703,22 @@ function diffUnread(
         const direction: ShadowDirection = relayUnread
           ? "relayOnly"
           : "nipRsOnly";
+        const kind = classifyMismatch({
+          direction,
+          deviceMark:
+            markedCount > 0 && localUnreadWithoutMarks === relayUnread,
+          pendingWrite,
+          mutedDisagrees,
+          quietAgents,
+          otherDeviceRead: direction === "relayOnly" && otherDeviceRead(),
+        });
+        if (includedInBadge && kind !== "device-mark")
+          badgeNonMarkKinds.add(kind);
         entries.push({
           key: `${member.kind}:${member.id}`,
           scope: member.kind,
           direction,
-          kind: classifyMismatch({
-            direction,
-            deviceMark,
-            pendingWrite,
-            mutedDisagrees,
-            quietAgents,
-            otherDeviceRead: direction === "relayOnly" && otherDeviceRead(),
-          }),
+          kind,
           channelId: member.id,
           ...(member.name ? { name: member.name } : {}),
         });
@@ -696,18 +728,23 @@ function diffUnread(
         const direction: ShadowDirection = relayAttention
           ? "relayOnly"
           : "nipRsOnly";
+        const kind = classifyMismatch({
+          direction,
+          deviceMark:
+            markedAttention > 0 &&
+            localAttentionWithoutMarks === relayAttention,
+          pendingWrite,
+          mutedDisagrees,
+          quietAgents,
+          otherDeviceRead: direction === "relayOnly" && otherDeviceRead(),
+        });
+        if (includedInBadge && kind !== "device-mark")
+          badgeNonMarkKinds.add(kind);
         entries.push({
           key: `attention:${member.id}`,
           scope: "attention",
           direction,
-          kind: classifyMismatch({
-            direction,
-            deviceMark,
-            pendingWrite,
-            mutedDisagrees,
-            quietAgents,
-            otherDeviceRead: direction === "relayOnly" && otherDeviceRead(),
-          }),
+          kind,
           channelId: member.id,
           ...(member.name ? { name: member.name } : {}),
         });
@@ -748,25 +785,27 @@ function diffUnread(
         const direction: ShadowDirection = relayThreadUnread
           ? "relayOnly"
           : "nipRsOnly";
+        const kind = classifyMismatch({
+          direction,
+          deviceMark: info?.marked ?? false,
+          pendingWrite:
+            !!member.pendingWrite ||
+            !!context?.pendingWrite?.(member.id, rootId),
+          mutedDisagrees:
+            Boolean(row?.muted) || member.muted !== !!parentRow?.muted,
+          quietAgents:
+            !!member.quietAgents || !!context?.quietAgents?.(member.id, rootId),
+          otherDeviceRead:
+            !!member.otherDeviceRead ||
+            !!context?.otherDeviceRead?.(member.id, rootId),
+        });
+        if ((!badgeAllows || badgeAllows(member.id)) && kind !== "device-mark")
+          badgeNonMarkKinds.add(kind);
         entries.push({
           key: `thread:${member.id}:${rootId}`,
           scope: "thread",
           direction,
-          kind: classifyMismatch({
-            direction,
-            deviceMark: info?.marked ?? false,
-            pendingWrite:
-              !!member.pendingWrite ||
-              !!context?.pendingWrite?.(member.id, rootId),
-            mutedDisagrees:
-              Boolean(row?.muted) || member.muted !== !!parentRow?.muted,
-            quietAgents:
-              !!member.quietAgents ||
-              !!context?.quietAgents?.(member.id, rootId),
-            otherDeviceRead:
-              !!member.otherDeviceRead ||
-              !!context?.otherDeviceRead?.(member.id, rootId),
-          }),
+          kind,
           channelId: member.id,
           rootId,
           ...(member.name ? { name: member.name } : {}),
@@ -793,16 +832,19 @@ function diffUnread(
             : relayBadgeAttention > baseBadgeAttention
               ? "relayOnly"
               : "nipRsOnly";
-      const nonBadgeKinds = new Set(entries.map((entry) => entry.kind));
+      const badgeDeviceMark =
+        badgeHasMarks &&
+        baseBadgeUnreadWithoutMarks === relayBadgeUnread &&
+        baseBadgeAttentionWithoutMarks === relayBadgeAttention;
       const badgeKind = classifyMismatch({
         direction,
-        deviceMark: nonBadgeKinds.has("device-mark"),
+        deviceMark: badgeDeviceMark,
         pendingWrite:
           !!context?.hasAnyPendingWrite?.() ||
-          nonBadgeKinds.has("pending-write"),
-        mutedDisagrees: nonBadgeKinds.has("muted"),
-        quietAgents: nonBadgeKinds.has("quiet-agents"),
-        otherDeviceRead: nonBadgeKinds.has("other-device-read"),
+          badgeNonMarkKinds.has("pending-write"),
+        mutedDisagrees: badgeNonMarkKinds.has("muted"),
+        quietAgents: badgeNonMarkKinds.has("quiet-agents"),
+        otherDeviceRead: badgeNonMarkKinds.has("other-device-read"),
       });
       entries.push({
         key: "badge",

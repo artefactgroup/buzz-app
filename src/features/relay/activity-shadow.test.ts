@@ -826,6 +826,35 @@ describe("createShadowComparer", () => {
     stopB();
     registry.dispose();
   });
+
+  it("attributes device-mark only when removing marks resolves the mismatch for that scope", () => {
+    // Channel has 1 device-marked ordinary message (marked.attention = 0) AND 1 genuine unread mention.
+    // Relay lists the channel as read: neither channel unread nor attention mismatch is explained by the mark!
+    const summary = compareUnread(
+      makeBase({
+        [CHANNEL]: {
+          target: { kind: "channel", channelId: CHANNEL },
+          observedCount: 2,
+          attentionCount: 1,
+          coverage: "observed",
+          freshness: "observed",
+          manual: "none",
+          marked: { count: 1, attention: 0 },
+          row: {
+            observedCount: 2,
+            attentionCount: 1,
+            threadCount: 0,
+            markedCount: 1,
+          },
+        },
+      }),
+      relayState([row("channel", CHANNEL, CHANNEL, false)], totals()),
+      [{ id: CHANNEL, kind: "channel", muted: false }],
+    );
+    expect(summary.kinds["device-mark"]).toBe(0);
+    // channel, attention, and badge are all unexplained (not hidden under device-mark).
+    expect(summary.kinds.unexplained).toBe(3);
+  });
 });
 
 it("aggregateShadowHealth sums write/read counters and computes p50/p95 settle_ms across sessions", () => {

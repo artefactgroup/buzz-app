@@ -76,8 +76,15 @@ function makeSource(
     snapshots?: Record<string, UnreadSnapshot>;
     threads?: Record<
       string,
-      readonly { rootId: string; unreadCount: number; marked?: number }[]
+      readonly {
+        rootId: string;
+        unreadCount: number;
+        marked?: number;
+        markedReplies?: number;
+      }[]
     >;
+    manualThreads?: Record<string, ReadonlySet<string>>;
+    pendingLookups?: ReadonlySet<string>;
     cutOff?: ReadonlySet<string>;
     readState?: ReadState;
     sync?: ReadSyncSnapshot;
@@ -107,9 +114,16 @@ function makeSource(
         preview: "",
         unreadCount: item.unreadCount,
         ...(item.marked !== undefined ? { marked: item.marked } : {}),
+        ...(item.markedReplies !== undefined
+          ? { markedReplies: item.markedReplies }
+          : {}),
       })),
     }),
     cutOff: (channelId: string) => overrides.cutOff?.has(channelId) ?? false,
+    manualThreads: (channelId: string) =>
+      overrides.manualThreads?.[channelId] ?? new Set<string>(),
+    pendingLookups: (channelId: string) =>
+      overrides.pendingLookups?.has(channelId) ?? false,
     sync: () => sync,
     subscribeSync: () => () => {},
     ensure: async () => {},
@@ -557,4 +571,57 @@ it("carries unlisted channels and retained threads independently of parent row, 
     (relay.writes()[2]?.body as { intents: unknown[] } | undefined)?.intents,
   ).toHaveLength(1);
   carryover.dispose();
+});
+
+it("carries threads with a marked root + unread reply, carries manual whole-thread marks, and waits for pendingLookups", async () => {
+  const rootMarkedThread = hex("b");
+  const manualUndoThread = hex("c");
+  const { store } = makeStore([
+    conversationRow(CHANNEL, { unread: false }),
+    threadRow(rootMarkedThread, CHANNEL, { unread: false }),
+    threadRow(manualUndoThread, CHANNEL, { unread: false }),
+  ]);
+  await store.sync();
+
+  // 1. Thread with a marked root (marked: 1, markedReplies: 0) and 1 real unread reply MUST carry;
+  //    manual whole-thread Undo mark (zero unread replies) MUST carry.
+  const source = makeSource({
+    snapshots: { [CHANNEL]: makeSnapshot(CHANNEL, { observedCount: 0 }) },
+    threads: {
+      [CHANNEL]: [
+        {
+          rootId: rootMarkedThread,
+          unreadCount: 1,
+          marked: 1,
+          markedReplies: 0,
+        },
+      ],
+    },
+    manualThreads: { [CHANNEL]: new Set([manualUndoThread]) },
+    readState: {
+      frontiers: {
+        [CHANNEL]: 50,
+        [`thread:${rootMarkedThread}`]: 50,
+      },
+      overrides: {},
+    },
+  });
+  expect(carryIntents(source, store)).toEqual([
+    {
+      type: "carry_unread",
+      target: { channelId: CHANNEL, rootId: rootMarkedThread },
+    },
+    {
+      type: "carry_unread",
+      target: { channelId: CHANNEL, rootId: manualUndoThread },
+    },
+  ]);
+
+  // 2. evidenceReady returns false while a channel still has pending thread parent lookups.
+  const waitingSource = makeSource({
+    snapshots: { [CHANNEL]: makeSnapshot(CHANNEL, { observedCount: 0 }) },
+    pendingLookups: new Set([CHANNEL]),
+    readState: { frontiers: { [CHANNEL]: 50 }, overrides: {} },
+  });
+  expect(evidenceReady(waitingSource, store)).toBe(false);
 });
