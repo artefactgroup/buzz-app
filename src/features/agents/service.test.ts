@@ -16289,7 +16289,9 @@ it.each(["relaunch", "cancel"])(
   "refuses service wakes and preserves live relay delivery during a held restart (%s)",
   async (outcome) => {
     vi.useFakeTimers({ now: 1_700_000_000_000 });
-    onTestFinished(() => vi.useRealTimers());
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
     const { open } = sharedFiles();
     const first = await setup({
       storage: open(),
@@ -16315,7 +16317,7 @@ it.each(["relaunch", "cancel"])(
     const release = await first.service.holdForRestart();
     assert.exists(release);
     const saved = readCheckpoints(open());
-    const wake = { channel, topLevel: true, text: "plugin request" };
+    const wake = { channel, topLevel: true, text: "plugin request" } as const;
     expect(() => first.plugin.agents.wake(bot, wake)).toThrow(/busy/);
     await expect(
       first.plugin.agents.wake(bot, wake, { current: () => true }),
