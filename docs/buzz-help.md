@@ -58,11 +58,11 @@ mention comes back: with **Resume interrupted agents automatically** on it
 resumes by itself, otherwise it waits for you. Work an agent started for a
 watch, timer or plugin is lost.
 
-Launching Buzz with `BUZZ_AUTOMATIC_APP_UPDATES` set to update channel IDs, such
-as `BUZZ_AUTOMATIC_APP_UPDATES=beta`, installs each update from those channels
-as soon as it has downloaded, then restarts. It waits while a local agent has
-work, a call is connected, or unsent drafts would be lost, and never stops an
-agent. See [releases](releases.md#automatic-installs).
+Launching Buzz with `BUZZ_AUTOMATIC_APP_UPDATES=beta` installs each Beta update
+as soon as it has downloaded, then restarts. Other channels keep the click. It
+waits while a local agent has work, a call is connected, unsent drafts would be
+lost, or a terminal session is open, and never stops an agent. See
+[releases](releases.md#automatic-installs).
 
 ## What Buzz is
 

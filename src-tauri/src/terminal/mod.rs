@@ -43,6 +43,8 @@ struct Session;
 #[derive(Default)]
 struct Registry {
     stopped: bool,
+    /// `stopped` is held for a relaunch that may still be called off.
+    reserved: bool,
     owners: HashMap<String, Owner>,
 }
 
@@ -180,7 +182,6 @@ impl Terminals {
     }
 
     /// Reserve an automatic relaunch without letting a terminal spawn race it.
-    #[cfg(any(target_os = "macos", all(test, unix)))]
     pub(crate) fn stop_admission_if_idle(&self) -> bool {
         let Ok(mut state) = self.lock() else {
             return false;
@@ -194,13 +195,25 @@ impl Terminals {
             return false;
         }
         state.stopped = true;
+        state.reserved = true;
         true
+    }
+
+    /// Admits terminals again after a reserved relaunch is called off. A shutdown since
+    /// the reservation keeps them stopped.
+    pub(crate) fn resume_admission(&self) {
+        if let Ok(mut state) = self.lock() {
+            if std::mem::take(&mut state.reserved) {
+                state.stopped = false;
+            }
+        }
     }
 
     pub(crate) fn shutdown(&self) -> Result<(), String> {
         let sessions = {
             let mut state = self.lock()?;
             state.stopped = true;
+            state.reserved = false;
             let mut sessions = Vec::new();
             for (id, owner) in &mut state.owners {
                 owner.closed = true;

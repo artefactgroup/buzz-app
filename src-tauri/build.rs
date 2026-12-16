@@ -365,6 +365,8 @@ fn main() {
             "terminal_close",
             "terminal_close_owner",
             "update_restart",
+            "update_reserve_restart",
+            "update_release_restart",
             "update_channels",
             "update_channel_check",
             "browser_attach",

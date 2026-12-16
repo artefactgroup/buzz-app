@@ -19,6 +19,9 @@ pub(crate) struct Config {
 
 /// Comma-separated channel IDs, read at launch.
 pub(crate) const AUTOMATIC_ENV: &str = "BUZZ_AUTOMATIC_APP_UPDATES";
+/// The one channel that may install without a click: its builds are prereleases the person
+/// chose to test early.
+const AUTOMATIC_CHANNEL: &str = "beta";
 
 /// The legacy endpoint names the default channel, so existing release inputs
 /// still choose the first feed used by a fresh install.
@@ -72,22 +75,24 @@ pub(crate) fn parse(
 }
 
 impl Config {
-    /// Lists the configured channels `value` names, separated by commas. An unset or empty
-    /// value, or one with an item that names no configured channel, lists none.
+    /// Lists the [`AUTOMATIC_CHANNEL`] when `value` names it among configured channels,
+    /// separated by commas. Other listed channels stay manual. An unset or empty value, or
+    /// one with an item that names no configured channel, lists none.
     pub(crate) fn with_automatic(mut self, value: Option<&str>) -> Self {
-        self.automatic = value
+        let configured = |id: &str| self.channels.iter().any(|channel| channel.id == id);
+        let listed = value
             .filter(|text| !text.is_empty())
             .and_then(|text| {
                 text.split(',')
-                    .map(|id| {
-                        self.channels
-                            .iter()
-                            .any(|channel| channel.id == id)
-                            .then(|| id.to_owned())
-                    })
-                    .collect()
+                    .map(|id| configured(id).then_some(id))
+                    .collect::<Option<Vec<_>>>()
             })
             .unwrap_or_default();
+        self.automatic = listed
+            .into_iter()
+            .filter(|id| *id == AUTOMATIC_CHANNEL)
+            .map(str::to_owned)
+            .collect();
         self
     }
 }
@@ -128,7 +133,7 @@ mod tests {
     }
 
     #[test]
-    fn automatic_installs_list_only_configured_channels() {
+    fn only_a_listed_configured_beta_channel_installs_automatically() {
         let config = parse(
             Some(CHANNELS),
             Some("https://updates.example.org/stable.json"),
@@ -138,7 +143,8 @@ mod tests {
         .unwrap();
         for (value, automatic) in [
             (Some("beta"), vec!["beta"]),
-            (Some("stable,beta"), vec!["stable", "beta"]),
+            (Some("stable,beta"), vec!["beta"]),
+            (Some("stable"), vec![]),
             (None, vec![]),
             (Some(""), vec![]),
             (Some("beta,"), vec![]),

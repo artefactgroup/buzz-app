@@ -303,7 +303,7 @@ fn each_coalesced_read_is_bounded_while_a_child_writes_continuously() {
 }
 
 #[test]
-fn only_an_idle_terminal_registry_allows_a_recovery_relaunch() {
+fn only_an_idle_terminal_registry_allows_a_relaunch() {
     let state = Terminals::default();
     let owner = state.create_owner().unwrap();
     let id = state
@@ -317,6 +317,17 @@ fn only_an_idle_terminal_registry_allows_a_recovery_relaunch() {
     assert!(state
         .spawn_with(&owner, |_| Ok(script("exit 0")), 80, 24)
         .is_err());
+
+    // A relaunch called off admits terminals again; one past shutdown doesn't.
+    state.resume_admission();
+    let id = state
+        .spawn_with(&owner, |_| Ok(script("exit 0")), 80, 24)
+        .unwrap();
+    state.close(&owner, &id).unwrap();
+    assert!(state.stop_admission_if_idle());
+    state.shutdown().unwrap();
+    state.resume_admission();
+    assert!(state.create_owner().is_err());
 }
 
 #[test]

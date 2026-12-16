@@ -1,7 +1,8 @@
-// Installs each ready update without a click on the channels the person
-// launching Buzz listed in BUZZ_AUTOMATIC_APP_UPDATES. It goes through the
+// Installs each ready Beta update without a click when the person launching
+// Buzz listed the channel in BUZZ_AUTOMATIC_APP_UPDATES. It goes through the
 // update owner's own check, signed download and install, so the result shows
-// where a manual update's would.
+// where a manual update's would. It waits while a terminal session is open,
+// which the restart would end.
 import { SCHEDULE_TICK_MS } from "./schedule";
 import type { Updates } from "./updates";
 
@@ -43,9 +44,9 @@ export function createAutomaticInstalls(
     const status = installing ? null : installable(updates);
     if (!status || !mayInstall()) return;
     installing = true;
-    // Checked again right before the install; a refusal leaves the update
-    // ready for a later tick.
-    void updates.installAndRelaunch(status, mayInstall).finally(() => {
+    // An open terminal refuses it, and the guards run again right before
+    // the install; a refusal leaves the update ready for a later tick.
+    void updates.installUnattended(status, mayInstall).finally(() => {
       installing = false;
     });
   };

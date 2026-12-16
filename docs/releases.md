@@ -68,22 +68,27 @@ a supported channel. A failed save keeps the previous choice and shows an error.
 
 ### Automatic installs
 
-To install updates from some channels without a click, launch Buzz with
-`BUZZ_AUTOMATIC_APP_UPDATES` set to their IDs, separated by commas with no
-spaces: `BUZZ_AUTOMATIC_APP_UPDATES=beta`. An unset or empty value, or one with
-an item that names no configured channel, turns this off. Release builds with
-`BUZZ_UPDATER_CHANNELS` read it at launch, and the restart after an update
+To install Beta updates without a click, launch Buzz with
+`BUZZ_AUTOMATIC_APP_UPDATES=beta`. The value lists channel IDs separated by
+commas with no spaces, and only a configured channel with the ID `beta`
+qualifies; other listed channels keep the click. An unset or empty value, or one
+with an item that names no configured channel, turns this off. Release builds
+with `BUZZ_UPDATER_CHANNELS` read it at launch, and the restart after an update
 keeps it. Fixed-feed builds ignore it.
 
-When the selected channel is listed, the hourly check downloads a newer release
+When Beta is the selected channel, the hourly check downloads a newer release
 as usual, and Buzz installs it with the same signature check and restart as
-**Install and restart**. The install waits while a local agent has a turn or
-queued work, a call is connected, or unsent drafts would have nothing to list
-them after the restart. Unlike the daily install schedule, it never stops a
-working agent, because the restart loses work an agent started for a watch,
-timer or plugin. The conditions are checked again right before the install. An
-older release is never installed this way. A failed install waits for the next
-check to find the release again.
+**Install and restart**. It installs the release already downloaded; a newer
+one replaces it at the next hourly check. The install waits while a local agent
+has a turn or queued work, a call is connected, unsent drafts would have nothing
+to list them after the restart, or a terminal session is open. Unlike the daily
+install schedule, it never stops a working agent, because the restart loses work
+an agent started for a watch, timer or plugin; only turns started by a mention
+can resume. No terminal can start from the moment Buzz commits to the install
+until it restarts, and a refusal or failure lets terminals start again. The
+other conditions are checked again right before the install. An older release
+is never installed this way. A failed install waits for the next check to find
+the release again.
 
 Older builds that only support interval timers can lose calendar timer wake
 history when they save an agent record. Buzz offers an older release only when

@@ -63,6 +63,11 @@ export type UpdatePlatform = {
     allowOlder?: boolean,
   ): Promise<UpdateHandle | BlockedUpdate | null>;
   relaunch(): Promise<void>;
+  /** Holds the restart of an unattended install: false while a terminal
+   * session is open; otherwise no new one starts until the restart or
+   * `releaseRestart`. */
+  reserveRestart?(): Promise<boolean>;
+  releaseRestart?(): Promise<void>;
 };
 
 export const BACKGROUND_UPDATE_CHECK_INTERVAL_MS = 60 * 60 * 1000;
@@ -103,6 +108,8 @@ const tauriPlatform: UpdatePlatform = {
   // Exits as Quit does, which stops local agents without asking, then opens
   // Buzz again.
   relaunch: () => invoke("update_restart"),
+  reserveRestart: () => invoke("update_reserve_restart"),
+  releaseRestart: () => invoke("update_release_restart"),
 };
 
 /** SemVer precedence, ignoring build metadata; positive when `a` is newer. */
@@ -270,21 +277,72 @@ export function createUpdates(
     }
   };
 
+  /** The update an install action may take: the one `shown` names, while it
+   * is still on screen and no install runs. */
+  const installTarget = (shown: UpdateStatus) =>
+    !disposed && !installInFlight && shown === status && shown.state === "ready"
+      ? update
+      : null;
+
+  const failInstall = (err: unknown) => {
+    noticeRecovery = true;
+    const message = toErrorMessage(err);
+    // The updater replaces the app where it runs, which a macOS disk image or
+    // translocated copy refuses as a read-only file system (EROFS).
+    setStatus({
+      state: "error",
+      message:
+        /Mac/.test(navigator.platform) && message.includes("os error 30")
+          ? MOVE_TO_APPLICATIONS
+          : message,
+    });
+  };
+
+  /** Installs the ready update with no one watching. Unlike a click, it
+   * installs the downloaded release without looking for a newer one, so a
+   * refusal costs no feed request: the hourly check replaces a stale one. It
+   * holds the restart against terminals first; then `proceed` has the last
+   * word. A refusal leaves the update ready and releases the hold. */
+  const installUnattended = async (
+    shown: UpdateStatus,
+    proceed: () => boolean,
+  ) => {
+    const current = installTarget(shown);
+    if (!current || current.isOlder) return;
+    installInFlight = true;
+    let reserved = false;
+    try {
+      reserved = (await platform.reserveRestart?.()) === true;
+      if (!reserved || disposed || update !== current || !proceed()) return;
+      revision++;
+      manualResultRequested = false;
+      setStatus({
+        state: "installing",
+        version: current.version,
+        isOlder: false,
+        step: "installing",
+      });
+      await current.install();
+      update = null;
+      await platform.relaunch();
+      reserved = false;
+    } catch (err) {
+      failInstall(err);
+    } finally {
+      installInFlight = false;
+      if (reserved) await platform.releaseRestart?.().catch(() => {});
+      if (disposed) await closeUpdate();
+    }
+  };
+
   /** `proceed` has the last word, right before the install: false puts the
    * update back to ready. */
   const installAndRelaunch = async (
     shown: UpdateStatus,
     proceed?: () => boolean,
   ) => {
-    const current = update;
-    if (
-      disposed ||
-      installInFlight ||
-      !current ||
-      shown !== status ||
-      shown.state !== "ready"
-    )
-      return;
+    const current = installTarget(shown);
+    if (!current || shown.state !== "ready") return;
     installInFlight = true;
     // Retire checks that started before the click, and claim a replacement
     // download so its release is not fetched twice.
@@ -363,17 +421,7 @@ export function createUpdates(
       update = null;
       await platform.relaunch();
     } catch (err) {
-      noticeRecovery = true;
-      const message = toErrorMessage(err);
-      // The updater replaces the app where it runs, which a macOS disk image or
-      // translocated copy refuses as a read-only file system (EROFS).
-      setStatus({
-        state: "error",
-        message:
-          /Mac/.test(navigator.platform) && message.includes("os error 30")
-            ? MOVE_TO_APPLICATIONS
-            : message,
-      });
+      failInstall(err);
     } finally {
       installInFlight = false;
       // Release a claimed replacement this install did not use.
@@ -595,6 +643,7 @@ export function createUpdates(
     replacing: () =>
       status.state === "ready" && replacement?.revision === revision,
     installAndRelaunch,
+    installUnattended,
     dispose() {
       disposed = true;
       revision++;
