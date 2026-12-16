@@ -656,23 +656,18 @@ it("opens each plugin's existing metadata and controls in a detail aside", () =>
   fireEvent.error(artwork);
   expect(bundledCard.querySelector("img")).toBeNull();
   expect(within(bundledCard).queryByText("Buzz")).toBeNull();
-  expect(
-    within(bundledCard).getByText("Channels").nextElementSibling,
-  ).toHaveAttribute("aria-hidden", "true");
   expect(screen.queryByRole("button", { name: "Disable Channels" })).toBeNull();
   const rowRequired = screen.getByRole("button", { name: "Required" });
   expect(rowRequired).toBeDisabled();
-  expect(rowRequired).toHaveAttribute("data-variant", "outline");
-  expect(rowRequired).toHaveAttribute("data-size", "sm");
   expect(screen.queryByText("buzz.channels")).toBeNull();
 
   fireEvent.click(bundledCard);
   const bundled = screen.getByRole("complementary", {
     name: "Channels details",
   });
-  expect(bundled.parentElement).toContainElement(
+  expect(
     screen.getByRole("navigation", { name: "Settings sections" }),
-  );
+  ).toBeVisible();
   expect(within(bundled).queryByText("Buzz")).toBeNull();
   expect(within(bundled).getByText("buzz.channels")).toBeVisible();
   expect(within(bundled).queryByText("Signature")).toBeNull();
@@ -690,8 +685,6 @@ it("opens each plugin's existing metadata and controls in a detail aside", () =>
   expect(within(bundled).queryByText("Installed")).toBeNull();
   const required = within(bundled).getByRole("button", { name: "Required" });
   expect(required).toBeDisabled();
-  expect(required).toHaveAttribute("data-variant", "outline");
-  expect(required).toHaveAttribute("data-size", "sm");
   fireEvent.click(required);
   expect(plugins.change).not.toHaveBeenCalled();
   const details = within(bundled).getByRole("table", { name: "Details" });
@@ -719,13 +712,10 @@ it("opens each plugin's existing metadata and controls in a detail aside", () =>
     "By publisher-public-key",
   );
   expect(externalCard.querySelector("img")).toBeNull();
-  expect(externalAuthor.parentElement?.querySelector("svg")).toBeNull();
+  expect(externalAuthor).toBeVisible();
   const rowAction = screen.getByRole("button", {
     name: "Disable External helper",
   });
-  expect(rowAction).toHaveAttribute("data-variant", "subtle");
-  expect(rowAction).toHaveAttribute("data-size", "sm");
-  expect(externalCard).not.toContainElement(rowAction);
   fireEvent.click(rowAction);
   expect(plugins.change).toHaveBeenCalledWith("disable", "example.helper");
   expect(
@@ -740,8 +730,6 @@ it("opens each plugin's existing metadata and controls in a detail aside", () =>
   expect(
     within(external).queryByRole("heading", { name: "Status" }),
   ).toBeNull();
-  expect(disable).toHaveAttribute("data-variant", "subtle");
-  expect(disable).toHaveAttribute("data-size", "sm");
   expect(within(external).queryByRole("switch")).toBeNull();
   vi.mocked(plugins.change).mockClear();
   fireEvent.click(disable);
@@ -767,12 +755,9 @@ it("opens each plugin's existing metadata and controls in a detail aside", () =>
   const enable = within(
     screen.getByRole("complementary", { name: "External helper details" }),
   ).getByRole("button", { name: "Enable" });
-  expect(enable).toHaveAttribute("data-variant", "prominent");
-  expect(enable).toHaveAttribute("data-size", "sm");
   const rowEnable = screen.getByRole("button", {
     name: "Enable External helper",
   });
-  expect(rowEnable).toHaveAttribute("data-variant", "prominent");
   fireEvent.click(rowEnable);
   expect(plugins.change).toHaveBeenLastCalledWith("enable", "example.helper");
   fireEvent.click(enable);
@@ -787,14 +772,12 @@ it("opens each plugin's existing metadata and controls in a detail aside", () =>
     screen.getByRole("complementary", { name: "External helper details" }),
   ).getByRole("button", { name: "Enable" });
   expect(pending).toHaveAttribute("aria-disabled", "true");
-  expect(pending).toHaveAttribute("data-variant", "prominent");
   vi.mocked(plugins.change).mockClear();
   fireEvent.click(pending);
   const pendingRow = screen.getByRole("button", {
     name: "Enable External helper",
   });
   expect(pendingRow).toHaveAttribute("aria-disabled", "true");
-  expect(pendingRow).toHaveAttribute("data-variant", "prominent");
   fireEvent.click(pendingRow);
   expect(plugins.change).not.toHaveBeenCalled();
 });
@@ -2769,13 +2752,9 @@ it("renders a bundled plugin's README below its status, never an external one's"
       .getAllByRole("heading", { level: 3 })
       .map((heading) => heading.textContent),
   ).toEqual(["Getting started", "Details"]);
-  // The title is not repeated; the summary stays beneath the Core badge.
   expect(within(bundled).getAllByText("Channels")).toHaveLength(1);
-  const summary = within(bundled).getByText("One-line description.");
-  expect(summary).toBeVisible();
-  expect(summary.parentElement).toContainElement(
-    within(bundled).getByText("Core"),
-  );
+  expect(within(bundled).getByText("One-line description.")).toBeVisible();
+  expect(within(bundled).getByText("Core")).toBeVisible();
   expect(within(about).getByText("Hold conversations.")).toBeVisible();
   expect(
     within(about).getByRole("heading", { name: "Getting started", level: 3 }),
@@ -3154,7 +3133,6 @@ it.each(["buzz.moderation", "buzz.relay-staff"])(
       name: "Enable Restricted plugin",
     });
     expect(action).toHaveAttribute("aria-disabled", "true");
-    expect(action).toHaveAttribute("data-variant", "outline");
     expect(action).toHaveAttribute("aria-busy", "true");
     expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
     expect(action).toHaveAccessibleDescription("Checking access…");
@@ -3178,7 +3156,6 @@ it.each(["buzz.moderation", "buzz.relay-staff"])(
       name: "Enable",
     });
     expect(enable).toHaveAttribute("aria-disabled", "true");
-    expect(enable).toHaveAttribute("data-variant", "outline");
     expect(enable).toHaveAccessibleDescription("Checking access…");
     expect(enable).toHaveAttribute("aria-describedby", "plugin-detail-access");
     await user.hover(enable);

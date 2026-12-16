@@ -2049,6 +2049,7 @@ test("an artifact link reviews and installs the pinned URL", async ({
     .getByRole("button", { name: "Install plugin", exact: true })
     .click();
   await expect(review).toBeHidden();
+  await openPluginView(page, "Installed plugins");
   await pluginsPage(page)
     .getByRole("button", { name: "View Artifact details", exact: true })
     .click();
@@ -2121,6 +2122,7 @@ test("a new pinned URL link updates a URL installation without Git discovery", a
     .getByRole("button", { name: "Update", exact: true })
     .click();
   await expect(updateReview).toBeHidden();
+  await openPluginView(page, "Installed plugins");
   await pluginsPage(page)
     .getByRole("button", { name: "View Artifact details", exact: true })
     .click();
