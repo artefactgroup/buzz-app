@@ -12642,8 +12642,8 @@ it("classifies a watched event of an agent whose community is not selected", asy
 it("gives the classifier the post a reaction reacts to, only from the same channel", async () => {
   const jev = fakeJev();
   const { native, emit } = await classifiedAgent(jev, [7]);
-  const target = event("t", { content: "The deploy is failing" });
-  const elsewhere = event("x", { tags: [["h", "other-channel"]] });
+  const target = event("a1", { content: "The deploy is failing" });
+  const elsewhere = event("c1", { tags: [["h", "other-channel"]] });
   native.query.mockImplementation(async (_, [filter]) =>
     [target, elsewhere].filter((post) =>
       (filter as { ids: string[] }).ids.includes(post.id),

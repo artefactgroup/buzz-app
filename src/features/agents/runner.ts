@@ -3330,10 +3330,8 @@ export class AgentRunners {
     >;
     const kinds = trigger.type === "source" ? [] : trigger.watch.kinds;
     const outcomes = Promise.all(
-      inputs.map((input) => {
-        const skipped = "event" in input && textless(input.event, kinds);
-        if (skipped) return skipped.result;
-        return this.classify(runner, agent, classifier, input, live).catch(
+      inputs.map((input) =>
+        this.classify(runner, agent, classifier, kinds, input, live).catch(
           (error) => {
             console.warn(
               `Agent ${agent.name} could not classify an event`,
@@ -3341,8 +3339,8 @@ export class AgentRunners {
             );
             return undefined;
           },
-        );
-      }),
+        ),
+      ),
     );
     const previous = runner.classified;
     runner.classified = (async () => {
@@ -3399,6 +3397,7 @@ export class AgentRunners {
     runner: Runner,
     agent: Agent,
     classifier: NonNullable<EventWatch["classifier"]>,
+    kinds: readonly number[],
     input:
       | { event: RelayEvent }
       | { source: { provider: string; text: string } },
@@ -3418,6 +3417,9 @@ export class AgentRunners {
       status === "checking"
     )
       return notRun();
+    // As on hosted agents, only once a classifier could run.
+    const skipped = "event" in input && textless(input.event, kinds);
+    if (skipped) return skipped.result;
     // Only the copy of the app that holds the agent sends its events out.
     if (!(await this.claim(runner)) || !live()) return undefined;
     const facts: ClassifierInput =
