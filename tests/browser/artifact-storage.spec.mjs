@@ -2270,11 +2270,31 @@ test("reads many IDs in one transaction with the results of single reads", async
       transactions++;
       return transaction.apply(this, args);
     };
+    let callbacks = 0;
+    const success = Object.getOwnPropertyDescriptor(
+      IDBRequest.prototype,
+      "onsuccess",
+    );
+    Object.defineProperty(IDBRequest.prototype, "onsuccess", {
+      ...success,
+      set(handler) {
+        success.set.call(
+          this,
+          typeof handler === "function"
+            ? function (event) {
+                callbacks++;
+                return handler.call(this, event);
+              }
+            : handler,
+        );
+      },
+    });
     let entries;
     try {
       entries = await c.getMany(ids);
     } finally {
       IDBDatabase.prototype.transaction = transaction;
+      Object.defineProperty(IDBRequest.prototype, "onsuccess", success);
     }
     const reject = (promise) =>
       promise.then(
@@ -2283,6 +2303,7 @@ test("reads many IDs in one transaction with the results of single reads", async
       );
     return {
       transactions,
+      callbacks,
       entries,
       singles: await Promise.all(ids.map((id) => c.get(id))),
       empty: await c.getMany([]),
@@ -2305,6 +2326,8 @@ test("reads many IDs in one transaction with the results of single reads", async
   expect(result.empty).toEqual([]);
   expect(result.invalid).toBe("DataError");
   expect(result.oversized).toBe("Error");
+  // One success callback each for the schema, records, and preferences.
+  expect(result.callbacks).toBe(3);
 });
 
 // Real transaction completion and BroadcastChannel ordering own this contract.

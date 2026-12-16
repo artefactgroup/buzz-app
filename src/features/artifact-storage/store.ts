@@ -269,6 +269,26 @@ export function createArtifactStore(viewer: string, relay: string) {
       );
     });
   }
+  function thenAll<T>(
+    then: Then,
+    requests: readonly IDBRequest<T>[],
+    next: (values: T[]) => void,
+  ) {
+    const last = requests.at(-1);
+    if (!last) {
+      next([]);
+      return;
+    }
+    // IndexedDB runs requests in transaction order. An earlier request error
+    // still aborts the transaction, even without a handler on that request.
+    then(last, (value) => {
+      next(
+        requests.map((request) =>
+          request === last ? value : readResult(request, "result"),
+        ),
+      );
+    });
+  }
   function collection(
     owner: string,
     definition: ArtifactCollectionDefinition,
@@ -517,26 +537,44 @@ export function createArtifactStore(viewer: string, relay: string) {
         });
       });
     }
-    function readEntry(
+    function readEntries(
       tx: IDBTransaction,
       then: Then,
-      id: string,
-      done: (entry: ArtifactEntry | undefined) => void,
+      ids: readonly string[],
+      done: (entries: (ArtifactEntry | undefined)[]) => void,
     ) {
-      then(tx.objectStore("records").get(key(id)), (row: Row | undefined) => {
-        if (!row) {
-          done(undefined);
-          return;
-        }
-        then(
-          tx.objectStore("preferences").get(key(id)),
-          (pref: StoredPreference | undefined) =>
-            done({
-              record: row.record,
-              ...(pref ? { preference: pref.value } : {}),
-            }),
-        );
-      });
+      const records = tx.objectStore("records");
+      const preferences = tx.objectStore("preferences");
+      thenAll(
+        then,
+        ids.map((id): IDBRequest<Row | undefined> => records.get(key(id))),
+        (rows) => {
+          const found = ids.flatMap((id, index) => {
+            const row = rows[index];
+            return row ? [{ id, index, row }] : [];
+          });
+          thenAll(
+            then,
+            found.map(
+              ({ id }): IDBRequest<StoredPreference | undefined> =>
+                preferences.get(key(id)),
+            ),
+            (prefs) => {
+              const entries: (ArtifactEntry | undefined)[] = rows.map(
+                () => undefined,
+              );
+              for (const [position, { index, row }] of found.entries()) {
+                const pref = prefs[position];
+                entries[index] = {
+                  record: row.record,
+                  ...(pref ? { preference: pref.value } : {}),
+                };
+              }
+              done(entries);
+            },
+          );
+        },
+      );
     }
     function mutate(
       tx: IDBTransaction,
@@ -752,7 +790,8 @@ export function createArtifactStore(viewer: string, relay: string) {
         run<ArtifactEntry | undefined>(
           "readonly",
           ["metadata", "records", "preferences"],
-          (tx, then, done) => readEntry(tx, then, id, done),
+          (tx, then, done) =>
+            readEntries(tx, then, [id], ([entry]) => done(entry)),
         ),
       getMany(ids) {
         if (!Array.isArray(ids) || ids.length > MAX_LOOKUP_IDS)
@@ -764,16 +803,7 @@ export function createArtifactStore(viewer: string, relay: string) {
         return run<(ArtifactEntry | undefined)[]>(
           "readonly",
           ["metadata", "records", "preferences"],
-          (tx, then, done) => {
-            const entries: (ArtifactEntry | undefined)[] = [];
-            let remaining = lookup.length;
-            if (!remaining) done(entries);
-            for (const [index, id] of lookup.entries())
-              readEntry(tx, then, id, (entry) => {
-                entries[index] = entry;
-                if (--remaining === 0) done(entries);
-              });
-          },
+          (tx, then, done) => readEntries(tx, then, lookup, done),
         );
       },
       page(query: ArtifactPageQuery) {
