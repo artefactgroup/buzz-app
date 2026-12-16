@@ -286,6 +286,14 @@ export class DiscoveryState {
   private counts(id: string, list: RelayEvent): boolean {
     const chain = this.membershipAuthority ? this.chains.get(id) : undefined;
     if (!chain) return list.pubkey === this.rosterSigner(id);
+    if (!chain.settled)
+      return firstListCounts(
+        this.metadata.get(id),
+        list,
+        this.relayAuthor,
+        true,
+        this.relayCommunity,
+      );
     if (
       list.pubkey !== this.relayAuthor &&
       !listCommunityMatches(
@@ -294,13 +302,6 @@ export class DiscoveryState {
       )
     )
       return false;
-    if (!chain.settled)
-      return firstListCounts(
-        this.metadata.get(id),
-        list,
-        this.relayAuthor,
-        true,
-      );
     const roster = this.rosters.get(id);
     // The list held counts again, such as a handoff the relay still serves.
     if (roster?.id === list.id) return true;
@@ -388,6 +389,21 @@ export class DiscoveryState {
     if (this.membershipAuthority)
       this.hold(id, { event, cached, observedAt, receivedAt });
     return false;
+  }
+  /** NIP-MA: a list from an earlier step of its channel's chain, such as a
+   * handoff the relay keeps serving, that a newer list from another key has
+   * replaced. It says whom that step listed, not who is listed now, so it
+   * can't keep a channel the current list dropped the viewer from. */
+  superseded(event: RelayEvent): boolean {
+    if (!this.membershipAuthority || event.kind !== 39002) return false;
+    const id = tag(event, "d");
+    const held = id ? this.rosters.get(id) : undefined;
+    return (
+      !!held &&
+      held.pubkey !== event.pubkey &&
+      newer(held, event) === held &&
+      held.id !== event.id
+    );
   }
   /** A 39002 from a key whose list can count for its channel
    * (`rosterAuthors`). Taking it still checks the chain. */

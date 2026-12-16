@@ -2888,7 +2888,10 @@ export function createChannelStore(
     );
     // A shared author's list for another channel in the batch isn't this
     // channel's; it doesn't count.
-    const lists = events.filter((event) => discovery.rosterSignedBy(event));
+    const lists = events.filter(
+      (event) =>
+        discovery.rosterSignedBy(event) && !discovery.superseded(event),
+    );
     if (
       events.length > capacity ||
       lists.some(
@@ -3099,7 +3102,9 @@ export function createChannelStore(
           );
         for (const event of members) {
           const id = tag(event, "d");
-          if (id) ids.add(id);
+          // NIP-MA: a served handoff that names the viewer doesn't list them
+          // once a newer list from the next key is held.
+          if (id && !discovery.superseded(event)) ids.add(id);
         }
         for (const event of rosters)
           if (event.kind === 39000 && event.pubkey === transport.relayAuthor)
@@ -3486,6 +3491,7 @@ export function createChannelStore(
     // or else as the metadata this read returned names it.
     const rosterFrom = (event: RelayEvent, id: string) => {
       if (event.kind !== 39002 || tag(event, "d") !== id) return false;
+      if (discovery.superseded(event)) return false;
       if (discovery.named(id)) return discovery.rosterSignedBy(event);
       const metadata = events.reduce<RelayEvent | undefined>(
         (current, candidate) =>
@@ -3501,6 +3507,7 @@ export function createChannelStore(
         event,
         transport.relayAuthor,
         discovery.membershipAuthority,
+        discovery.relayCommunity,
       );
     };
     // Capture access immediately before applying the response. A preview can

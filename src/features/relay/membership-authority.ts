@@ -86,9 +86,15 @@ export function firstListCounts(
   list: Pick<RelayEvent, "pubkey" | "tags">,
   relayAuthor: string,
   supported: boolean,
+  relayCommunity?: string,
 ): boolean {
   const signer = rosterSigner(metadata, relayAuthor, supported);
   if (!supported) return list.pubkey === signer;
+  if (
+    list.pubkey !== relayAuthor &&
+    !listCommunityMatches(list, metadataCommunity(metadata) ?? relayCommunity)
+  )
+    return false;
   const named = listMembershipAuthority(list);
   if (named === false) return false;
   if (list.pubkey === signer) return true;

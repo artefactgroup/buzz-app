@@ -247,6 +247,66 @@ it("follows a handoff that removed the viewer to the list that adds them back", 
   }
 });
 
+it("drops a channel the current authority removed the viewer from, though a past handoff still lists them", async () => {
+  const next = keypair();
+  const roster = (
+    signer: ReturnType<typeof keypair>,
+    created_at: number,
+    extra: readonly string[][] = [],
+    withViewer = true,
+  ): RelayEvent =>
+    signed(signer, {
+      kind: 39002,
+      content: "",
+      created_at,
+      tags: [
+        ...list.tags.filter(
+          ([name, value]) =>
+            name !== "valid_until" && (withViewer || value !== viewer.pubkey),
+        ),
+        ...extra,
+      ],
+    });
+  const handedOff = metadata(relay, channel, "decided", 1_700_000_300, [
+    ["private"],
+    ["t", "stream"],
+    ["membership_authority", next.pubkey],
+  ]);
+  // The relay keeps serving the handoff, which names the viewer.
+  const handoff = roster(authority, 1_700_000_200, [
+    ["membership_authority", next.pubkey],
+  ]);
+  let events: RelayEvent[] = [handedOff, handoff, roster(next, 1_700_000_400)];
+  const owner = createRelaySession({
+    viewer: viewer.pubkey,
+    relayAuthor: relay.pubkey,
+    membershipAuthority: true,
+    media: () => undefined,
+    query: async (filters) =>
+      filters.flatMap((filter) =>
+        events
+          .filter((event) => matchesEvent(event, filter))
+          .slice(0, filter.limit),
+      ),
+  });
+  const channels = owner.session.channels;
+  try {
+    channels.ensureList();
+    await vi.waitFor(() =>
+      expect(channels.get?.(channel)?.membershipAuthority).toBe(next.pubkey),
+    );
+    events = [handedOff, handoff, roster(next, 1_700_000_500, [], false)];
+    channels.refreshList?.();
+    await vi.waitFor(() =>
+      expect(channels.list().channels.map(({ id }) => id)).not.toContain(
+        channel,
+      ),
+    );
+  } finally {
+    owner.dispose();
+  }
+});
+
 it("finds a channel with many past handoffs by its current authority", async () => {
   const keys = Array.from({ length: 6 }, () => keypair());
   const current = keys.at(-1) ?? authority;
