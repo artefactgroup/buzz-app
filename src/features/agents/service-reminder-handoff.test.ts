@@ -1028,7 +1028,12 @@ it("puts back an unstarted reminder after this copy pauses its Interest", async 
   }
 });
 
-it.each(["rearmed", "given an earlier deadline", "put back"] as const)(
+it.each([
+  "rearmed",
+  "rearmed and saved by a restarted copy",
+  "given an earlier deadline",
+  "put back",
+] as const)(
   "keeps a reminder another copy %s while this copy's save waited behind another write",
   async (change) => {
     vi.useFakeTimers({ now: 1_000_000 });
@@ -1057,7 +1062,8 @@ it.each(["rearmed", "given an earlier deadline", "put back"] as const)(
       f.run.mockImplementation(async ({ trigger }) => {
         if (trigger.type === "timer") await turn.promise;
       });
-      const once = { ...timer, max_occurrences: change === "rearmed" ? 1 : 10 };
+      const rearm = change.startsWith("rearmed");
+      const once = { ...timer, max_occurrences: rearm ? 1 : 10 };
       await f.service.save(bot, {
         attentionEnabled: true,
         attention: { "watch/tick": once },
@@ -1070,9 +1076,13 @@ it.each(["rearmed", "given an earlier deadline", "put back"] as const)(
       await vi.advanceTimersByTimeAsync(1_000);
       // Unnoticed, another copy saved its change meanwhile.
       const theirs = JSON.parse(files.get(record) ?? "{}");
-      if (change === "rearmed") {
+      if (rearm) {
         theirs.attention["watch/tick"].value.armed_at = 1_200;
-        theirs.timers = {};
+        // A copy that restarted since saves a rearm's fresh count.
+        theirs.timers =
+          change === "rearmed"
+            ? {}
+            : { "watch/tick": { armedAt: 1_200, used: 0, nextDue: 1_260 } };
       } else if (change === "given an earlier deadline") {
         theirs.attention["watch/tick"].value.interval_secs = 40;
         theirs.timers = {
@@ -1089,7 +1099,7 @@ it.each(["rearmed", "given an earlier deadline", "put back"] as const)(
       await vi.advanceTimersByTimeAsync(1_000);
       // This copy's settle never lands over their change; it runs on from it.
       const [next] = writes.slice(after);
-      if (next && change === "rearmed")
+      if (next && rearm)
         expect(JSON.parse(next).attention["watch/tick"].value.armed_at).toBe(
           1_200,
         );
@@ -1103,6 +1113,7 @@ it.each(["rearmed", "given an earlier deadline", "put back"] as const)(
       // when it falls due, without a restart.
       const due = {
         rearmed: 1_260,
+        "rearmed and saved by a restarted copy": 1_260,
         "given an earlier deadline": 1_100,
         "put back": 1_060,
       }[change];
@@ -1112,8 +1123,7 @@ it.each(["rearmed", "given an earlier deadline", "put back"] as const)(
       expect(f.run).toHaveBeenCalledTimes(2);
       const saved = JSON.parse(files.get(record) ?? "{}");
       // A spent one-time reminder is removed once it runs.
-      if (change === "rearmed")
-        expect(saved.attention["watch/tick"]).toBeUndefined();
+      if (rearm) expect(saved.attention["watch/tick"]).toBeUndefined();
       else
         expect(saved.timers["watch/tick"]).toMatchObject({
           used: change === "given an earlier deadline" ? 2 : 1,
@@ -1716,5 +1726,56 @@ it("never sends again a delivered reminder whose settle meets another copy's pro
   } finally {
     turn.resolve();
     await f.ctx.fiber.dispose();
+  }
+});
+
+it("reads an unchanged spent reminder left uncertain once, and again only once the agent comes back", async () => {
+  vi.useFakeTimers({ now: 1_000_000 });
+  const { disk: shared, open } = sharedFiles();
+  const first = await setup({ identities: [echo], storage: open() });
+  first.run.mockImplementation(() => new Promise(() => {}));
+  await first.service.save(bot, {
+    attentionEnabled: true,
+    attention: { "watch/tick": { ...timer, max_occurrences: 1 } },
+  });
+  await vi.advanceTimersByTimeAsync(60_000);
+  await vi.waitFor(() => expect(first.run).toHaveBeenCalledOnce());
+  // The app quits mid-delivery.
+  const crash = new Map(shared);
+  await first.ctx.fiber.dispose();
+  expect(crash.get(record)).toContain('"delivery":"handing-off"');
+  const { disk: again, open: reopen } = sharedFiles(Object.fromEntries(crash));
+  const store = reopen();
+  let reads = 0;
+  const second = await setup({
+    identities: [echo],
+    storage: {
+      ...store,
+      read: async (key) => {
+        if (key === record) reads++;
+        return store.read(key);
+      },
+    },
+  });
+  try {
+    await vi.advanceTimersByTimeAsync(10_000);
+    const seen = reads;
+    expect(seen).toBeGreaterThan(0);
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(reads).toBe(seen);
+    // Another copy holds the agent for a while, then gives it back.
+    const asked = second.native.claim.mock.calls.length;
+    second.native.claim.mockResolvedValue(false);
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(second.native.claim.mock.calls.length).toBeGreaterThan(asked);
+    second.native.claim.mockResolvedValue(true);
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(reads).toBe(seen + 1);
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(reads).toBe(seen + 1);
+    expect(second.run).not.toHaveBeenCalled();
+    expect(again.get(record)).toContain('"delivery":"handing-off"');
+  } finally {
+    await second.ctx.fiber.dispose();
   }
 });
