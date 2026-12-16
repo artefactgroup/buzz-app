@@ -340,6 +340,7 @@ export class ActivityStore {
   private heldFailures = 0;
   private heldRetryTimer: ReturnType<typeof setTimeout> | undefined;
   private flushingHeld = false;
+  private readonly inFlight = new Set<ReadIntent>();
   private writing: Promise<unknown> = Promise.resolve();
   private state: ActivityState | undefined;
   private readonly lifetime = new AbortController();
@@ -395,6 +396,26 @@ export class ActivityStore {
 
   get droppedHeldCount() {
     return this.heldDropped;
+  }
+
+  get hasAnyPendingWrite() {
+    return this.held.length > 0 || this.inFlight.size > 0;
+  }
+
+  /** Whether any held or in-flight write currently targets this scope. */
+  hasPendingWrite(channelId: string, rootId?: string): boolean {
+    const matchesTarget = (intent: ReadIntent) =>
+      intent.target.channelId === channelId &&
+      (rootId === undefined ||
+        intent.target.rootId === rootId ||
+        intent.target.rootId === undefined);
+    for (const entry of this.held) {
+      if (matchesTarget(entry.intent)) return true;
+    }
+    for (const intent of this.inFlight) {
+      if (matchesTarget(intent)) return true;
+    }
+    return false;
   }
 
   get sinceReadStarted() {
@@ -587,6 +608,7 @@ export class ActivityStore {
 
   /** The relay's outcomes, every one unknown when the request failed. */
   private async write(intents: readonly ReadIntent[]) {
+    for (const intent of intents) this.inFlight.add(intent);
     try {
       const body = { intents: intents.map(intentWire) };
       return {
@@ -602,6 +624,8 @@ export class ActivityStore {
         rows: [],
         error,
       };
+    } finally {
+      for (const intent of intents) this.inFlight.delete(intent);
     }
   }
 

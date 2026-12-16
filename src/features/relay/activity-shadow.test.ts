@@ -282,6 +282,60 @@ describe("compareUnread", () => {
     expect(Object.isFrozen(summary)).toBe(true);
     expect(Object.isFrozen(summary.compared)).toBe(true);
     expect(Object.isFrozen(summary.mismatch)).toBe(true);
+    expect(Object.isFrozen(summary.kinds)).toBe(true);
+  });
+
+  it("classifies mismatches into device-mark, pending-write, muted, quiet-agents, other-device-read, and unexplained", () => {
+    const chMark = "ch-mark";
+    const chPending = "ch-pending";
+    const chMuted = "ch-muted";
+    const chQuiet = "ch-quiet";
+    const chOther = "ch-other";
+    const chUnexplained = "ch-unexplained";
+
+    const markedSnap: UnreadSnapshot = {
+      ...snap(chMark, 1, 0),
+      marked: { count: 1, attention: 0 },
+      row: {
+        observedCount: 1,
+        attentionCount: 0,
+        threadCount: 0,
+        markedCount: 1,
+      },
+    };
+    const base = makeBase({
+      [chMark]: markedSnap,
+      [chPending]: snap(chPending, 0, 0),
+      [chMuted]: snap(chMuted, 2, 0),
+      [chQuiet]: snap(chQuiet, 0, 0),
+      [chOther]: snap(chOther, 0, 0),
+      [chUnexplained]: snap(chUnexplained, 0, 0),
+    });
+    const relay = relayState([
+      row("channel", chMark, chMark, false),
+      row("channel", chPending, chPending, true),
+      row("channel", chMuted, chMuted, true, false),
+      row("channel", chQuiet, chQuiet, true),
+      row("channel", chOther, chOther, true),
+      row("channel", chUnexplained, chUnexplained, true),
+    ]);
+    const members: ShadowMember[] = [
+      { id: chMark, kind: "channel", muted: false },
+      { id: chPending, kind: "channel", muted: false, pendingWrite: true },
+      { id: chMuted, kind: "channel", muted: true },
+      { id: chQuiet, kind: "channel", muted: false, quietAgents: true },
+      { id: chOther, kind: "channel", muted: false, otherDeviceRead: true },
+      { id: chUnexplained, kind: "channel", muted: false },
+    ];
+    const summary = compareUnread(base, relay, members);
+    expect(summary.kinds).toEqual({
+      "device-mark": 1,
+      "pending-write": 1,
+      muted: 1,
+      "quiet-agents": 1,
+      "other-device-read": 1,
+      unexplained: 1,
+    });
   });
 });
 
