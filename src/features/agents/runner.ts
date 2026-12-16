@@ -1043,6 +1043,8 @@ export class AgentRunners {
       if (!held) return;
       held = false;
       this.restartHeld = false;
+      // Repair the gap before the live routes can advance the checkpoints.
+      this.liveSince = new WeakMap();
       for (const runner of this.runners.values()) this.admit(runner);
       this.catchUp(false);
       releaseStarts();

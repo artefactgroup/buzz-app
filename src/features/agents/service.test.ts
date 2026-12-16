@@ -16326,7 +16326,13 @@ it.each(["relaunch", "cancel"])(
       ["p", bot],
     ]);
     const watched = posted("late watch", sameSecond);
-    first.history.push(prior, tagged, watched);
+    // The relay can store a frame that never made it onto the live route.
+    first.history.push(
+      prior,
+      tagged,
+      watched,
+      posted("relay only", sameSecond),
+    );
     first.emit({ channelId: channel, events: [tagged, watched] });
     await vi.advanceTimersByTimeAsync(60_000);
     expect(heard(first.run)).toEqual(["already heard"]);
@@ -16335,12 +16341,13 @@ it.each(["relaunch", "cancel"])(
     if (outcome === "cancel") {
       await release();
       first.plugin.agents.wake(bot, wake);
-      await vi.advanceTimersByTimeAsync(0);
+      await vi.advanceTimersByTimeAsync(5_000);
       expect(heard(first.run).sort()).toEqual([
         "already heard",
         "late mention",
         "late watch",
         "plugin request",
+        "relay only",
       ]);
     } else {
       await first.ctx.fiber.dispose();
@@ -16352,7 +16359,11 @@ it.each(["relaunch", "cancel"])(
       });
       onTestFinished(() => next.ctx.fiber.dispose());
       await vi.advanceTimersByTimeAsync(5_000);
-      expect(heard(next.run).sort()).toEqual(["late mention", "late watch"]);
+      expect(heard(next.run).sort()).toEqual([
+        "late mention",
+        "late watch",
+        "relay only",
+      ]);
     }
   },
 );
