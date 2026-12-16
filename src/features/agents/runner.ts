@@ -621,11 +621,6 @@ const coveredSince = (stream: Stream, live: ReadonlyMap<string, number>) =>
     ? live.get(stream.channel)
     : undefined;
 
-/** How much of its last window each stream reads again: one live does not
- * cover could still get an event the relay stores late. */
-const overlapOf = (live: ReadonlyMap<string, number>) => (stream: Stream) =>
-  coveredSince(stream, live) === undefined ? POLL_OVERLAP : 0;
-
 /** Never publish the relay's response text or error cause to plugins. */
 function watchReadErrorSummary(error: unknown): string {
   switch (readErrorKind(error)) {
@@ -1000,6 +995,8 @@ export class AgentRunners {
    * community. */
   private readonly custodyLosses = new Map<string, number>();
   private workingNow = false;
+  private startHolds = 0;
+  private restartHeld = false;
   private readonly workingListeners = new Set<() => void>();
   constructor(private readonly host: RunnerHost) {
     this.recoveryStarting = host.recoveringPage === true;
@@ -1010,6 +1007,46 @@ export class AgentRunners {
   /** Whether any agent has a job in a lane or a turn still working. */
   isWorking() {
     return this.workingNow;
+  }
+  /** Work already admitted, including live jobs waiting behind catch-up. */
+  hasPendingWork() {
+    return [...this.runners.values()].some(
+      (runner) =>
+        hasWork(runner) ||
+        runner.classifying > 0 ||
+        runner.later.length > 0 ||
+        runner.waiting.size > 0 ||
+        runner.queues.mention.length > 0 ||
+        runner.queues.watch.length > 0,
+    );
+  }
+  /** Pauses starts during an install while new work can still queue. */
+  holdStarts() {
+    this.startHolds++;
+    let held = true;
+    return () => {
+      if (!held) return;
+      held = false;
+      if (--this.startHolds > 0) return;
+      for (const runner of this.runners.values()) void this.drain(runner);
+    };
+  }
+  /** Freezes relay progress and refuses new wakes until Quit or release. */
+  holdForRestart() {
+    if (this.restartHeld || this.hasPendingWork()) return null;
+    this.restartHeld = true;
+    const releaseStarts = this.holdStarts();
+    for (const pass of this.passes.values()) pass.controller.abort();
+    this.passes.clear();
+    let held = true;
+    return () => {
+      if (!held) return;
+      held = false;
+      this.restartHeld = false;
+      for (const runner of this.runners.values()) this.admit(runner);
+      this.catchUp(false);
+      releaseStarts();
+    };
   }
   /** The plugins whose agent types have a job in a lane or a turn working. */
   workingPlugins() {
@@ -1256,11 +1293,13 @@ export class AgentRunners {
       return { status: "dropped", reason: "delivered" };
     // Even when a watch already woke it for this message: like a tag, the
     // mention is owed a reply, which a watch turn never is.
-    const queued = this.enqueue(runner, {
-      trigger: { type: "mention", event },
-      channelId,
-      ...(note ? { note } : {}),
-    });
+    const queued =
+      !this.restartHeld &&
+      this.enqueue(runner, {
+        trigger: { type: "mention", event },
+        channelId,
+        ...(note ? { note } : {}),
+      });
     // Refused: a later try may still deliver it.
     if (!queued) {
       runner.mentioned.delete(event.id);
@@ -1300,7 +1339,10 @@ export class AgentRunners {
     const runner = this.runners.get(key);
     if (!runner || !this.runs(key) || !this.host.ready(key))
       throw new Error("This copy of Buzz does not run that agent");
-    if (!this.enqueue(runner, { trigger, channelId: trigger.channel }))
+    if (
+      this.restartHeld ||
+      !this.enqueue(runner, { trigger, channelId: trigger.channel })
+    )
       throw new Error("The agent is busy and could not take this wake");
   }
   wakeGuarded(
@@ -1402,7 +1444,11 @@ export class AgentRunners {
       for (const signal of signals)
         signal.addEventListener("abort", cancel, { once: true });
       if (!current()) return;
-      if (this.enqueue(runner, job, options.durable ? "defer" : "drop")) return;
+      if (
+        !this.restartHeld &&
+        this.enqueue(runner, job, options.durable ? "defer" : "drop")
+      )
+        return;
       if (options.durable) finish({ status: "pending" });
       else drop();
     });
@@ -1419,6 +1465,8 @@ export class AgentRunners {
     const runner = this.runners.get(key);
     if (!runner || !this.runs(key) || !this.host.ready(key))
       throw new Error("This copy of Buzz does not run that agent");
+    if (this.restartHeld)
+      throw new Error("The agent is busy and could not take this wake");
     const job = {
       trigger,
       matched: {
@@ -1832,7 +1880,7 @@ export class AgentRunners {
         let overflow = 0;
         for (const event of batch.events) {
           if (batch.replay && event.created_at < since) continue;
-          if (!batch.replay) {
+          if (!batch.replay && !this.restartHeld) {
             this.hear(runner, agent, event, batch.channelId);
             continue;
           }
@@ -1844,13 +1892,13 @@ export class AgentRunners {
           }
           this.markSeen(runner, event.id, channel);
           if (this.isOwn(agent, event)) continue;
-          // A replay waits for room rather than take the drops a burst of
-          // live traffic would.
+          // While restarting, keep live events here too. Relay catch-up must
+          // still find them if Quit wins before the backlog can run.
           runner.backlog.push({
             event,
             ...(batch.channelId ? { channelId: batch.channelId } : {}),
             addressable: this.host.unattended(agent, event, true),
-            replay: true,
+            ...(batch.replay && { replay: true }),
           });
         }
         if (overflow)
@@ -1972,6 +2020,7 @@ export class AgentRunners {
    * every job each makes; the rest wait for a later tick. Each is matched
    * against the agent's attention as it is when it is delivered. */
   private admit(runner: Runner) {
+    if (this.restartHeld) return;
     const agent = this.host.ready(runner.key);
     if (!agent || !runner.type?.run) return;
     // First the live events held back while their watch caught up.
@@ -2129,6 +2178,7 @@ export class AgentRunners {
    * still before the connect or before its route came back, is read again,
    * up to a little before now. */
   catchUp(tick: boolean) {
+    if (this.restartHeld) return;
     const now = seconds();
     let changed = false;
     const observed = new Set<LiveCommunity>();
@@ -2306,8 +2356,18 @@ export class AgentRunners {
           if (tick)
             for (const stream of streams.filter(ticks)) {
               const checkpoint = this.checkpoints[stream.key];
-              if (checkpoint && !checkpoint.upper && checkpoint.through < now)
-                move(stream.key, { through: now });
+              // Even on a live route, Quit can leave a late event unread.
+              // Keep the relay replay overlap and what already ran inside it.
+              const through = now - POLL_OVERLAP;
+              if (
+                checkpoint &&
+                !checkpoint.upper &&
+                checkpoint.through < through
+              )
+                move(
+                  stream.key,
+                  heardOf({ through, read: now }, checkpoint.heard ?? []),
+                );
             }
           const behind = streams.filter(
             (stream) => through(stream) < due(stream),
@@ -2338,7 +2398,6 @@ export class AgentRunners {
                 now - CATCH_UP_POLL_LAG,
                 behind.includes(stream) ? due(stream) : since,
               ),
-            overlapOf(channels),
           );
           continue;
         }
@@ -2363,7 +2422,6 @@ export class AgentRunners {
             coveredSince(stream, channels) === undefined
               ? Math.max(since, now - CATCH_UP_POLL_LAG)
               : since,
-          overlapOf(channels),
         );
       }
     }
@@ -2676,7 +2734,6 @@ export class AgentRunners {
     pass: Pass,
     streams: readonly Stream[],
     upper: number | ((stream: Stream) => number),
-    overlap: (stream: Stream) => number,
   ) {
     const signal = AbortSignal.any([
       pass.controller.signal,
@@ -2800,6 +2857,7 @@ export class AgentRunners {
                 skipped,
                 signal,
               );
+              signal.throwIfAborted();
               if (!taken) return;
               skipped = false;
               index += taken;
@@ -2809,7 +2867,7 @@ export class AgentRunners {
                   window,
                   events.slice(0, index),
                   this.checkpoints[stream.key]?.heard,
-                  overlap(stream),
+                  POLL_OVERLAP,
                 ),
               );
             }
@@ -2818,7 +2876,7 @@ export class AgentRunners {
               finished(
                 window,
                 this.checkpoints[stream.key]?.heard,
-                overlap(stream),
+                POLL_OVERLAP,
               ),
             );
           }
@@ -4230,6 +4288,7 @@ export class AgentRunners {
         continue;
       runner.activityClaimed = true;
       for (const queued of runner.queues.mention) this.showWork(runner, queued);
+      if (this.startHolds > 0) break;
       const next = this.next(runner, agent);
       if (!next) break;
       // Taking a job made room: held and backlogged work may go in now.

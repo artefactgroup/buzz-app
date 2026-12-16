@@ -135,7 +135,7 @@ import {
 import { AUTO_RESUME_KEY, AUTO_RESUMED_PREFIX } from "./auto-resume";
 import { saveOwnerSections } from "./prompt-sections";
 import { startingFolder } from "./conversation-folders";
-import { memoryStorage } from "./test-fakes";
+import { memoryStorage, sharedFiles } from "./test-fakes";
 import type { MessageDeliveryRow } from "./message-delivery";
 import * as messageStorage from "./message-delivery-storage";
 import { relayPartition } from "../relay/partition";
@@ -16282,6 +16282,76 @@ it("does not catch up after a restart on a message it already heard live", async
     vi.useRealTimers();
   }
 });
+
+it.each(["relaunch", "cancel"])(
+  "refuses service wakes and preserves live relay delivery during a held restart (%s)",
+  async (outcome) => {
+    vi.useFakeTimers({ now: 1_700_000_000_000 });
+    onTestFinished(() => vi.useRealTimers());
+    const { open } = sharedFiles();
+    const first = await setup({
+      storage: open(),
+      identities: [echo],
+      supportsGuardedWake: true,
+    });
+    let disposed = false;
+    onTestFinished(async () => {
+      if (!disposed) await first.ctx.fiber.dispose();
+    });
+    await first.service.save(bot, {
+      attentionEnabled: true,
+      attention: { ...chat, "watch/channel": null },
+    });
+    // Let the named watch's live route cover a tick before admission.
+    await vi.advanceTimersByTimeAsync(60_000);
+    const sameSecond = nowSeconds();
+    const prior = posted("already heard", sameSecond);
+    first.emit({ channelId: channel, events: [prior] });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(heard(first.run)).toEqual(["already heard"]);
+
+    const release = await first.service.holdForRestart();
+    assert.exists(release);
+    const saved = readCheckpoints(open());
+    const wake = { channel, root, text: "plugin request" };
+    expect(() => first.plugin.agents.wake(bot, wake)).toThrow(/busy/);
+    await expect(
+      first.plugin.agents.wake(bot, wake, { current: () => true }),
+    ).resolves.toMatchObject({ status: "dropped" });
+    const tagged = ownerMessage(channel, "late mention", sameSecond, [
+      ["p", bot],
+    ]);
+    const watched = posted("late watch", sameSecond);
+    first.history.push(prior, tagged, watched);
+    first.emit({ channelId: channel, events: [tagged, watched] });
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(heard(first.run)).toEqual(["already heard"]);
+    expect(readCheckpoints(open())).toEqual(saved);
+
+    if (outcome === "cancel") {
+      await release();
+      first.plugin.agents.wake(bot, wake);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(heard(first.run).sort()).toEqual([
+        "already heard",
+        "late mention",
+        "late watch",
+        "plugin request",
+      ]);
+    } else {
+      await first.ctx.fiber.dispose();
+      disposed = true;
+      const next = await setup({
+        storage: open(),
+        identities: [echo],
+        history: first.history,
+      });
+      onTestFinished(() => next.ctx.fiber.dispose());
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(heard(next.run).sort()).toEqual(["late mention", "late watch"]);
+    }
+  },
+);
 
 it("saves interleaved replay once per tick and recovers without redelivering it", async () => {
   vi.useFakeTimers({ toFake: ["Date"], now: 1_700_000_000_000 });

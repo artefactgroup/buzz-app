@@ -1109,7 +1109,7 @@ export class AgentsService extends Service implements Agents {
   private announcing = new Set<string>();
 
   private readonly protection: AgentProtectionService;
-  private readonly mentionListeners: MentionListeners | undefined;
+  private readonly mentionListeners: MentionListeners;
   constructor(
     ctx: Context,
     private readonly communities: AgentCommunities,
@@ -1131,9 +1131,7 @@ export class AgentsService extends Service implements Agents {
     deviceSettings?: DeviceSettings,
   ) {
     super(ctx, "agents");
-    const recovered = agentPageRecovered();
-    if (recovered !== undefined)
-      this.mentionListeners = new MentionListeners(storage, recovered);
+    this.mentionListeners = new MentionListeners(storage, agentPageRecovered());
     this.sessionAdmissions = createSessionAdmissions(
       ctx,
       executionStorage(storage),
@@ -3500,6 +3498,25 @@ export class AgentsService extends Service implements Agents {
   /** Whether any local agent has a turn working now, of any kind: mentions,
    * watches, timers and plugin wakes. Quitting or restarting stops it. */
   isWorking = () => runnersOf(this).isWorking();
+  /** Whether any local agent has work that an idle restart would stop. */
+  hasPendingWork = () => runnersOf(this).hasPendingWork();
+  /** Holds new starts during installation while delivery continues. */
+  holdStarts = () => runnersOf(this).holdStarts();
+  /** Reserves an idle restart and saves the relay replay boundary before Quit.
+   * Call the returned release if the restart is canceled or fails. */
+  holdForRestart = async () => {
+    const release = runnersOf(this).holdForRestart();
+    if (!release) return null;
+    try {
+      await this.mentionListeners.prepareRestart();
+    } catch (error) {
+      release();
+      throw error;
+    }
+    let canceled: Promise<void> | undefined;
+    return () =>
+      (canceled ??= this.mentionListeners.cancelRestart().finally(release));
+  };
   /** Whether a local agent is in a call, a Huddle or a phone DM voice call. */
   inVoiceCall = () => runnersOf(this).inVoiceCall();
   subscribeWorking = (listener: () => void) =>
@@ -9001,7 +9018,7 @@ export class AgentsService extends Service implements Agents {
     this.forgetReload(entry?.binding?.session);
     if (entry?.binding) this.stranded.delete(entry.binding.scope);
     this.bound.delete(origin);
-    this.mentionListeners?.forget(origin);
+    this.mentionListeners.forget(origin);
     this.listings.delete(origin);
     this.edits.delete(origin);
     entry?.stop();
@@ -9059,7 +9076,7 @@ export class AgentsService extends Service implements Agents {
       const mentionStart =
         resumed?.mentionStart ??
         (live &&
-          this.mentionListeners?.recover(
+          this.mentionListeners.recover(
             origin,
             live.viewer,
             live.scope,
@@ -9072,7 +9089,7 @@ export class AgentsService extends Service implements Agents {
           start,
           ...(mentionStart !== undefined && { mentionStart }),
         };
-        this.mentionListeners?.remember(origin, {
+        this.mentionListeners.remember(origin, {
           viewer: live.viewer,
           scope: live.scope,
           start: mentionStart ?? start,
