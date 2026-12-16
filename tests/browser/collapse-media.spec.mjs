@@ -748,6 +748,48 @@ test("opens a previously offscreen thread image on the first click after a wheel
 test.describe("a forwarded gallery at the latest message", () => {
   test.use({ historyCounts: { alpha: 40, beta: 1 } });
 
+  // DIAGNOSTIC: does an instant scroll write during an animated wheel cut the
+  // wheel short? Writes -43 px at the wheel's Nth scroll event, as Virtua's
+  // correction would, and reports how far the wheel itself travelled.
+  for (const at of [1, 2, 3]) {
+    test(`DIAG probe: correction at wheel scroll event ${at}`, async ({
+      page,
+      app,
+    }) => {
+      await page.setViewportSize({ width: 1280, height: 800 });
+      const { history } = await openMediaFixture(page, app);
+      await settle(page, history);
+      const box = await history.boundingBox();
+      await page.mouse.move(box.x + 40, box.y + box.height / 2);
+      const handle = await history.evaluateHandle((scroller, at) => {
+        const log = [];
+        let seen = 0;
+        const start = scroller.scrollTop;
+        scroller.addEventListener("scroll", () => {
+          seen++;
+          log.push(scroller.scrollTop);
+          if (seen === at) scroller.scrollBy({ top: -43, behavior: "instant" });
+        });
+        return { log, start };
+      }, at);
+      await page.mouse.wheel(0, -560);
+      await expect
+        .poll(() => handle.evaluate(({ log }) => log.length))
+        .toBeGreaterThan(0);
+      await settle(page, history);
+      const result = await handle.evaluate(
+        ({ log, start }, at) => ({
+          at,
+          start,
+          log,
+          travelled: start - log.at(-1) - 43,
+        }),
+        at,
+      );
+      console.log(`DIAG probe ${JSON.stringify(result)}`);
+    });
+  }
+
   test("keeps tile spacing through two wheel round trips", async ({
     page,
     app,
