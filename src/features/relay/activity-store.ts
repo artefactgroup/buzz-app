@@ -196,16 +196,25 @@ class ActivityList {
     return key ? this.rows.get(key) : undefined;
   }
 
-  /** Whether the confirmed row for `entry.intent` still matches the preview
-   * captured when `entry` was queued while writes were held (falling back to
-   * `at` only when the row had no preview, since live `observe` writes client
-   * `at` while the relay writes its own arrival `at`). */
+  /** Whether a held intent still applies to the confirmed row for
+   * `entry.intent`. Non-`mark_through` intents (such as `mark_unread`) stay
+   * active once their row is listed, even if queued before the first read.
+   * A `mark_through` stays active while the row still shows its marked or
+   * captured preview (falling back to `at` when the row had no preview, since
+   * live `observe` writes client `at` while the relay writes its arrival `at`). */
   matches(entry: HeldIntent) {
-    if (entry.at === undefined) return false;
     const row = this.rowFor(entry.intent);
     if (!row) return false;
+    if (entry.intent.type !== "mark_through") return true;
     const previewId = row.preview?.id ?? null;
-    if (entry.previewId !== null) return previewId === entry.previewId;
+    if (entry.at === undefined) {
+      return previewId === null || previewId === entry.intent.messageId;
+    }
+    if (entry.previewId !== null) {
+      return (
+        previewId === entry.previewId || previewId === entry.intent.messageId
+      );
+    }
     return previewId === null && row.at === entry.at;
   }
 

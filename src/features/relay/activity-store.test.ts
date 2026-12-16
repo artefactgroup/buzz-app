@@ -773,3 +773,35 @@ test("a since read redelivering the same preview id with a different relay at ke
   expect(row(store, `channel:${CHANNEL}`)?.unread).toBe(false);
   expect(store.snapshot().totals?.channel).toBe(0);
 });
+
+test("held marks queued before the first read still apply once their rows load", async () => {
+  const relay = scriptedRelay();
+  const store = createTestStore({
+    host: relay.host,
+    storage: memoryStorage(),
+  });
+  // Queue a manual mark_unread, a matching mark_through, and a stale mark_through before any row is loaded.
+  const third = "33333333-3333-3333-3333-333333333333";
+  await store.send([
+    { type: "mark_unread", target: { channelId: CHANNEL } },
+    through(DM, hex("a")),
+    through(third, hex("a")),
+  ]);
+  expect(store.heldCount).toBe(3);
+
+  relay.read(
+    firstPage([
+      conversationRow(CHANNEL, { unread: false }),
+      conversationRow(DM, { kind: "dm", unread: true, preview: hex("a") }),
+      conversationRow(third, { unread: true, preview: hex("b") }),
+    ]),
+  );
+  await store.sync();
+
+  // mark_unread stays overlaid even though the relay returned unread: false.
+  expect(row(store, `channel:${CHANNEL}`)?.unread).toBe(true);
+  // mark_through at hex("a") applies because the loaded row's preview matches.
+  expect(row(store, `dm:${DM}`)?.unread).toBe(false);
+  // mark_through at hex("a") does not hide a newer loaded preview hex("b").
+  expect(row(store, `channel:${third}`)?.unread).toBe(true);
+});
