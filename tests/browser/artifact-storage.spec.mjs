@@ -1132,7 +1132,7 @@ test("reuses unchanged stored state and indexes after repeat delivery", async ({
   expect(result.imported).toBe(true);
 });
 
-test("saves changing preferences without rewriting unchanged search indexes", async ({
+test("saves changing preferences without rewriting records or unchanged search indexes", async ({
   page,
   storageUrl,
 }) => {
@@ -1149,15 +1149,16 @@ test("saves changing preferences without rewriting unchanged search indexes", as
       },
     });
     await c.importBatch({ records: [{ id: "task", local: {} }] });
-    const writes = [];
+    const puts = { records: 0, preferences: 0, entries: 0 };
+    let entryDeletes = 0;
     const put = IDBObjectStore.prototype.put;
     const remove = IDBObjectStore.prototype.delete;
     IDBObjectStore.prototype.put = function (...args) {
-      if (this.name === "entries") writes.push("put");
+      if (Object.hasOwn(puts, this.name)) puts[this.name]++;
       return put.apply(this, args);
     };
     IDBObjectStore.prototype.delete = function (...args) {
-      if (this.name === "entries") writes.push("delete");
+      if (this.name === "entries") entryDeletes++;
       return remove.apply(this, args);
     };
     try {
@@ -1169,7 +1170,8 @@ test("saves changing preferences without rewriting unchanged search indexes", as
           reverse: activity % 2 === 1,
         }));
       return {
-        writes,
+        puts,
+        entryDeletes,
         notices: notices.length,
         saved: await c.preferences.get("task"),
         indexed: await c.page({ index: "search", value: "term-200" }),
@@ -1179,7 +1181,8 @@ test("saves changing preferences without rewriting unchanged search indexes", as
       IDBObjectStore.prototype.delete = remove;
     }
   });
-  expect(result.writes).toEqual([]);
+  expect(result.puts).toEqual({ records: 0, preferences: 10, entries: 0 });
+  expect(result.entryDeletes).toBe(0);
   expect(result.notices).toBe(10);
   expect(result.saved).toEqual({ activity: 9, reverse: true });
   expect(result.indexed.entries).toHaveLength(1);

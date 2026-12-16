@@ -567,15 +567,16 @@ export function createArtifactStore(viewer: string, relay: string) {
             );
             const preference =
               result.preference !== undefined ? result.preference : pref?.value;
+            const recordChanged =
+              !saved || !sameStoredValue(saved.record, result.row.record);
             if (
-              saved &&
-              sameStoredValue(saved.record, result.row.record) &&
+              !recordChanged &&
               sameStoredValue(previousPreference, preference)
             ) {
               next();
               return;
             }
-            tx.objectStore("records").put(result.row);
+            if (recordChanged) tx.objectStore("records").put(result.row);
             changes.add({ ids: [id] });
             if (result.preference !== undefined)
               tx.objectStore("preferences").put({
