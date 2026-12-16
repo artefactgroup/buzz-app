@@ -293,10 +293,15 @@ test("blurhash visibility, decode swap, failure and retired source lifetimes", a
     await expect
       .poll(() => page.evaluate(() => window.imageTest.rejected("first")))
       .toBeGreaterThan(0);
-    await expect(frame(page).locator("img")).toHaveCSS("visibility", "hidden");
-    await expect(frame(page).locator("canvas")).toHaveCount(1);
-    expect(await frame(page).boundingBox()).toEqual(bounds);
-    await expect(frame(page)).not.toHaveAttribute("data-image-ready");
+    // Decode rejection is a load failure too: the preview remains, but its
+    // link becomes a Retry control until a new source is selected.
+    const rejected = page.locator("[data-image-failed]");
+    await expect(
+      rejected.getByRole("button", { name: "Retry image" }),
+    ).toBeVisible();
+    await expect(frame(page)).toHaveCount(0);
+    await expect(rejected.locator("canvas")).toHaveCount(1);
+    expect(await rejected.boundingBox()).toEqual(bounds);
     await page.getByRole("button", { name: "Retarget", exact: true }).click();
     await waiting(page, "next");
     await page
@@ -373,12 +378,8 @@ for (const [index, scale] of [1, 2].entries()) {
     page,
   }) => {
     await routeOriginals(page, []);
-    const server = await fixtureServer();
     try {
-      await server.listen();
-      await page.goto(
-        `http://127.0.0.1:${server.httpServer.address().port}/tests/fixtures/attachment-image.html`,
-      );
+      await page.goto(`/tests/fixtures/attachment-image.html`);
       await page.evaluate(
         (scale) =>
           document.documentElement.style.setProperty(
@@ -446,11 +447,7 @@ for (const [index, scale] of [1, 2].entries()) {
           expect(frame.round, frame.name).toBeGreaterThanOrEqual(24);
       }
     } finally {
-      try {
-        await page.unrouteAll({ behavior: "wait" });
-      } finally {
-        await server.close();
-      }
+      await page.unrouteAll({ behavior: "wait" });
     }
   });
 }
@@ -494,8 +491,12 @@ test("original decode rejection retains blur and the next source still recovers"
       .toBe(1);
     await waiting(page, "first");
     await page.evaluate(() => window.imageTest.reject("first"));
-    await expect(frame(page).locator("img")).toHaveCSS("visibility", "hidden");
-    await expect(frame(page).locator("canvas")).toHaveCount(1);
+    const failed = page.locator("[data-image-failed]");
+    await expect(
+      failed.getByRole("button", { name: "Retry image" }),
+    ).toBeVisible();
+    await expect(frame(page)).toHaveCount(0);
+    await expect(failed.locator("canvas")).toHaveCount(1);
     await page.getByRole("button", { name: "Retarget", exact: true }).click();
     await waiting(page, "next");
     await releaseDecode(page, "next");

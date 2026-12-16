@@ -440,7 +440,7 @@ test("thread media preserves its tab and draft while modal Escape restores focus
     return route.fulfill({
       contentType: "image/png",
       body: Buffer.from(
-        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Y79d4sAAAAASUVORK5CYII=",
+        "iVBORw0KGgoAAAANSUhEUgAAACAAAAAYCAIAAAAUMWhjAAAAJElEQVR4nGPwSO6hKWIYtWDUglELRi0YtWDUglELRi0YGhYAAHGmpS7Q5ELtAAAAAElFTkSuQmCC",
         "base64",
       ),
     });
@@ -483,6 +483,8 @@ test("thread media preserves its tab and draft while modal Escape restores focus
   const opener = thread
     .locator(`[data-message-id="${root.id}"]`)
     .getByRole("link", { name: "Open image attachment" });
+  // This journey needs a successfully decoded image, not its failure control.
+  await expect(opener).toHaveAttribute("data-image-ready", "true");
   await opener.focus();
   await opener.press("Enter");
   const viewer = page.getByRole("dialog", { name: "Image viewer" });
