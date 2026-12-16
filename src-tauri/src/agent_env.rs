@@ -26,18 +26,27 @@ use zeroize::Zeroizing;
 /// The device list's item.
 #[cfg_attr(test, allow(dead_code))]
 const DEVICE_SERVICE: &str = if cfg!(debug_assertions) {
-    "xyz.block.buzz.desktop.agent-env.debug"
+    buzz_credential_store::distribution_name!(
+        "xyz.block.buzz.desktop.agent-env.debug",
+        ".agent-env.debug"
+    )
 } else {
-    "xyz.block.buzz.desktop.agent-env"
+    buzz_credential_store::distribution_name!("xyz.block.buzz.desktop.agent-env", ".agent-env")
 };
 /// The device list's key among the lists; never an agent's pubkey.
 const DEVICE: &str = "default";
 /// Each agent's list, under its pubkey as the account.
 #[cfg_attr(test, allow(dead_code))]
 const AGENT_SERVICE: &str = if cfg!(debug_assertions) {
-    "xyz.block.buzz.desktop.agent-env.agent.debug"
+    buzz_credential_store::distribution_name!(
+        "xyz.block.buzz.desktop.agent-env.agent.debug",
+        ".agent-env.agent.debug"
+    )
 } else {
-    "xyz.block.buzz.desktop.agent-env.agent"
+    buzz_credential_store::distribution_name!(
+        "xyz.block.buzz.desktop.agent-env.agent",
+        ".agent-env.agent"
+    )
 };
 /// Each agent's MCP server values, under its pubkey as the account. Kept
 /// apart from its own list: they reach a process under Buzz's own names
@@ -45,9 +54,15 @@ const AGENT_SERVICE: &str = if cfg!(debug_assertions) {
 /// with `agent_mcp_env_values`, the one command that returns values.
 #[cfg_attr(test, allow(dead_code))]
 const MCP_SERVICE: &str = if cfg!(debug_assertions) {
-    "xyz.block.buzz.desktop.agent-env.mcp.debug"
+    buzz_credential_store::distribution_name!(
+        "xyz.block.buzz.desktop.agent-env.mcp.debug",
+        ".agent-env.mcp.debug"
+    )
 } else {
-    "xyz.block.buzz.desktop.agent-env.mcp"
+    buzz_credential_store::distribution_name!(
+        "xyz.block.buzz.desktop.agent-env.mcp",
+        ".agent-env.mcp"
+    )
 };
 /// The key of an agent's MCP slot index among the lists: the ids of its
 /// slots, no values. Each slot's values are their own item, `slot_key`, so

@@ -15,14 +15,22 @@ pub enum LegacySource {
 impl LegacySource {
     pub fn keyring_service(self) -> &'static str {
         match self {
-            Self::Installed => "buzz-desktop",
-            Self::Development => "buzz-desktop-dev",
+            Self::Installed => {
+                buzz_credential_store::distribution_name!("buzz-desktop", ".legacy-key")
+            }
+            Self::Development => {
+                buzz_credential_store::distribution_name!("buzz-desktop-dev", ".legacy-key-dev")
+            }
         }
     }
     pub fn app_directory(self) -> &'static str {
         match self {
-            Self::Installed => "xyz.block.buzz.app",
-            Self::Development => "xyz.block.buzz.app.dev",
+            Self::Installed => {
+                buzz_credential_store::distribution_name!("xyz.block.buzz.app", ".legacy")
+            }
+            Self::Development => {
+                buzz_credential_store::distribution_name!("xyz.block.buzz.app.dev", ".legacy.dev")
+            }
         }
     }
 }

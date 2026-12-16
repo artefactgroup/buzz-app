@@ -25,6 +25,41 @@ pub fn dev_item(
         .map(|helper| dev_helper::item(&helper, operation, service, account, value))
 }
 
+/// Optional distributor namespace, shared by native credential owners.
+pub const DISTRIBUTION_NAMESPACE: Option<&str> = option_env!("BUZZ_DISTRIBUTION_NAMESPACE");
+
+/// Keep upstream storage names by default; isolate distributor builds at compile time.
+#[macro_export]
+macro_rules! distribution_name {
+    ($original:literal, $suffix:literal) => {{
+        const PREFIX: &str = match $crate::DISTRIBUTION_NAMESPACE {
+            Some(value) => value,
+            None => "",
+        };
+        const BYTES: [u8; PREFIX.len() + $suffix.len()] = {
+            let mut bytes = [0; PREFIX.len() + $suffix.len()];
+            let mut i = 0;
+            while i < PREFIX.len() {
+                bytes[i] = PREFIX.as_bytes()[i];
+                i += 1;
+            }
+            let mut j = 0;
+            while j < $suffix.len() {
+                bytes[i + j] = $suffix.as_bytes()[j];
+                j += 1;
+            }
+            bytes
+        };
+        match $crate::DISTRIBUTION_NAMESPACE {
+            Some(_) => match std::str::from_utf8(&BYTES) {
+                Ok(value) => value,
+                Err(_) => panic!("Invalid distributor namespace"),
+            },
+            None => $original,
+        }
+    }};
+}
+
 pub const HUMAN_ACCOUNT: &str = "human";
 pub const HUMAN_SERVICE: &str = human_service(cfg!(debug_assertions));
 /// The human key's service before 1.0, which reads copy from.
@@ -36,17 +71,20 @@ pub const HUMAN_STORE: &str = human_store(cfg!(debug_assertions));
 
 pub const fn human_service(debug: bool) -> &'static str {
     if debug {
-        "xyz.block.buzz.desktop.identity.debug"
+        crate::distribution_name!("xyz.block.buzz.desktop.identity.debug", ".identity.debug")
     } else {
-        "xyz.block.buzz.desktop.identity"
+        crate::distribution_name!("xyz.block.buzz.desktop.identity", ".identity")
     }
 }
 
 pub const fn human_store(debug: bool) -> &'static str {
     if debug {
-        "dev.local.buzz.foundation.identity.debug"
+        crate::distribution_name!(
+            "dev.local.buzz.foundation.identity.debug",
+            ".previous.identity.debug"
+        )
     } else {
-        "dev.local.buzz.foundation.identity"
+        crate::distribution_name!("dev.local.buzz.foundation.identity", ".previous.identity")
     }
 }
 
@@ -118,7 +156,12 @@ fn lock_root() -> Result<std::path::PathBuf> {
     #[cfg(windows)]
     let home = dirs::home_dir(); // Windows Known Folder API, not environment.
     home.filter(|path| path.is_absolute())
-        .map(|path| path.join(".buzz-foundation/credential-locks"))
+        .map(|path| {
+            path.join(crate::distribution_name!(
+                ".buzz-foundation/credential-locks",
+                "/credential-locks"
+            ))
+        })
         .ok_or(Error::Unavailable)
 }
 
@@ -473,7 +516,10 @@ mod tests;
 /// Erase an indexed session without reading its contents or knowing its schema.
 #[cfg(not(test))]
 pub fn delete_session(service: &str, account: &str) -> Result<()> {
-    if !service.starts_with("xyz.block.buzz.desktop.federated-session") {
+    if !service.starts_with(crate::distribution_name!(
+        "xyz.block.buzz.desktop.federated-session",
+        ".federated-session"
+    )) {
         return Err(Error::Denied);
     }
     let _lock = acquire(&lock_root()?, service, account)?;
@@ -499,7 +545,10 @@ pub fn compare_session(
     expected: Option<&[u8]>,
     replacement: Option<&[u8]>,
 ) -> Result<()> {
-    if !service.starts_with("xyz.block.buzz.desktop.federated-session") {
+    if !service.starts_with(crate::distribution_name!(
+        "xyz.block.buzz.desktop.federated-session",
+        ".federated-session"
+    )) {
         return Err(Error::Denied);
     }
     let _lock = acquire(&lock_root()?, service, account)?;

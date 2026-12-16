@@ -1185,7 +1185,9 @@ pub fn run() {
             #[cfg(target_os = "macos")]
             webkit_reaper::install(app.handle());
             #[cfg(target_os = "macos")]
-            if let Some(home) = dirs::home_dir() {
+            if let Some(home) =
+                dirs::home_dir().filter(|_| buzz_credential_store::DISTRIBUTION_NAMESPACE.is_none())
+            {
                 if let Err(error) = legacy_cli_shortcut::remove_stale(&home.join(".local/bin")) {
                     eprintln!("Could not remove old Buzz's CLI shortcut: {error}");
                 }

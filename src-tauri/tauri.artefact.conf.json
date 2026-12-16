@@ -1,0 +1,20 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Artefact Buzz",
+  "version": "1.0.19",
+  "identifier": "au.artefact.buzz.mac",
+  "bundle": {
+    "createUpdaterArtifacts": false,
+    "macOS": {
+      "hardenedRuntime": true
+    }
+  },
+  "plugins": {
+    "deep-link": {
+      "desktop": {
+        "schemes": []
+      }
+    },
+    "updater": null
+  }
+}

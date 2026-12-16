@@ -20,12 +20,21 @@ pub(crate) fn service() -> &'static str {
 fn service_for(me: bool) -> &'static str {
     match (cfg!(debug_assertions), me) {
         (false, _) => RELEASE_SERVICE,
-        (true, false) => "xyz.block.buzz.desktop.federated-session.debug",
-        (true, true) => "xyz.block.buzz.desktop.federated-session.debug-me",
+        (true, false) => buzz_credential_store::distribution_name!(
+            "xyz.block.buzz.desktop.federated-session.debug",
+            ".federated-session.debug"
+        ),
+        (true, true) => buzz_credential_store::distribution_name!(
+            "xyz.block.buzz.desktop.federated-session.debug-me",
+            ".federated-session.debug-me"
+        ),
     }
 }
 /// Buzz.app's, which `just desktop me` reads but never writes (`SecureStore::release`).
-const RELEASE_SERVICE: &str = "xyz.block.buzz.desktop.federated-session";
+const RELEASE_SERVICE: &str = buzz_credential_store::distribution_name!(
+    "xyz.block.buzz.desktop.federated-session",
+    ".federated-session"
+);
 const MAX_BUNDLE: usize = 1024 * 1024;
 
 pub(crate) type LoadedRecord = (Option<Zeroizing<Vec<u8>>>, Option<String>);
