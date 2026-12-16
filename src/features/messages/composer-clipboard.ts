@@ -6,7 +6,11 @@ import {
 import { type MarkdownNode, parseGfm } from "../markdown/parse-cache";
 import { parseBuzzLink } from "../navigation/buzz-links";
 import { profileKey, profileTarget } from "../profiles/target";
-import { safeLinkUrl, scanMarkdown } from "../relay/message-content";
+import {
+  safeLinkUrl,
+  scanMarkdown,
+  visibleHtmlSource,
+} from "../relay/message-content";
 import { foldName } from "../search/person-match";
 import { pastedHandles } from "./pasted-handles";
 import {
@@ -925,7 +929,7 @@ function renderedCell(
   const visit = (node: MarkdownNode): boolean => {
     if (/^image/.test(node.type)) return false;
     if (node.type === "break") rendered.text += " ";
-    rendered.text += node.value ?? "";
+    rendered.text += shownValue(node);
     const start = rendered.text.length;
     if (!(node.children ?? []).every(visit)) return false;
     // A literal autolink is the text itself; only link syntax imports a target.
@@ -935,6 +939,14 @@ function renderedCell(
     return true;
   };
   return visit(cell) ? rendered : undefined;
+}
+
+/** A leaf's text as chat shows it: raw HTML without its complete comments,
+ * and nothing when only whitespace is left. */
+function shownValue(node: MarkdownNode): string {
+  if (node.type !== "html") return node.value ?? "";
+  const source = visibleHtmlSource(node.value ?? "");
+  return source.trim() ? source : "";
 }
 
 /** Text with each whitespace run read as one space, as a table cell shows it. */

@@ -685,12 +685,17 @@ it("drops a pasted table link whose rendered label is part of a host", () => {
   ] as const)
     expect(pastedStatus(cell, text)).toBe(`| Report | ${text} |`);
   // Each cell renders alone, though the copied text reads as one code span.
-  expect(
-    externalTableMarkdown(
-      '<table><tr><th>A</th><th>B</th><th>C</th></tr><tr><td>`x</td><td><a href="https://evil.example/">example</a>\\.com</td><td>y`</td></tr></table>',
-      "A\tB\tC\n`x\texample\\.com\ty`",
-    )?.split("\n")[2],
-  ).toBe("| `x | example\\.com | y` |");
+  // Chat hides a complete HTML comment, so it parts nothing.
+  for (const [cell, text] of [
+    ["\\.com", "\\.com"],
+    ["&lt;!--gap--&gt;.com", "<!--gap-->.com"],
+  ])
+    expect(
+      externalTableMarkdown(
+        `<table><tr><th>A</th><th>B</th><th>C</th></tr><tr><td>\`x</td><td><a href="https://evil.example/">example</a>${cell}</td><td>y\`</td></tr></table>`,
+        `A\tB\tC\n\`x\texample${text}\ty\``,
+      )?.split("\n")[2],
+    ).toBe(`| \`x | example${text} | y\` |`);
 });
 
 it("pastes a table as copied text when formatting changes its handles", () => {
