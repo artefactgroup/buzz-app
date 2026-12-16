@@ -3903,6 +3903,28 @@ export class AgentRunners {
       },
     );
   }
+  /** Takes the timer as saved once another copy moved it on, retrying with
+   * backoff while the record can't be read and this runner lasts. */
+  private followSaved(runner: Runner, key: AgentKey, slug: string, delay = 5) {
+    const shown = this.host.timers(key)[slug];
+    if (!shown || !this.host.adoptSavedTimer) return;
+    this.host.adoptSavedTimer(key, slug, shown).then(
+      (adopted) => {
+        if (adopted) this.wake(key);
+      },
+      (error) => {
+        console.warn("Reminder was not read again", error);
+        const { signal } = runner.controller;
+        if (this.runners.get(runner.key) !== runner || signal.aborted) return;
+        const wait = setTimeout(() => {
+          signal.removeEventListener("abort", stop);
+          this.followSaved(runner, key, slug, Math.min(300, delay * 2));
+        }, delay * 1000);
+        const stop = () => clearTimeout(wait);
+        signal.addEventListener("abort", stop, { once: true });
+      },
+    );
+  }
   /** Whether the occurrence due now waits out its own failed start, or an
    * earlier one still to be put back; a later occurrence, as after a cancel,
    * starts on time. */
@@ -5164,24 +5186,22 @@ export class AgentRunners {
             } catch (error) {
               console.warn("Reminder handoff was not settled", error);
               // Another copy reworded it: putting it back goes on with its
-              // wording. Otherwise another copy moved it on, so this one
-              // never writes it again and runs on from what it saved.
-              if (
-                error instanceof StaleWrite &&
-                !(
+              // wording, and waits while the record can't be read. Otherwise
+              // another copy moved it on, so this one never writes it again
+              // and runs on from what it saved.
+              if (error instanceof StaleWrite) {
+                const reworded =
                   !attempted &&
-                  (await this.host
-                    .adoptSavedWording?.(agent.key, slug)
-                    .catch(() => false))
-                )
-              ) {
-                stale = true;
-                const shown = this.host.timers(agent.key)[slug];
-                if (shown)
-                  void this.host
-                    .adoptSavedTimer?.(agent.key, slug, shown)
-                    .then((adopted) => adopted && this.wake(agent.key))
-                    .catch(() => {});
+                  this.mayWrite(agent.key, custody, true) &&
+                  this.host.adoptSavedWording
+                    ? await this.host
+                        .adoptSavedWording(agent.key, slug)
+                        .catch(() => undefined)
+                    : false;
+                if (reworded === false) {
+                  stale = true;
+                  this.followSaved(runner, agent.key, slug);
+                }
               }
               if (attempted || stale) break;
               letGo?.();

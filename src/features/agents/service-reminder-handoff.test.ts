@@ -4,6 +4,7 @@ import { afterAll, afterEach, expect, it, vi } from "vitest";
 import { echo, setup } from "./service-setup";
 import { bot, channel, event } from "./service-testing";
 import { fileStore } from "./state";
+import { type AgentStore, StaleWrite } from "./store";
 import { sharedFiles } from "./test-fakes";
 import type { AgentIdentity } from "./native";
 import type { ReadFilter, RelayEvent } from "../relay/events";
@@ -57,6 +58,46 @@ function disk(write?: (value: string | null) => Promise<void> | void) {
     async (key) => files.get(key) ?? null,
   );
   return { files, storage };
+}
+
+/** `storage`, whose record reads by the app, not by its own saves, run
+ * `read` first, which may fail them. */
+function reading(storage: AgentStore, read: () => void): AgentStore {
+  return {
+    ...storage,
+    read: async (key) => {
+      if (key === record) read();
+      return storage.read(key);
+    },
+  };
+}
+
+/** Fails the next `count` record reads once armed, or once armed for after
+ * a stale save, after this program next drops a save as stale: as when the
+ * file can't be read just after another copy wrote it. */
+function unreadableAfterStale(count: number) {
+  let left = 0;
+  let armed = false;
+  let failed = 0;
+  vi.spyOn(console, "warn").mockImplementation((_text, error) => {
+    if (armed && error instanceof StaleWrite) {
+      armed = false;
+      left = count;
+    }
+  });
+  return {
+    arm: (now = false) => {
+      if (now) left = count;
+      else armed = true;
+    },
+    read: () => {
+      if (left <= 0) return;
+      left--;
+      failed++;
+      throw new Error("record unreadable");
+    },
+    failed: () => failed,
+  };
 }
 
 type Fixture = Awaited<ReturnType<typeof setup>>;
@@ -346,6 +387,7 @@ it("settles a reminder when its community disconnects while another community st
 async function unstarted(
   recovers: (failures: number) => boolean,
   attention: Record<string, unknown> = { "watch/tick": timer },
+  read?: () => void,
 ) {
   vi.useFakeTimers({ now: 1_000_000 });
   const identities: AgentIdentity[] = [echo];
@@ -365,7 +407,10 @@ async function unstarted(
       throw new Error("disk full");
     }
   });
-  const f = await setup({ identities, storage });
+  const f = await setup({
+    identities,
+    storage: read ? reading(storage, read) : storage,
+  });
   await f.service.save(bot, {
     attentionEnabled: true,
     attention: attention as never,
@@ -1029,14 +1074,17 @@ it("puts back an unstarted reminder after this copy pauses its Interest", async 
 });
 
 it.each([
-  "rearmed",
-  "rearmed and saved by a restarted copy",
-  "given an earlier deadline",
-  "put back",
+  ["rearmed", 0],
+  ["rearmed", 3],
+  ["rearmed and saved by a restarted copy", 0],
+  ["given an earlier deadline", 0],
+  ["given an earlier deadline", 3],
+  ["put back", 0],
 ] as const)(
-  "keeps a reminder another copy %s while this copy's save waited behind another write",
-  async (change) => {
+  "keeps a reminder another copy %s while this copy's save waited behind another write, with the record then unreadable %i times",
+  async (change, unreadable) => {
     vi.useFakeTimers({ now: 1_000_000 });
+    const reads = unreadableAfterStale(unreadable);
     const turn = gate();
     const stalled = gate();
     const unstall = gate();
@@ -1056,7 +1104,10 @@ it.each([
       undefined,
       async (key) => files.get(key) ?? null,
     );
-    const f = await setup({ identities: [echo], storage });
+    const f = await setup({
+      identities: [echo],
+      storage: reading(storage, reads.read),
+    });
     let stall: Promise<void> | undefined;
     try {
       f.run.mockImplementation(async ({ trigger }) => {
@@ -1094,6 +1145,7 @@ it.each([
         };
       files.set(record, JSON.stringify(theirs));
       const after = writes.length;
+      reads.arm();
       unstall.resolve();
       await stall;
       await vi.advanceTimersByTimeAsync(1_000);
@@ -1117,9 +1169,11 @@ it.each([
         "given an earlier deadline": 1_100,
         "put back": 1_060,
       }[change];
+      // Unreadable, it backs off 5, 10 then 20 s, still before 1100.
       await vi.advanceTimersByTimeAsync(
         Math.max(0, due * 1000 - Date.now()) + 5_000,
       );
+      expect(reads.failed()).toBe(unreadable);
       expect(f.run).toHaveBeenCalledTimes(2);
       const saved = JSON.parse(files.get(record) ?? "{}");
       // A spent one-time reminder is removed once it runs.
@@ -1129,6 +1183,7 @@ it.each([
           used: change === "given an earlier deadline" ? 2 : 1,
         });
     } finally {
+      vi.mocked(console.warn).mockRestore();
       unstall.resolve();
       turn.resolve();
       await f.ctx.fiber.dispose();
@@ -1641,15 +1696,24 @@ it("runs a one-time reminder a waiting copy loaded mid-handoff once the holder p
   }
 });
 
-it.each(["prompt", "Interest instructions"] as const)(
-  "keeps another copy's %s edit and puts the occurrence back once while putting it back keeps failing",
-  async (edit) => {
-    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+it.each([
+  ["prompt", 0],
+  ["prompt", 1],
+  ["prompt", 3],
+  ["Interest instructions", 0],
+] as const)(
+  "keeps another copy's %s edit and puts the occurrence back once while putting it back keeps failing, with the record then unreadable %i times",
+  async (edit, unreadable) => {
+    const reads = unreadableAfterStale(unreadable);
     let recovered = false;
-    const { f, files } = await unstarted(() => recovered, {
-      "interest/default": { type: "interest", instructions: "Be brief." },
-      "watch/tick": timer,
-    });
+    const { f, files } = await unstarted(
+      () => recovered,
+      {
+        "interest/default": { type: "interest", instructions: "Be brief." },
+        "watch/tick": { ...timer, max_occurrences: 1 },
+      },
+      reads.read,
+    );
     try {
       // Another copy, reading the file fresh, edits only the wording.
       const theirs = JSON.parse(files.get(record) ?? "{}");
@@ -1657,14 +1721,22 @@ it.each(["prompt", "Interest instructions"] as const)(
         theirs.attention["watch/tick"].value.prompt = "check in twice";
       else theirs.attention["interest/default"].value.instructions = "Be kind.";
       files.set(record, JSON.stringify(theirs));
+      reads.arm(true);
       recovered = true;
-      await vi.advanceTimersByTimeAsync(30_000);
+      // Unreadable, putting it back waits out its backoff before it runs.
+      for (
+        let waited = 0;
+        !f.run.mock.calls.length && waited < 700;
+        waited += 5
+      )
+        await vi.advanceTimersByTimeAsync(5_000);
       const saved = JSON.parse(files.get(record) ?? "{}");
-      if (edit === "prompt")
-        expect(saved.attention["watch/tick"].value.prompt).toBe(
-          "check in twice",
-        );
-      else
+      // It ran once, as reworded, so the spent one-time reminder is gone.
+      expect(f.run.mock.calls[0]?.[0].trigger).toMatchObject({
+        type: "timer",
+        timer: { prompt: edit === "prompt" ? "check in twice" : "check in" },
+      });
+      if (edit !== "prompt")
         expect(saved.attention["interest/default"].value.instructions).toBe(
           "Be kind.",
         );
@@ -1672,8 +1744,9 @@ it.each(["prompt", "Interest instructions"] as const)(
       await vi.waitFor(() => expect(f.run).toHaveBeenCalledOnce());
       await vi.advanceTimersByTimeAsync(5_000);
       expect(f.run).toHaveBeenCalledOnce();
+      expect(reads.failed()).toBe(unreadable);
     } finally {
-      warn.mockRestore();
+      vi.mocked(console.warn).mockRestore();
       await f.ctx.fiber.dispose();
     }
   },
