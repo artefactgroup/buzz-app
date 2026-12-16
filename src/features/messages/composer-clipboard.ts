@@ -3,6 +3,7 @@ import {
   Fragment,
   type Node as EditorNode,
 } from "prosemirror-model";
+import { type MarkdownNode, parseGfm } from "../markdown/parse-cache";
 import { parseBuzzLink } from "../navigation/buzz-links";
 import { profileKey, profileTarget } from "../profiles/target";
 import { safeLinkUrl, scanMarkdown } from "../relay/message-content";
@@ -842,6 +843,14 @@ export function externalTableMarkdown(
     )
   )
     return;
+  const markdown = gfmTable(cells);
+  const copiedCells = cells.map((row, r) =>
+    row.map((_, i) => cellSource(fields[r]?.[i] ?? "")),
+  );
+  return showsSameText(markdown, gfmTable(copiedCells)) ? markdown : undefined;
+}
+
+function gfmTable(cells: string[][]): string {
   const line = (row: string[]) => `| ${row.join(" | ")} |`;
   const [header = [], ...records] = cells;
   return [
@@ -849,6 +858,54 @@ export function externalTableMarkdown(
     `|${" --- |".repeat(header.length)}`,
     ...records.map(line),
   ].join("\n");
+}
+
+/** The table shows the text its copied fields would, unformatted. Header
+ * formatting and serialization can still drop a gap the cell's HTML seemed to
+ * have, as whitespace beside an empty block, joining a link's label to the
+ * text after it or a `!` before it into an image. Composer text is Markdown,
+ * so the copied fields render as they would pasted plainly. */
+function showsSameText(markdown: string, copied: string): boolean {
+  const shown = renderedCells(markdown);
+  const expected = renderedCells(copied);
+  if (!shown || shown.length !== expected?.length) return false;
+  return shown.every((row, r) =>
+    row.every((text, i) => text !== undefined && text === expected[r]?.[i]),
+  );
+}
+
+/** Each cell's text as a GFM table renders it. */
+function renderedCells(markdown: string) {
+  // Markdown too deep to parse has no table.
+  const [table] =
+    (parseGfm(markdown).tree as unknown as MarkdownNode).children ?? [];
+  if (table?.type !== "table") return;
+  return (table.children ?? []).map((row) =>
+    (row.children ?? []).map((cell) => {
+      const text = renderedText(cell);
+      return text === undefined ? undefined : words(text);
+    }),
+  );
+}
+
+/** Inline Markdown's text as it renders; an image, which shows no text, has
+ * none. */
+function renderedText(node: MarkdownNode): string | undefined {
+  if (/^image/.test(node.type)) return;
+  if (node.type === "break") return " ";
+  if (node.value !== undefined) return node.value;
+  let text = "";
+  for (const child of node.children ?? []) {
+    const part = renderedText(child);
+    if (part === undefined) return;
+    text += part;
+  }
+  return text;
+}
+
+/** Text with each whitespace run read as one space, as a table cell shows it. */
+function words(text = ""): string {
+  return text.replace(/\s+/g, " ").trim();
 }
 
 /** The clipboard's only table and its rows, when it can fit and shows just
@@ -920,7 +977,6 @@ function showsOnlyPlainCells(
   );
   const ink = (text: string) => text.replace(/\s+/g, "");
   if (ink(body.textContent ?? "") !== ink(shown.flat().join(""))) return false;
-  const words = (field = "") => field.replace(/\s+/g, " ").trim();
   return (
     fields.length === shown.length &&
     shown.some((cells) => cells.some(Boolean)) &&
@@ -1095,16 +1151,17 @@ function linkedSpans(text: string): [number, number][] {
   return spans;
 }
 
+function tableCellMarkdown(cell: Element): string {
+  return cellSource(serializeNode(cell, "markdown"));
+}
+
 /** One GFM cell is one line, and an unescaped pipe would end it early. Each
  * backslash run is matched once, since an unanchored run before `|` would
  * rescan the rest of a long run at every position. */
-function tableCellMarkdown(cell: Element): string {
-  return serializeNode(cell, "markdown")
-    .replace(/\s+/g, " ")
-    .trim()
-    .replace(/\\+\|?|\|/g, (run) =>
-      run.endsWith("|") && run.length % 2 ? `${run.slice(0, -1)}\\|` : run,
-    );
+function cellSource(text: string): string {
+  return words(text).replace(/\\+\|?|\|/g, (run) =>
+    run.endsWith("|") && run.length % 2 ? `${run.slice(0, -1)}\\|` : run,
+  );
 }
 
 /** External HTML contributes web links, never Buzz identity metadata or styling. */

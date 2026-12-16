@@ -638,17 +638,24 @@ it("keeps only visible links in a pasted table, and never as images", () => {
   ] as const)
     expect(pasted(cell, text)).not.toContain("evil");
   // The copy serializer drops an empty block and the gap with it, along with
-  // whitespace beside it, so the paste would read `example.com` or image
+  // whitespace beside a block, so the paste would read `example.com` or image
   // syntax.
   for (const cell of [
     '<a href="https://evil.example/">example</a><div></div>.com',
     '<a href="https://evil.example/">example</a> <div></div>.com',
+    '<a href="https://evil.example/">example</a><div> <div></div></div>.com',
   ])
     expect(pasted(cell, "example .com")).toBeUndefined();
+  for (const gap of ["<section></section>", "<div> <div></div></div>"])
+    expect(
+      pasted(`!${gap}<a href="https://evil.example/pic.png">pic</a>`, "! pic"),
+    ).toBeUndefined();
+  // Header bolding unwraps the space next to the block, where the serializer
+  // drops it.
   expect(
-    pasted(
-      '!<section></section><a href="https://evil.example/pic.png">pic</a>',
-      "! pic",
+    externalTableMarkdown(
+      '<table><tr><th>Item</th><th><a href="https://evil.example/">example</a><b> </b><div></div>.com</th></tr><tr><td>Report</td><td>OK</td></tr></table>',
+      "Item\texample .com\nReport\tOK",
     ),
   ).toBeUndefined();
   // A link label joins its words, so a broken label stays unlinked text.
