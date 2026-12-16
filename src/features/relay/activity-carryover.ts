@@ -438,6 +438,10 @@ class MuteFollower {
    * `sinceReadCompleted` count when that unknown outcome arrived so a stale
    * pre-write row can never prematurely settle a reversed preference. */
   private readonly unsettled = new Map<string, number>();
+  /** Last state confirmed written by an `"applied"` response, so a reversed
+   * preference never settles against a stale cached row before the post-write
+   * `since` read lands (e.g. when the write response omitted `rows`). */
+  private readonly written = new Map<string, SetState["state"]>();
   private waiting: ReturnType<typeof setTimeout> | undefined;
   private closed = false;
 
@@ -467,8 +471,14 @@ class MuteFollower {
     clearTimeout(this.waiting);
   }
 
-  private settle(channelId: string, state: SetState["state"]) {
+  private settle(
+    channelId: string,
+    state: SetState["state"],
+    written?: SetState["state"],
+  ) {
     this.unsettled.delete(channelId);
+    if (written) this.written.set(channelId, written);
+    else this.written.delete(channelId);
     if (state === "muted") this.baseline?.add(channelId);
     else this.baseline?.delete(channelId);
   }
@@ -493,6 +503,8 @@ class MuteFollower {
     for (const channelId of this.baseline ?? [])
       if (!muted.has(channelId) && !listed.has(channelId))
         this.baseline?.delete(channelId);
+    for (const channelId of this.written.keys())
+      if (!listed.has(channelId)) this.written.delete(channelId);
   }
 
   private change(row: ActivityRow, muted: ReadonlySet<string>): SetState[] {
@@ -504,11 +516,16 @@ class MuteFollower {
       wanted !== this.baseline?.has(channelId) || unsettledAt !== undefined;
     if (!changed) return [];
     const state = wanted ? "muted" : "default";
-    // Require either a differing relay row OR an unconfirmed unknown outcome
-    // whose post-write `since` read has not yet completed before settling.
+    // Require either a differing relay row, a post-write `since` read after an
+    // unknown outcome, or a change from the last applied write before settling.
     const postWriteConfirmed =
       unsettledAt === undefined || this.store.sinceReadCompleted > unsettledAt;
-    if (wanted !== row.muted || !postWriteConfirmed)
+    const lastWritten = this.written.get(channelId);
+    if (
+      wanted !== row.muted ||
+      !postWriteConfirmed ||
+      (lastWritten !== undefined && lastWritten !== state)
+    )
       return [{ type: "set_state", target: { channelId }, state }];
     this.settle(channelId, state);
     return [];
@@ -536,7 +553,11 @@ class MuteFollower {
     changes.forEach(({ target, state }, index) => {
       const outcome = result.outcomes[index];
       if (outcome && outcome !== "unknown")
-        this.settle(target.channelId, state);
+        this.settle(
+          target.channelId,
+          state,
+          outcome === "applied" ? state : undefined,
+        );
       else {
         lost = true;
         this.unsettled.set(target.channelId, readSeq);

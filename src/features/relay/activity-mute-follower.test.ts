@@ -141,6 +141,55 @@ it("resends set_state default when an unmute reverses an unknown mute before the
   h.follow.dispose();
 });
 
+it("sends set_state default when an unmute reverses an applied mute with no echoed row before the post-write since read lands", async () => {
+  const h = await setupFollower();
+
+  // Hold the post-write since GET so the cached row stays muted: false after the applied mute.
+  const realRequest = h.relay.host.request;
+  const releaseSince: (() => void)[] = [];
+  h.relay.host.request = async (path, body, signal) => {
+    if (body === undefined && path.includes("since=")) {
+      await new Promise<void>((resolve) => {
+        releaseSince.push(resolve);
+      });
+    }
+    return realRequest(path, body, signal);
+  };
+
+  // First mute write succeeds with applied but omits echoed rows.
+  h.relay.write({ outcomes: ["applied"], rows: [] });
+  h.relay.read({
+    rows: [conversationRow(CHANNEL, { unread: false, muted: true })],
+    totals: totals(),
+    marker: "100.6",
+  });
+  h.setMuted([CHANNEL]);
+  await vi.waitFor(() => expect(h.relay.writes()).toHaveLength(1));
+  await vi.waitFor(() => expect(releaseSince).toHaveLength(1));
+  // Cached row is still stale (muted: false).
+  expect(h.store.snapshot().rows.get(`channel:${CHANNEL}`)?.muted).toBe(false);
+
+  // User unmutes before the post-write since read returns: must still send set_state default.
+  h.relay.write(
+    applied(1, [conversationRow(CHANNEL, { unread: false, muted: false })]),
+  );
+  h.relay.read({
+    rows: [conversationRow(CHANNEL, { unread: false, muted: false })],
+    totals: totals(),
+    marker: "100.7",
+  });
+  h.setMuted([]);
+  await vi.waitFor(() => expect(h.relay.writes()).toHaveLength(2));
+  expect(h.relay.writes()[1]?.body).toEqual({
+    intents: [
+      { type: "set_state", target: { channel_id: CHANNEL }, state: "default" },
+    ],
+  });
+
+  for (const release of releaseSince) release();
+  h.follow.dispose();
+});
+
 it("honours 429 Retry-After on mute follower writes", async () => {
   vi.useFakeTimers();
   vi.setSystemTime(1_000_000);
