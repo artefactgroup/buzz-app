@@ -205,6 +205,9 @@ for (const inThread of [false, true]) {
         }),
       });
     await openAndCloseProfile(avatar(activityRow));
+    // Closing the profile changes the timeline width. Let its virtual rows
+    // finish measuring before targeting the history disclosure again.
+    await settle(page, history);
     await disclosure.click();
     await expect(collapse).toBeVisible();
   });
