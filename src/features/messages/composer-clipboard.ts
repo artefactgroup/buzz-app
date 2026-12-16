@@ -22,6 +22,7 @@ import { documentEditorDraft } from "./document-editor-markdown";
 import {
   blockTag,
   copyDocument,
+  formattingWhitespace,
   serializeNode,
   spoilerDelimiter,
 } from "./selection-copy";
@@ -937,8 +938,9 @@ function cellText(cell: Element): string {
   return shownText(cell).replace(/\s+/g, " ").trim();
 }
 
-/** A cell's text with a space wherever the copy serializer parts words, each
- * element visited at the offset where it starts. */
+/** A cell's text with a space wherever the copy serializer parts words, and
+ * without the whitespace beside a block that it drops, each element visited
+ * at the offset where it starts. */
 function shownText(
   cell: Element,
   visit?: (node: Node, offset: number) => void,
@@ -948,6 +950,12 @@ function shownText(
   const walker = cell.ownerDocument.createTreeWalker(
     cell,
     NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT,
+    {
+      acceptNode: (node) =>
+        formattingWhitespace(node)
+          ? NodeFilter.FILTER_SKIP
+          : NodeFilter.FILTER_ACCEPT,
+    },
   );
   for (let node = walker.nextNode(); node; node = walker.nextNode()) {
     while (open.length && !open.at(-1)?.contains(node)) {

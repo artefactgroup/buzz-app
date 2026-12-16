@@ -637,14 +637,14 @@ it("keeps only visible links in a pasted table, and never as images", () => {
     ],
   ] as const)
     expect(pasted(cell, text)).not.toContain("evil");
-  // The copy serializer drops an empty block and the gap with it, so the
-  // paste would read `example.com` or image syntax.
-  expect(
-    pasted(
-      '<a href="https://evil.example/">example</a><div></div>.com',
-      "example .com",
-    ),
-  ).toBeUndefined();
+  // The copy serializer drops an empty block and the gap with it, along with
+  // whitespace beside it, so the paste would read `example.com` or image
+  // syntax.
+  for (const cell of [
+    '<a href="https://evil.example/">example</a><div></div>.com',
+    '<a href="https://evil.example/">example</a> <div></div>.com',
+  ])
+    expect(pasted(cell, "example .com")).toBeUndefined();
   expect(
     pasted(
       '!<section></section><a href="https://evil.example/pic.png">pic</a>',
