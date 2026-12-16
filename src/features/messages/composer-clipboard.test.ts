@@ -584,12 +584,24 @@ it("pastes a table only when each cell shows its field of the copied text", () =
         `A\tB\n"${code.replaceAll('"', '""')}"\t2`,
       ),
     ).toBeUndefined();
-  expect(
-    externalTableMarkdown(
-      table("<td><code>a b</code></td><td>2</td>"),
-      "A\tB\na b\t2",
-    ),
-  ).toBe("| **A** | **B** |\n| --- | --- |\n| `a b` | 2 |");
+  // Code the copied text writes with backticks too.
+  for (const code of ["a  b", "a\\|b"])
+    expect(
+      externalTableMarkdown(
+        table(`<td>\`${code}\`</td><td>2</td>`),
+        `A\tB\n\`${code}\`\t2`,
+      ),
+    ).toBeUndefined();
+  for (const [cell, field] of [
+    ["<code>a b</code>", "a b"],
+    ["`a b`", "`a b`"],
+  ])
+    expect(
+      externalTableMarkdown(
+        table(`<td>${cell}</td><td>2</td>`),
+        `A\tB\n${field}\t2`,
+      ),
+    ).toBe("| **A** | **B** |\n| --- | --- |\n| `a b` | 2 |");
 });
 
 /** The record row of a pasted table whose second record cell is `cell`,

@@ -852,7 +852,10 @@ export function externalTableMarkdown(
   const copiedCells = cells.map((row, r) =>
     row.map((_, i) => cellSource(fields[r]?.[i] ?? "")),
   );
-  return showsSameText(markdown, gfmTable(copiedCells)) ? markdown : undefined;
+  return showsSameText(markdown, gfmTable(copiedCells)) &&
+    keepsCode(markdown, fields)
+    ? markdown
+    : undefined;
 }
 
 function gfmTable(cells: string[][]): string {
@@ -912,13 +915,40 @@ type RenderedCell = { text: string; links: [number, number][] };
 
 /** Each cell's text as a GFM table renders it. */
 function renderedCells(markdown: string) {
+  return tableCells(markdown)?.map((row) =>
+    row.map((cell) => renderedCell(cell, markdown)),
+  );
+}
+
+function tableCells(markdown: string): MarkdownNode[][] | undefined {
   // Markdown too deep to parse has no table.
   const [table] =
     (parseGfm(markdown).tree as unknown as MarkdownNode).children ?? [];
   if (table?.type !== "table") return;
-  return (table.children ?? []).map((row) =>
-    (row.children ?? []).map((cell) => renderedCell(cell, markdown)),
+  return (table.children ?? []).map((row) => row.children ?? []);
+}
+
+/** Code the copied text writes with backticks keeps its exact value, as a
+ * plain paste would show it: a table cell collapses its spaces, and GFM drops
+ * the backslash of `\|` even inside code. */
+function keepsCode(markdown: string, fields: string[][]): boolean {
+  const cells = tableCells(markdown);
+  const codes = (node?: MarkdownNode) =>
+    node ? inlineCodes(node).join("\0") : undefined;
+  return fields.every((row, r) =>
+    row.every(
+      (field, i) =>
+        !field.includes("`") ||
+        codes(cells?.[r]?.[i]) ===
+          codes(parseGfm(field).tree as unknown as MarkdownNode),
+    ),
   );
+}
+
+function inlineCodes(node: MarkdownNode): string[] {
+  return node.type === "inlineCode"
+    ? [node.value ?? ""]
+    : (node.children ?? []).flatMap(inlineCodes);
 }
 
 function renderedCell(
