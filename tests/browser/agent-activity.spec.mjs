@@ -1,5 +1,8 @@
-import { openPluginView } from "./plugin-settings.mjs";
-import { pluginAction } from "./plugin-settings.mjs";
+import {
+  pluginAction,
+  openPluginView,
+  searchBrowsePlugins,
+} from "./plugin-settings.mjs";
 import { test, expect } from "./fixture.mjs";
 import { open } from "./timeline.mjs";
 import { closeSettings } from "./navigation.mjs";
@@ -306,6 +309,7 @@ test("channel activity consumes telemetry, opens each agent's profile, and reset
   await page
     .getByRole("button", { name: "Manage plugins", exact: true })
     .click();
+  await searchBrowsePlugins(page, "Agent Activity");
   // Wait for the new display generation to reach the host before publishing.
   const enabled = page.waitForResponse(
     (response) =>

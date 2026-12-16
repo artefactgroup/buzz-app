@@ -1,5 +1,8 @@
-import { openPluginView } from "./plugin-settings.mjs";
-import { pluginAction } from "./plugin-settings.mjs";
+import {
+  pluginAction,
+  openPluginView,
+  setPluginEnabled,
+} from "./plugin-settings.mjs";
 import {
   closeSettings,
   openPage,
@@ -543,7 +546,7 @@ test("independent plugin consumes injected shortcuts; disable/re-enable and edit
   await page.keyboard.press(`${modifier}+Shift+g`);
   await page.keyboard.press(`${modifier}+,`);
   await selectSettingsSection(page, "Manage plugins");
-  await toggle.click();
+  await setPluginEnabled(page, "Shortcut counter", true);
   await closeSettings(page);
   await openPage(page, "Shortcut counter");
   await expect(count).toHaveText("Shortcut count: 0");

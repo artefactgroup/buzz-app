@@ -1,5 +1,18 @@
 import { expect } from "@playwright/test";
 
+// The Notes fixture claims every panel, including profile details.
+export async function disableNotesFixture(page) {
+  await page.addInitScript(() => {
+    const key = "buzzodz.plugins.v1";
+    const choices = JSON.parse(localStorage.getItem(key) ?? "null") ?? {
+      version: 3,
+      enabled: { "buzz.reminders": false, "buzz.workflows": false },
+    };
+    choices.enabled["fixture.notes"] = false;
+    localStorage.setItem(key, JSON.stringify(choices));
+  });
+}
+
 // The details trigger stays named while Enable/Disable changes after activation.
 export function pluginAction(page, name) {
   return page

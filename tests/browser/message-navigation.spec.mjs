@@ -1,6 +1,5 @@
-import { openPluginView } from "./plugin-settings.mjs";
+import { disableNotesFixture } from "./plugin-settings.mjs";
 import { hoverMessage } from "./message-actions.mjs";
-import { pluginAction } from "./plugin-settings.mjs";
 import { openChannelDetails } from "./channel-details.mjs";
 import { test, expect } from "./fixture.mjs";
 import {
@@ -54,6 +53,9 @@ test("old root and its newest reply open exactly; reclick and Back reveal again"
   page,
   app,
 }) => {
+  // Start with the real Profiles provider. Visiting Plugins to disable the
+  // catch-all panel would leave the channel whose reads we measure.
+  await disableNotesFixture(page);
   // The read ahead stays pending: the old root is not in the loaded window.
   await open(page, app, { hold: true });
   const [ahead] = app.pending;
@@ -70,15 +72,6 @@ test("old root and its newest reply open exactly; reclick and Back reveal again"
     app.histories.get("primary/alpha").at(-head.filter.limit).created_at,
     "the exact reply predates the initial channel window",
   ).toBeGreaterThan(app.exact.target.created_at);
-  // This navigation fixture deliberately registers a catch-all panel first.
-  // Disable it before exercising the actual Profiles provider.
-  await page.getByRole("button", { name: "Your profile", exact: true }).click();
-  await page.getByRole("menuitem", { name: "Settings", exact: true }).click();
-  await page
-    .getByRole("button", { name: "Manage plugins", exact: true })
-    .click();
-  await openPluginView(page, "Installed plugins");
-  await pluginAction(page, "Notes fixture").click();
   for (const [mode, id] of [
     ["cold root", app.exact.root.id],
     ["cold reply", app.exact.target.id],

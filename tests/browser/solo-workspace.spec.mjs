@@ -1,6 +1,5 @@
-import { openPluginView } from "./plugin-settings.mjs";
 import { pauseClock } from "./clock.mjs";
-import { pluginAction } from "./plugin-settings.mjs";
+import { disableNotesFixture, pluginAction } from "./plugin-settings.mjs";
 import { generateSecretKey, getPublicKey, verifyEvent } from "nostr-tools";
 import { test, expect } from "./fixture.mjs";
 import {
@@ -24,17 +23,7 @@ test.use({
   historyCounts: { [id]: 2, [other]: 1, gamma: 1 },
 });
 test.beforeEach(async ({ page }) => {
-  await page.addInitScript(() => {
-    const key = "buzzodz.plugins.v1";
-    const choices = JSON.parse(localStorage.getItem(key) ?? "null") ?? {
-      version: 3,
-      enabled: { "buzz.reminders": false, "buzz.workflows": false },
-    };
-    // The Solo source fixture is needed here. Its companion panel fixture
-    // deliberately matches everything, taking priority over Profile details.
-    choices.enabled["fixture.notes"] = false;
-    localStorage.setItem(key, JSON.stringify(choices));
-  });
+  await disableNotesFixture(page);
 });
 // Activity opens the agent's profile, where its type's Activity tab lives.
 const agentProfile = (page) =>
@@ -364,10 +353,6 @@ test("Solo chat Activity opens the agent's profile locally, restores per convers
   await expect(panel).toBeVisible();
   await openSettings(page);
   await selectSettingsSection(page, "Manage plugins");
-  await page
-    .getByRole("button", { name: "Manage plugins", exact: true })
-    .click();
-  await openPluginView(page, "Installed plugins");
   await pluginAction(page, "Agent Activity").click();
   // Closing Settings returns to the retained Solo visit without the trigger.
   await closeSettings(page);
