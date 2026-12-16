@@ -828,7 +828,7 @@ export function externalTableMarkdown(
   maxLength = Infinity,
 ): string | undefined {
   const copied = plain ? copiedTable(html, plain, maxLength) : undefined;
-  if (!copied || splitsHandle(copied.table)) return;
+  if (!copied) return;
   const { table, rows, fields } = copied;
   keepOnlyWebLinks(table);
   emboldenHeaders(rows);
@@ -874,11 +874,11 @@ function leastSourceLength(rows: TableGrid, plain: string): number {
 }
 
 /** Code a cell can't keep: a cell is one line with its spaces collapsed, so a
- * run of spaces, a tab or a line break is lost, and GFM drops the backslash of
- * `\|` even inside code. */
+ * run of spaces, a tab, a line break or the padding that keeps a space at
+ * either end is lost, and GFM drops the backslash of `\|` even inside code. */
 function hasCodeACellChanges(table: Element): boolean {
   return [...table.querySelectorAll("code, pre")].some((code) =>
-    /\s\s|[^\S ]|\\\|/.test(code.textContent ?? ""),
+    /^\s|\s$|\s\s|[^\S ]|\\\|/.test(code.textContent ?? ""),
   );
 }
 
@@ -964,7 +964,10 @@ function shownText(
   return text;
 }
 
+/** Where the copy serializer parts words: at a break and around a block,
+ * except an empty layout container, which it drops along with the gap. */
 function partsWords(node: Node): boolean {
+  if (/^(DIV|SECTION)$/.test(node.nodeName) && !node.textContent) return false;
   return node.nodeName === "BR" || blockTag.test(node.nodeName);
 }
 
@@ -987,41 +990,17 @@ function tsvRows(text: string): string[][] {
   return [];
 }
 
-/** Formatting that starts or ends inside a handle, or right before a
- * character that would extend it, as in `@Robin**son**` or `@Robin**-a**`, can
- * make the source mention someone other than the copied text names. */
-function splitsHandle(table: Element): boolean {
-  const walker = table.ownerDocument.createTreeWalker(
-    table,
-    NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT,
-  );
-  let previous = "";
-  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-    if (!(node instanceof Text)) {
-      if (partsWords(node)) previous = "";
-    } else if (node.data) {
-      if (endsInHandle.test(previous) && extendsHandle.test(node.data))
-        return true;
-      previous = node.data;
-    }
-  }
-  return false;
-}
-
-/** Each handle in a cell's source names one the copied field does, in order.
- * Formatting can hide a handle, as `**@Robin**` does, but must never rename
- * one, as the closing `_` of `_Ask @Robin_` would. */
+/** A cell's source mentions exactly the handles its copied field does, in
+ * order. Formatting that splits, renames or hides one, as `@Robin**son**`,
+ * `_Ask @Robin_` or `**@Robin**` would, pastes the copied text instead, which
+ * keeps every mention. */
 function keepsHandles(markdown: string, field = ""): boolean {
-  const copied = pastedHandles(field).map(({ name }) => name);
-  let next = 0;
-  return pastedHandles(markdown).every(({ name }) => {
-    next = copied.indexOf(name, next) + 1;
-    return next > 0;
-  });
+  const names = (text: string) =>
+    pastedHandles(text)
+      .map(({ name }) => name)
+      .join("\n");
+  return names(markdown) === names(field);
 }
-
-const endsInHandle = /(?:^|[\s([{])@[\p{L}\p{M}\p{N}_.-]*$/u;
-const extendsHandle = /^[\p{L}\p{M}\p{N}_@/[.-]/u;
 
 /** Bold the `th` cells, wherever the source put them, or else the first row
  * that GFM makes the header. Bold already inside a header would nest. */

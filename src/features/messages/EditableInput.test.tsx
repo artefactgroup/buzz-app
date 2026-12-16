@@ -5414,18 +5414,19 @@ it("pastes a table whose spacing differs from its copied text as that text, with
     expect.objectContaining({ name: "Robinson" }),
     expect.objectContaining({ name: "Robin" }),
   ]);
-  // Italics would write `_Ask @Robin_` and offer `Robin_`.
+  // Italics would write `_Ask @Robin_` and offer `Robin_` for the first name.
   const italic = vi.fn();
   const asked = mount("", { onPastedMentions: italic });
-  const ask = "Owner\tTask\nAsk @Robin\tShip";
+  const ask = "Owner\tTask\nAsk @Robin and @Robin_\tShip";
   paste(
     asked.input,
     ask,
-    "<table><tr><td>Owner</td><td>Task</td></tr><tr><td><em>Ask @Robin</em></td><td>Ship</td></tr></table>",
+    "<table><tr><td>Owner</td><td>Task</td></tr><tr><td><em>Ask @Robin</em> and <b>@Robin_</b></td><td>Ship</td></tr></table>",
   );
   expect(asked.input.value).toBe(ask);
   expect(italic.mock.calls.flat(2)).toEqual([
     expect.objectContaining({ name: "Robin" }),
+    expect.objectContaining({ name: "Robin_" }),
   ]);
 });
 

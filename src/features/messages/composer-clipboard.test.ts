@@ -575,9 +575,9 @@ it("pastes a table only when each cell shows its field of the copied text", () =
       "A\tB\none\t2",
     ),
   ).toBe("| **A** | **B** |\n| --- | --- |\n| one | 2 |");
-  // A one-line cell would collapse code's spacing, and GFM would drop the
-  // backslash of its `\|`.
-  for (const code of ['"a  b"', "a\tb", "a\nb", "a\\|b"])
+  // A one-line cell would collapse code's spacing, including the padding that
+  // keeps an edge space, and GFM would drop the backslash of its `\|`.
+  for (const code of ['"a  b"', "a\tb", "a\nb", "a\\|b", " a", "a "])
     expect(
       externalTableMarkdown(
         table(`<td><code>${code}</code></td><td>2</td>`),
@@ -637,13 +637,27 @@ it("keeps only visible links in a pasted table, and never as images", () => {
     ],
   ] as const)
     expect(pasted(cell, text)).not.toContain("evil");
+  // The copy serializer drops an empty block and the gap with it, so the
+  // paste would read `example.com` or image syntax.
+  expect(
+    pasted(
+      '<a href="https://evil.example/">example</a><div></div>.com',
+      "example .com",
+    ),
+  ).toBeUndefined();
+  expect(
+    pasted(
+      '!<section></section><a href="https://evil.example/pic.png">pic</a>',
+      "! pic",
+    ),
+  ).toBeUndefined();
   // A link label joins its words, so a broken label stays unlinked text.
   expect(
     pasted('<a href="https://example.com/ny">New<br>York</a>', "New York"),
   ).toBe("| Report | New York |");
 });
 
-it("pastes a table as copied text when formatting splits a handle", () => {
+it("pastes a table as copied text when formatting changes its handles", () => {
   const html = (cell: string) =>
     `<table><tr><th>Owner</th><th>Task</th></tr><tr><td>${cell}</td><td>Ship</td></tr><tr><td>@Robin</td><td>Test</td></tr></table>`;
   const plain = (cell: string) => `Owner\tTask\n${cell}\tShip\n@Robin\tTest`;
@@ -655,17 +669,15 @@ it("pastes a table as copied text when formatting splits a handle", () => {
     ["@Robin<b>son</b> <b>@Robin</b>", "@Robinson @Robin"],
     // Italics write `_Ask @Robin_`, whose closing underscore joins the name.
     ["<em>Ask @Robin</em>", "Ask @Robin"],
+    // Nor may a hidden later name stand in for the renamed one.
+    ["<em>Ask @Robin</em> and <b>@Robin_</b>", "Ask @Robin and @Robin_"],
+    // `**@Robinson**` mentions no one, where the copied text does.
+    ["<b>@Robinson</b>", "@Robinson"],
   ] as const)
     expect(externalTableMarkdown(html(cell), plain(text))).toBeUndefined();
   expect(
-    externalTableMarkdown(html("<b>@Robinson</b>"), plain("@Robinson")),
-  ).toContain("| **@Robinson** | Ship |\n| @Robin | Test |");
-  expect(
-    externalTableMarkdown(
-      html("<b>@Robinson</b>, @Casey"),
-      plain("@Robinson, @Casey"),
-    ),
-  ).toContain("| **@Robinson**, @Casey | Ship |");
+    externalTableMarkdown(html("<b>Robinson</b>"), plain("Robinson")),
+  ).toContain("| **Robinson** | Ship |\n| @Robin | Test |");
   expect(
     externalTableMarkdown(
       html("@Robinson<br>@Casey"),
