@@ -62,14 +62,19 @@ function nextStep(
 }
 
 /** Holds agents for the restart. The hold awaits a save, so the other
- * guards are checked again after it, and a refusal gives the hold back. */
+ * guards are checked again after it, and a refusal gives the hold back. A
+ * save that fails leaves agents unheld, so the restart waits for a later
+ * try as it does for busy agents. */
 function restartAdmission(
   idle: () => boolean,
   holdForRestart: AgentHolds["holdForRestart"],
 ) {
   return async () => {
     if (!idle()) return null;
-    const release = await holdForRestart();
+    const release = await holdForRestart().catch((error: unknown) => {
+      console.warn("Agents could not be held for the update restart", error);
+      return null;
+    });
     if (!release || idle()) return release;
     await release();
     return null;

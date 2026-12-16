@@ -120,7 +120,12 @@ async function launch(selected: string, automaticChannels?: string[]) {
       holdForRestart: async () => {
         if (restartHeld || busy) return null;
         restartHeld = true;
-        await saveRestart;
+        try {
+          await saveRestart;
+        } catch (error) {
+          restartHeld = false;
+          throw error;
+        }
         return async () => {
           restartHeld = false;
         };
@@ -347,6 +352,21 @@ it.each([
     expect(install).toHaveBeenCalledOnce();
   },
 );
+
+it("waits for a later try when the restart hold's save fails", async () => {
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  saveRestart = Promise.reject(new Error("storage full"));
+  await launch("beta", ["beta"]);
+  await vi.waitFor(() => expect(warn).toHaveBeenCalledOnce());
+  await vi.waitFor(() => expect(terminalHeld).toBe(false));
+  expect(platform.relaunch).not.toHaveBeenCalled();
+  expect(updates?.snapshot()).toMatchObject({ step: "restarting" });
+
+  saveRestart = undefined;
+  await tick();
+  await vi.waitFor(() => expect(platform.relaunch).toHaveBeenCalledOnce());
+  expect(install).toHaveBeenCalledOnce();
+});
 
 it("restarts on a later try after a guard refused the restart hold", async () => {
   let save = () => {};
