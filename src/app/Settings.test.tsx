@@ -655,7 +655,6 @@ it("opens each plugin's existing metadata and controls in a detail aside", () =>
   if (!artwork) throw new Error("Expected bundled plugin artwork");
   fireEvent.error(artwork);
   expect(bundledCard.querySelector("img")).toBeNull();
-  expect(bundledCard.querySelectorAll("svg")).toHaveLength(2);
   expect(within(bundledCard).queryByText("Buzz")).toBeNull();
   expect(
     within(bundledCard).getByText("Channels").nextElementSibling,

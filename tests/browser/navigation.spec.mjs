@@ -188,6 +188,25 @@ test("a collapsible sidebar yields to narrow drawer styles during resize", async
   await expect(navigation).toBeVisible();
 });
 
+test.extend({ pluginFixtures: true })(
+  "Plugins preserves an unsaved page draft when returning through Settings",
+  async ({ page, app }) => {
+    await open(page, app);
+    await openPage(page, "Legacy");
+    const draft = page.getByRole("textbox", { name: "Legacy page draft" });
+    await draft.fill("Keep my draft");
+    await openSettings(page);
+    await button(page, "Manage plugins").click();
+    await expect(
+      page.getByRole("region", { name: "Explore plugins" }),
+    ).toBeVisible();
+    await page.goBack();
+    await expect(settingsDialog(page)).toBeVisible();
+    await page.goBack();
+    await expect(draft).toHaveValue("Keep my draft");
+  },
+);
+
 test.extend({ enabledPlugins: ["buzz.github"] })(
   "a retired contributed Settings destination promptly reports the plugin turned off on Back",
   async ({ page, app }) => {

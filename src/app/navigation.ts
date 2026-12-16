@@ -42,14 +42,14 @@ export function pluginPageTab(target: OpenTarget): PluginPageTab {
       params &&
       typeof params === "object" &&
       "pluginTab" in params &&
-      params.pluginTab === "all"
+      params.pluginTab === "installed"
     )
       return params.pluginTab;
   }
-  return "installed";
+  return "all";
 }
 export function pluginPageRoute(tab: PluginPageTab, category?: string | null) {
-  if (tab === "installed") return;
+  if (tab === "all" && !category) return;
   return {
     version: 1,
     params: { pluginTab: tab, ...(category && { category }) },
@@ -802,7 +802,6 @@ export function useAppNavigation(
       },
       target: workspaceTarget,
       key: workspaceProjection?.key ?? workspacePage?.key,
-      projected: !!workspaceProjection,
       /** The retained page's request under Settings; a page's own request
        * reaches only subscribers of `presented`, through `workspaceRequestFor`. */
       request: settings ? retainedRequest : undefined,

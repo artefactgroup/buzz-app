@@ -1,4 +1,5 @@
 import { expect } from "@playwright/test";
+import { openPluginView } from "./plugin-settings.mjs";
 
 export async function clickSidebarHeadingAction(action) {
   // The heading must reveal its actions before the pointer can enter them.
@@ -226,23 +227,17 @@ export async function closeSettings(page) {
 
 export async function selectSettingsSection(page, name, regionName = name) {
   const managePlugins = regionName === "Manage plugins";
-  const content = page.getByRole("region", {
-    name: managePlugins ? "Installed plugins" : regionName,
-    exact: true,
-  });
   if (await pluginsPage(page).isVisible()) {
-    if (managePlugins) {
-      if (!(await content.isVisible()))
-        await page.getByRole("tab", { name: /^Installed\b/ }).click();
-      await expect(content).toBeVisible();
-      return;
-    }
+    if (managePlugins) return openPluginView(page, "Installed plugins");
     await openSettings(page);
   }
   await settingsSections(page)
     .getByRole("button", { name, exact: true })
     .click();
-  await expect(content).toBeVisible();
+  if (managePlugins) return openPluginView(page, "Installed plugins");
+  await expect(
+    page.getByRole("region", { name: regionName, exact: true }),
+  ).toBeVisible();
 }
 
 export async function chooseColorMode(page, name) {

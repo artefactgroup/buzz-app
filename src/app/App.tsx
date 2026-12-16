@@ -615,7 +615,6 @@ function ConnectedAppContent({ services }: { services: AppServices }) {
             key: workspace.parked.key,
             retained: workspace.parked.request,
             fromSettings: workspace.parked.fromSettings,
-            projected: true,
             current: false,
           },
         ]
@@ -627,7 +626,6 @@ function ConnectedAppContent({ services }: { services: AppServices }) {
             key: workspace.key,
             retained: workspace.restoring?.request,
             fromSettings: workspace.restoring?.fromSettings,
-            projected: workspace.projected,
             current: true,
           },
         ]
@@ -1228,7 +1226,7 @@ function ConnectedAppContent({ services }: { services: AppServices }) {
             )
           ) : (
             workspacePages.map(
-              ({ page, key, retained, fromSettings, projected, current }) => (
+              ({ page, key, retained, fromSettings, current }) => (
                 <Presented
                   key={key}
                   store={route.presented}
@@ -1264,17 +1262,13 @@ function ConnectedAppContent({ services }: { services: AppServices }) {
                       <Activity
                         mode={hidden && !covered ? "hidden" : "visible"}
                       >
-                        {projected || pluginsPage ? (
-                          <div
-                            className={covered ? undefined : "contents"}
-                            hidden={covered}
-                            inert={covered}
-                          >
-                            {view}
-                          </div>
-                        ) : (
-                          view
-                        )}
+                        <div
+                          className={covered ? undefined : "contents"}
+                          hidden={covered}
+                          inert={covered}
+                        >
+                          {view}
+                        </div>
                       </Activity>
                     );
                   }}

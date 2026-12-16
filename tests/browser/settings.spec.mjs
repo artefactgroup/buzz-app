@@ -425,7 +425,7 @@ confirmedPresence(
       exact: true,
     });
     const pluginContent = page.getByRole("region", {
-      name: "Installed plugins",
+      name: "Explore plugins",
       exact: true,
     });
     await expect(profile).toHaveAttribute("aria-current", "page");
@@ -496,9 +496,7 @@ confirmedPresence(
       await expect(settingsDialog(page)).toHaveCount(0);
       await expect(profileContent).toHaveCount(0);
       await expect(
-        page
-          .getByRole("main")
-          .getByRole("region", { name: "Installed plugins" }),
+        page.getByRole("main").getByRole("region", { name: "Explore plugins" }),
       ).toBeVisible();
       await searchBrowsePlugins(page, "Workflows");
       await expect(
@@ -826,6 +824,7 @@ test("narrow plugin details moves focus, skips covered rows, and restores the tr
   await page.goto(
     `${app.origin}/#buzz=${encodeURIComponent(JSON.stringify(destination))}`,
   );
+  await searchBrowsePlugins(page, "GitHub");
   for (const mode of ["light", "dark"]) {
     await page.emulateMedia({ colorScheme: mode });
     await expect(page.locator("html")).toHaveAttribute("data-color-mode", mode);

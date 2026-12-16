@@ -1635,16 +1635,19 @@ export function Settings({
             entry.id.toLowerCase().includes(browseQuery.trim().toLowerCase()),
         )
       : [];
-  const openPluginProduct = useCallback((key: string) => {
-    const element = document.activeElement;
-    if (
-      element instanceof HTMLElement &&
-      element !== document.body &&
-      !element.closest('[aria-modal="true"]')
-    )
-      productOpener.current = element;
-    setPluginProduct(key);
-  }, []);
+  const openPluginProduct = useCallback(
+    (key: string, trigger?: HTMLButtonElement | null) => {
+      const element = trigger ?? document.activeElement;
+      productOpener.current =
+        element instanceof HTMLElement &&
+        element !== document.body &&
+        !element.closest('[aria-modal="true"]')
+          ? element
+          : null;
+      setPluginProduct(key);
+    },
+    [],
+  );
   const installedById = new Map(
     catalog?.plugins.map((plugin) => [plugin.manifest.id, plugin]),
   );
@@ -1694,10 +1697,12 @@ export function Settings({
       if (requestedPluginId) onPluginDetailsClosed?.();
     }
   };
-  const showPluginDetails = (id: string | undefined) => {
+  const showPluginDetails = (
+    id: string | undefined,
+    trigger?: HTMLButtonElement | null,
+  ) => {
     if (pluginsPage && id) {
-      openPluginProduct(`installed:${id}`);
-      if (pluginTrigger.current) productOpener.current = pluginTrigger.current;
+      openPluginProduct(`installed:${id}`, trigger);
       return;
     }
     setSelectedPluginId(id);
@@ -1788,20 +1793,21 @@ export function Settings({
       closingVisit.current = true;
     onPluginImportClosed?.();
   };
+  const pluginRow = (id: string) =>
+    [
+      ...(pluginSection.current?.querySelectorAll<HTMLButtonElement>(
+        "button[data-plugin-id]",
+      ) ?? []),
+    ].find((button) => button.dataset.pluginId === id) ?? null;
   const openInstalledPlugin = (id: string) => {
     if (pluginsPage && exploringPlugins && onInstalledRoute) {
       onInstalledRoute(id);
       return;
     }
     if (!pluginsPage) setLocalPluginFilter("installed");
-    pluginTrigger.current =
-      [
-        ...(pluginSection.current?.querySelectorAll<HTMLButtonElement>(
-          "button[data-plugin-id]",
-        ) ?? []),
-      ].find((button) => button.dataset.pluginId === id) ?? null;
+    pluginTrigger.current = pluginRow(id);
     setActivationAttempt(undefined);
-    showPluginDetails(id);
+    showPluginDetails(id, pluginTrigger.current);
   };
   const closePluginDetails = () => {
     holdPluginRow(pluginTrigger.current);
@@ -2032,6 +2038,7 @@ export function Settings({
                       if (!active) setActivationAttempt(undefined);
                       showPluginDetails(
                         !pluginsPage && active ? undefined : id,
+                        event.currentTarget,
                       );
                     }}
                     previewMedia={pluginsPage ? previewMedia : undefined}
@@ -2071,7 +2078,7 @@ export function Settings({
                               onClick={(event) => {
                                 setActivationAttempt(undefined);
                                 holdPluginRow(event.currentTarget);
-                                showPluginDetails(id);
+                                showPluginDetails(id, event.currentTarget);
                                 setReviewPluginId(id);
                               }}
                             >
@@ -2828,7 +2835,7 @@ export function Settings({
       finalFocus={() =>
         productOpener.current?.isConnected
           ? productOpener.current
-          : pluginSection.current
+          : ((productId ? pluginRow(productId) : null) ?? pluginSection.current)
       }
     >
       <div ref={productContent} data-plugin-product="" tabIndex={-1}>

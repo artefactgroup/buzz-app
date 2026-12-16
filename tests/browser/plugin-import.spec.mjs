@@ -1811,10 +1811,21 @@ for (const source of ["folder", "git"]) {
           ).length,
       ),
     ).toBe(1);
-    await button(page, "Update Refresh example").click();
+    const first = button(page, "View channels details");
+    await first.click();
+    await page.keyboard.press("Escape");
+    await expect(first).toBeFocused();
+    const update = button(page, "Update Refresh example");
+    await update.press("Enter");
     await expect(
       page.getByRole("dialog", { name: "Update Refresh example", exact: true }),
     ).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(
+      page.getByRole("dialog", { name: "Update Refresh example" }),
+    ).toBeHidden();
+    await page.keyboard.press("Escape");
+    await expect(update).toBeFocused();
     expect(
       await page.evaluate(
         () =>
@@ -1924,9 +1935,8 @@ async function openRecommendedPlugins(page, origin) {
   await selectSettingsSection(
     page,
     "Manage plugins 1 recommended plugin",
-    "Manage plugins",
+    "Explore plugins",
   );
-  await openPluginView(page, "Explore plugins");
 }
 async function servesArtifact(page) {
   await page.addInitScript((sha) => {
@@ -3643,14 +3653,15 @@ installOnlyTest.describe("install-only recommendations", () => {
       ).toBeVisible();
       await closeSettings(page);
       await button(page, "Your profile").click();
-      await expect(
-        page.getByRole("menuitem", {
+      await page
+        .getByRole("menuitem", {
           name: "Plugins 1 recommended plugin",
           exact: true,
-        }),
+        })
+        .click();
+      await expect(
+        button(page, "Review and install example.artifact"),
       ).toBeVisible();
-      await page.keyboard.press("Escape");
-      await openSettings(page);
     },
   );
 
