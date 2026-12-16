@@ -103,6 +103,7 @@ import {
 } from "./activity-storage";
 import { createActivityUnread } from "./activity-unread";
 import { bindRelayActivity } from "./activity-binding";
+import { nipRsSettled } from "./activity-carryover";
 import {
   createShadowComparer,
   emptyShadowSummary,
@@ -1836,9 +1837,7 @@ export function createRelaySession(
       : undefined;
   if (relayActivity) {
     const syncNipRsSettled = () => {
-      const sync = reads.snapshot();
-      if (sync.capability === "unsupported" || sync.completeness !== "unknown")
-        relayActivity.setNipRsSettled(true);
+      if (nipRsSettled(reads.snapshot())) relayActivity.setNipRsSettled(true);
     };
     syncNipRsSettled();
     const stopNipRsSettled = reads.subscribe(syncNipRsSettled);
@@ -4784,15 +4783,45 @@ export function createRelaySession(
     }
   };
   const stopWarmPreferences = sidebarPreferences.queries.subscribe(warmRoster);
+  const mutedPreference = () => {
+    const preferences = sidebarPreferences.queries.snapshot();
+    // A relay without sidebar preferences has no mutes to move.
+    if (preferences.status === "unsupported") return new Set<string>();
+    return preferences.status === "ready" && !preferences.cached
+      ? new Set(preferences.data?.muted ?? [])
+      : undefined;
+  };
   relayBinding =
     relayActivity &&
     bindRelayActivity({
       store: relayActivity,
-      viewer: transport?.viewer ?? "",
-      channels: () =>
-        channels.queries.list().channels.map((channel) => channel.id),
+      source: {
+        viewer: transport?.viewer ?? "",
+        base: unread.capability,
+        readState: () => reads.state(),
+        muted: mutedPreference,
+        channels: () =>
+          channels.queries
+            .list()
+            .channels.filter(
+              (channel) =>
+                !channel.huddle &&
+                !channel.archived &&
+                (channel.channelType === "dm" || !channel.hidden) &&
+                viewerMember(channel, transport?.viewer ?? ""),
+            )
+            .map((channel) => ({
+              id: channel.id,
+              dm: channel.channelType === "dm",
+            })),
+        // Until a complete roster read commits, membership may be the saved
+        // copy, which the unread repair cannot read.
+        confirmed: () => channels.queries.list().rosterAsOf !== undefined,
+      },
       subscribeRoster: (listener) =>
         channels.queries.subscribeList(listener, { traffic: false }),
+      subscribeMuted: (listener) =>
+        sidebarPreferences.queries.subscribe(listener),
     });
   const shadowComparer =
     relayActivity && activityMode !== "off"

@@ -262,6 +262,10 @@ export interface UnreadCapability {
    * relay and opens no window; re-read it when the channel's `subscribe`
    * fires and after the caller's own reads. Older hosts may omit it. */
   messages?(channelId: string, limit?: number): UnreadMessagesSnapshot;
+  /** The channel's last repair batch filled its limit, and a row it left out
+   * could be unread (`messages().incomplete`'s cut-off case), known even for a
+   * channel with no evidence at all. Older hosts may omit it. */
+  cutOff?(channelId: string): boolean;
   sync(): ReadSyncSnapshot;
   subscribeSync(listener: () => void): () => void;
   ensure(): Promise<void>;
@@ -3663,6 +3667,8 @@ export function createUnread({
     activity,
     subscribeActivity: addActivityListener,
     messages,
+    cutOff: (channelId) =>
+      !closed && allowed(channelId) && cutOff(channelId, reads.state()),
     sync,
     subscribeSync(listener) {
       const stop = reads.subscribe(listener);

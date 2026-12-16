@@ -17,9 +17,10 @@ import {
   type ActivityPage,
   type ActivityRow,
   type ActivityTotals,
+  type IntentOutcome,
   type ReadIntent,
 } from "./activity-api";
-import type { ActivityStorage } from "./activity-storage";
+import type { ActivityFlagStorage, ActivityStorage } from "./activity-storage";
 
 /** `empty`: never loaded. `stale`: the last read failed; the rows shown are
  * the last good ones. */
@@ -79,6 +80,19 @@ function loadSaved(storage: ActivityStorage): ActivityPage | undefined {
     });
   } catch {
     return;
+  }
+}
+
+function loadFlags(storage?: ActivityFlagStorage) {
+  try {
+    const raw = storage?.load() as Record<string, unknown> | null | undefined;
+    if (raw?.v !== 1) return { carried: false, mutesMoved: false };
+    return {
+      carried: raw.carried === true,
+      mutesMoved: raw.mutesMoved === true,
+    };
+  } catch {
+    return { carried: false, mutesMoved: false };
   }
 }
 
@@ -290,7 +304,10 @@ export class ActivityStore {
   private sinceCompleted = 0;
   /** Bumped by `clear`, so a read or write begun before it is dropped. */
   private epoch = 0;
+  private refreshed = false;
   private carried: boolean;
+  private mutesMoved: boolean;
+  private flagsOwed = false;
   private nipRsSettled: boolean;
   private held: HeldIntent[] = [];
   private heldDropped = 0;
@@ -307,14 +324,16 @@ export class ActivityStore {
     storage,
     now,
     random,
-    carried = false,
+    carried,
     nipRsSettled = false,
   }: ActivityStoreOptions) {
     this.host = host;
     this.storage = storage;
     this.now = now ?? Date.now;
     this.random = random ?? Math.random;
-    this.carried = carried;
+    const flags = loadFlags(storage.flags);
+    this.carried = carried ?? flags.carried;
+    this.mutesMoved = flags.mutesMoved;
     this.nipRsSettled = nipRsSettled;
     const saved = loadSaved(storage);
     this.list = new ActivityList(saved);
@@ -325,8 +344,15 @@ export class ActivityStore {
     return this.status;
   }
 
+  get isRefreshed() {
+    return this.refreshed;
+  }
   get isCarried() {
     return this.carried;
+  }
+
+  get isMutesMoved() {
+    return this.mutesMoved;
   }
 
   get isNipRsSettled() {
@@ -362,11 +388,23 @@ export class ActivityStore {
     this.emit();
   }
 
-  /** Marks the NIP-RS carryover settled (opens the carryover gate). */
+  /** Marks one-time NIP-RS carryover done, persists the flag, and opens the
+   * write hold once NIP-RS has settled. */
   settleCarryover() {
-    this.setCarried(true);
+    if (this.closed || this.carried) return;
+    this.carried = true;
+    this.persistFlags();
+    if (this.writesOpen) this.flushHeld();
+    this.emit();
   }
 
+  /** Marks one-time mute move done and persists the flag. */
+  settleMutes() {
+    if (this.closed || this.mutesMoved) return;
+    this.mutesMoved = true;
+    this.persistFlags();
+    this.emit();
+  }
   /** Opens or closes the NIP-RS settled write gate; flushes held intents once
    * both gates are open. */
   setNipRsSettled(value = true) {
@@ -401,8 +439,20 @@ export class ActivityStore {
     for (const listener of [...this.listeners]) listener();
   }
 
+  private persistFlags() {
+    if (this.closed || !this.storage.flags) return;
+    const saved = loadFlags(this.storage.flags);
+    this.flagsOwed = !this.storage.flags.save({
+      v: 1,
+      carried: this.carried || saved.carried,
+      mutesMoved: this.mutesMoved || saved.mutesMoved,
+    });
+  }
+
   private persist() {
-    if (this.closed || this.list.marker === null) return;
+    if (this.closed) return;
+    if (this.flagsOwed) this.persistFlags();
+    if (this.list.marker === null) return;
     this.storage.save({
       v: 1,
       marker: this.list.marker,
@@ -473,6 +523,7 @@ export class ActivityStore {
       if (this.closed || epoch !== this.epoch) return;
       this.list = next;
       if (sinceSeq !== undefined) this.sinceCompleted = sinceSeq;
+      this.refreshed = true;
       this.failures = 0;
       this.retryAt = 0;
       this.status = "ready";
@@ -672,6 +723,44 @@ export class ActivityStore {
     if (!this.closed && epoch === this.epoch) void this.sync();
   };
 
+  /** `carry_unread` and `set_state` only: never held by the carryover gate,
+   * and returns each intent's outcome so the caller can retry unknowns. */
+  carry = async (
+    intents: readonly ReadIntent[],
+  ): Promise<readonly IntentOutcome[]> => {
+    if (this.closed || !intents.length) return [];
+    const early = (intent: ReadIntent) =>
+      intent.type === "carry_unread" || intent.type === "set_state";
+    if (!intents.every(early))
+      throw new Error("Only carryover and mute intents skip the hold");
+    const epoch = this.epoch;
+    const job = async (): Promise<readonly IntentOutcome[]> => {
+      const collected: IntentOutcome[] = [];
+      for (let at = 0; at < intents.length; at += ACTIVITY_MAX_INTENTS) {
+        if (this.closed || epoch !== this.epoch) {
+          collected.push(...intents.slice(at).map(() => "unknown" as const));
+          return collected;
+        }
+        const batch = intents.slice(at, at + ACTIVITY_MAX_INTENTS);
+        const { outcomes, rows } = await this.write(batch);
+        if (this.closed || epoch !== this.epoch) {
+          collected.push(...intents.slice(at).map(() => "unknown" as const));
+          return collected;
+        }
+        for (const row of rows) this.list.put(row, true);
+        this.persist();
+        this.emit();
+        collected.push(...outcomes);
+      }
+      return collected;
+    };
+    const result = this.writing.then(job);
+    this.writing = result.catch(() => {});
+    const outcomes = await result;
+    if (!this.closed && epoch === this.epoch) void this.sync();
+    return outcomes;
+  };
+
   /** Applies a live message to its rows (the contract's rule), until the
    * next `since` read corrects them. */
   observe(message: LiveActivityMessage) {
@@ -683,6 +772,7 @@ export class ActivityStore {
    * flight are dropped when they land, and the next read starts from page one. */
   clear() {
     this.epoch++;
+    this.refreshed = false;
     this.held = [];
     this.heldFailures = 0;
     clearTimeout(this.heldRetryTimer);

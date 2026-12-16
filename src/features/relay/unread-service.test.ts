@@ -200,7 +200,7 @@ it("aggregates two sessions, removes disposed sessions, and exposes only enums a
   expect(combined).toBeDefined();
   expect(combined.mode).toBe("shadow");
   expect(combined.relay).toBe("ready");
-  expect(combined.carryover).toBe("held");
+  expect(combined.carryover).toBe("done");
   expect(combined.compared).toEqual({
     channel: 1,
     dm: 1,
