@@ -325,13 +325,13 @@ it.each([
     await fail(view);
     expect(view.container.querySelector("img")).toHaveAttribute("src", source);
     await decode(view).release();
+    const shape = view.getByRole("link").getAttribute("style");
+    expect(shape).toBeTruthy();
     view.unmount();
     createMediaPreparation().dispose();
     const next = mount(owner, source, { preview });
     expect(next.container.querySelector("img")).toHaveAttribute("src", preview);
-    expect(next.getByRole("link")).toHaveStyle({
-      width: "360px",
-      aspectRatio: "360 / 30",
-    });
+    // The row keeps the shape it had, so the messages below don't move.
+    expect(next.getByRole("link").getAttribute("style")).toBe(shape);
   },
 );
