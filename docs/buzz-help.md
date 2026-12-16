@@ -717,8 +717,9 @@ Open **All plugins** and choose the **Explore plugins** gear beside **Your plugi
 to browse Core plugins. Each category
 previews up to five plugins. Choose **Show more** to see the full category,
 or use search or alphabetical order to see all matches.
-**Settings → Manage plugins** opens **Installed**. Search or group by category, turn
-plugins on or off, check for updates, or add one from Git or a local folder.
+**Settings → Manage plugins** opens **All**, where you can browse categories,
+turn plugins on or off, and review recommendations. Select **Installed** to
+check for updates, manage local plugins, or add one from Git or a local folder.
 Select a row to open plugin details and local controls.
 When a repository or folder contains multiple plugins, you can select
 several (or choose **Select all**) to review and install them together. Don't assume an
@@ -741,7 +742,7 @@ For a Git-installed plugin, an agent's update request or a pinned install link
 can switch the tracked branch even when the code is unchanged. Review and
 confirm the update to save the new source; no reinstall is needed.
 
-Manage plugins shows **Update** as soon as the background check finds a newer version, and the top bar shows an **Update** button for it (one menu when several plugins have updates). Hover the button and choose its **×** to hide it until Buzz restarts or a newer version arrives; it stays in Manage plugins. Buzz checks plugins that support updates, whether installed from a folder or Git, at startup and hourly while the app is visible; turn this off per plugin with **Check for updates automatically** in its menu. Saved folders are checked offline too. Opening Settings or returning to the window does not start a separate check. Automatic checks require update support; Git sources also need a network connection. To check a saved folder or Git source yourself, open the plugin’s details and choose **Check for updates**. Choosing **Update** opens a review before installing anything. A new plugin update appears in the top bar at most once per interval: every 2 hours by default, or the choice in **Installed → Top bar update notices**. Manage plugins and the profile menu’s **Plugins** list show every available update at any time. Launching Buzz with `BUZZ_AUTOMATIC_PLUGIN_UPDATES` set to plugin ids lets those Git plugins update with no review when the update is the tip of the named branch they were installed from, keeps their host access and publisher, and passes the usual checks; see [plugins](plugins.md#updates-without-review).
+**Installed** shows **Update** as soon as the background check finds a newer version, and the top bar shows an **Update** button for it (one menu when several plugins have updates). Hover the button and choose its **×** to hide it until Buzz restarts or a newer version arrives; it stays in **Installed**. Buzz checks plugins that support updates, whether installed from a folder or Git, at startup and hourly while the app is visible; turn this off per plugin with **Check for updates automatically** in its menu. Saved folders are checked offline too. Opening Settings or returning to the window does not start a separate check. Automatic checks require update support; Git sources also need a network connection. To check a saved folder or Git source yourself, open the plugin’s details and choose **Check for updates**. Choosing **Update** opens a review before installing anything. A new plugin update appears in the top bar at most once per interval: every 2 hours by default, or the choice in **Installed → Top bar update notices**. **Installed** and the profile menu’s **Plugins** list show every available update at any time. Launching Buzz with `BUZZ_AUTOMATIC_PLUGIN_UPDATES` set to plugin ids lets those Git plugins update with no review when the update is the tip of the named branch they were installed from, keeps their host access and publisher, and passes the usual checks; see [plugins](plugins.md#updates-without-review).
 
 If your desktop plugin catalog offers **Select updates…**, Buzz opens one review
 for supported package updates. Check the ones you want. **Select all** checks

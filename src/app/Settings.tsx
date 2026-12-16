@@ -1088,6 +1088,14 @@ export function Settings({
   const [selected, setSelected] = useState(
     pluginsPage ? "plugins" : defaultSection,
   );
+  const [profileDirty, setProfileDirty] = useState(false);
+  const [localDirty, setLocalDirty] = useState(false);
+  const unsaved = profileDirty || localDirty;
+  useLayoutEffect(() => {
+    if (!unsaved) return;
+    onUnsavedChange?.(true);
+    return () => onUnsavedChange?.(false);
+  }, [unsaved, onUnsavedChange]);
   // Sections are built on first visit rather than with every Settings open,
   // then kept mounted like the rest so switching back preserves local state.
   const [visited, setVisited] = useState<ReadonlySet<string>>(
@@ -2384,7 +2392,7 @@ export function Settings({
               key={`${client.viewer}:${selectedCommunity?.id ?? "local"}`}
               communities={communities}
               community={selectedCommunity}
-              onUnsavedChange={onUnsavedChange}
+              onUnsavedChange={setProfileDirty}
             />
           )}
         </div>
@@ -2392,6 +2400,7 @@ export function Settings({
           <div hidden={selected !== "local-settings"}>
             {visited.has("local-settings") && (
               <CommunityLocalSettings
+                onUnsavedChange={setLocalDirty}
                 key={`${client.viewer}:${selectedCommunity.id}`}
                 communities={communities}
                 community={selectedCommunity}

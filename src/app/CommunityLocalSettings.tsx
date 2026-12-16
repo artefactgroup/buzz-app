@@ -31,10 +31,12 @@ export function CommunityLocalSettings({
   communities,
   community,
   viewer,
+  onUnsavedChange,
 }: {
   communities: Communities;
   community: Membership;
   viewer: string | undefined;
+  onUnsavedChange?: (dirty: boolean) => void;
 }) {
   const notify = useToastNotification();
   const { copied, copy, status } = useCopyFeedback();
@@ -84,6 +86,13 @@ export function CommunityLocalSettings({
   const [saved, setSaved] = useState(false);
   const value = draft ?? community.localName ?? "";
   const changed = value.trim() !== (community.localName ?? "");
+  const [folderDirty, setFolderDirty] = useState(false);
+  const dirty = changed || folderDirty;
+  useEffect(() => {
+    if (!dirty) return;
+    onUnsavedChange?.(true);
+    return () => onUnsavedChange?.(false);
+  }, [dirty, onUnsavedChange]);
   const save = (value: string) => {
     setSaved(false);
     try {
@@ -174,6 +183,7 @@ export function CommunityLocalSettings({
         </div>
       )}
       <CommunityRepositoriesSettings
+        onUnsavedChange={setFolderDirty}
         communities={communities}
         community={community.id}
         viewer={viewer}

@@ -22,10 +22,12 @@ export function CommunityRepositoriesSettings({
   communities,
   community,
   viewer,
+  onUnsavedChange,
 }: {
   communities: Communities;
   community: string;
   viewer: string | undefined;
+  onUnsavedChange?: (dirty: boolean) => void;
 }) {
   const read = useCallback(() => {
     try {
@@ -150,12 +152,18 @@ export function CommunityRepositoriesSettings({
     }
   };
   const value = draft ?? stored.value;
+  const dirty = value.trim() !== stored.value;
+  useEffect(() => {
+    if (!dirty) return;
+    onUnsavedChange?.(true);
+    return () => onUnsavedChange?.(false);
+  }, [dirty, onUnsavedChange]);
   return (
     <div className="mt-section-gap">
       <form
         onSubmit={(event) => {
           event.preventDefault();
-          if (value.trim() !== stored.value) void save(value);
+          if (dirty) void save(value);
         }}
       >
         <SettingsGroup layout="form">

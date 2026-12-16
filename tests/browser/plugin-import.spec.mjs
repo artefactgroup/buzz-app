@@ -460,6 +460,49 @@ test("scrolling a long update review keeps its heading readable", async ({
   await expect(review).toHaveCount(0);
 });
 
+test("opening Plugins protects unsaved Local settings across section changes", async ({
+  page,
+  app,
+}) => {
+  await nativeImports(page);
+  await page.goto(app.origin);
+  await openSettings(page);
+  await selectSettingsSection(page, "Local settings");
+  const region = page.getByRole("region", {
+    name: "Local settings",
+    exact: true,
+  });
+  const name = region.getByLabel("Display name", { exact: true });
+  await name.fill("My work");
+  await selectSettingsSection(page, "Appearance");
+  await button(page, "Manage plugins").click();
+  const warning = page.getByRole("alertdialog", { name: "Discard changes?" });
+  await warning.getByRole("button", { name: "Keep editing" }).click();
+  await selectSettingsSection(page, "Local settings");
+  await expect(name).toHaveValue("My work");
+  const folder = region.getByLabel("Repositories folder", { exact: true });
+  await folder.fill("/draft/repos");
+  await name.press("Enter");
+  await expect(
+    region
+      .getByRole("status")
+      .filter({ hasText: "Display name saved on this device." }),
+  ).toBeVisible();
+  await button(page, "Manage plugins").click();
+  await warning.getByRole("button", { name: "Keep editing" }).click();
+  await expect(folder).toHaveValue("/draft/repos");
+  await button(page, "Manage plugins").click();
+  await warning
+    .getByRole("button", { name: "Discard changes", exact: true })
+    .click();
+  await expect(
+    page.getByRole("region", { name: "Explore plugins" }),
+  ).toBeVisible();
+  await page.goBack();
+  await expect(folder).toHaveValue("");
+  await expect(name).toHaveValue("My work");
+});
+
 test("browser omits native import acquisition controls", async ({
   page,
   app,

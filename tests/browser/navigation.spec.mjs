@@ -2,6 +2,7 @@ import { setPluginEnabled } from "./plugin-settings.mjs";
 import { test, expect } from "./fixture.mjs";
 import { open } from "./timeline.mjs";
 import {
+  openExplorePlugins,
   openPage,
   openSettings,
   settingsDialog,
@@ -189,7 +190,7 @@ test("a collapsible sidebar yields to narrow drawer styles during resize", async
 });
 
 test.extend({ pluginFixtures: true })(
-  "Plugins preserves an unsaved page draft when returning through Settings",
+  "Plugins preserves an unsaved page draft and restores focus after keyboard Back",
   async ({ page, app }) => {
     await open(page, app);
     await openPage(page, "Legacy");
@@ -204,6 +205,14 @@ test.extend({ pluginFixtures: true })(
     await expect(settingsDialog(page)).toBeVisible();
     await page.goBack();
     await expect(draft).toHaveValue("Keep my draft");
+    await openExplorePlugins(page);
+    await button(page, "Search plugins").click();
+    await expect(
+      page.getByRole("searchbox", { name: "Search plugins" }),
+    ).toBeFocused();
+    await page.keyboard.press("ControlOrMeta+BracketLeft");
+    await expect(draft).toHaveValue("Keep my draft");
+    await expect(page.getByRole("main")).toBeFocused();
   },
 );
 

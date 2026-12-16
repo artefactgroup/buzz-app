@@ -274,7 +274,7 @@ function ConnectedAppContent({ services }: { services: AppServices }) {
     configuration.status === "ready" ? configuration.managed : undefined,
   ).length;
   const launching = useSyncExternalStore(subscribeLaunch, launchVisible);
-  // Unsaved Profile edits turn a Settings dismissal into a discard prompt.
+  // Unsaved edits turn a Settings dismissal into a discard prompt.
   const [settingsUnsaved, setSettingsUnsaved] = useState(false);
   const [confirmSettingsDiscard, setConfirmSettingsDiscard] = useState(false);
   const [departure, setDeparture] = useState<PendingSettingsDeparture | null>(
@@ -308,8 +308,8 @@ function ConnectedAppContent({ services }: { services: AppServices }) {
         return false;
       }
       const current = services.navigation.snapshot().entry.target;
-      // Settings sections share the mounted Profile editor. A different scope
-      // or leaving the dialog would unmount it.
+      // Settings sections share the mounted editors. A different scope
+      // or leaving the dialog would unmount them.
       if (
         next.kind === "settings" &&
         current.kind === "settings" &&
@@ -435,6 +435,7 @@ function ConnectedAppContent({ services }: { services: AppServices }) {
   const parkedFocus = useRef<{ key: string; element: HTMLElement }>(undefined);
   const parkedKey = workspace.parked?.key;
   const wasSettings = useRef(false);
+  const wasPluginsPage = useRef(false);
   const workspaceEntry = useRef<string | undefined>(undefined);
   const settingsReturnEntry = useRef<string | undefined>(undefined);
   useLayoutEffect(() => {
@@ -455,8 +456,24 @@ function ConnectedAppContent({ services }: { services: AppServices }) {
       settingsReturnEntry.current = workspaceEntry.current;
       settingsOpeningFocus.current = settingsFocus.current;
     }
+    const returningFromPlugins =
+      wasPluginsPage.current &&
+      !settings &&
+      !parkedKey &&
+      entryId === settingsReturnEntry.current;
+    wasPluginsPage.current = pluginsPage;
     wasSettings.current = settings;
-  }, [settings, parkedKey, route.state.entry.id]);
+    if (!returningFromPlugins) return;
+    const previous = settingsOpeningFocus.current;
+    const frame = requestAnimationFrame(() => {
+      if (document.activeElement !== document.body) return;
+      if (previous?.checkVisibility?.())
+        previous.focus({ preventScroll: true });
+      if (document.activeElement === document.body)
+        document.getElementById("main-content")?.focus({ preventScroll: true });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [settings, pluginsPage, parkedKey, route.state.entry.id]);
   useEffect(() => {
     const remember = (event: FocusEvent) => {
       if (
@@ -1339,7 +1356,7 @@ function ConnectedAppContent({ services }: { services: AppServices }) {
           {confirmSettingsDiscard && settings && settingsUnsaved && (
             <AlertDialog
               title="Discard changes?"
-              description="Your profile has unsaved changes."
+              description="You have unsaved changes in Settings."
               onClose={keepSettings}
               actions={
                 <>
