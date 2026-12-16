@@ -400,6 +400,9 @@ export function createChannelStore(
         /** The relay advertises NIP-MA: rosters may be signed by a channel's
          * membership authority. */
         membershipAuthority?: true | undefined;
+        /** The relay's community from NIP-11, for NIP-MA lists whose
+         * channel metadata carries no `community`. */
+        relayCommunity?: string | undefined;
         /** A `viewerLookup` read these channels' metadata, or a mounted
          * link named a channel already known. */
         resolved?(ids: readonly string[]): void;
@@ -555,6 +558,7 @@ export function createChannelStore(
         transport.relayAuthor,
         options.maxDiscoveryBytes,
         transport.membershipAuthority === true,
+        transport.relayCommunity,
       )
     : null;
   let publishedDiscoveryRevision = discovery?.revision ?? 0;

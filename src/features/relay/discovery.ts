@@ -16,6 +16,8 @@ import {
   firstListCounts,
   listMembershipAuthority,
   metadataMembershipAuthority,
+  listCommunityMatches,
+  metadataCommunity,
 } from "./membership-authority";
 
 type Held = {
@@ -194,6 +196,9 @@ export class DiscoveryState {
     /** The relay supports NIP-MA: a channel whose metadata names a
      * membership authority has its roster signed by that key instead. */
     readonly membershipAuthority = false,
+    /** The relay's community from NIP-11, for a channel whose metadata
+     * carries none (relays from before every 39000 had one). */
+    readonly relayCommunity?: string,
   ) {
     if (!Number.isSafeInteger(maxBytes) || maxBytes < 1)
       throw new Error("Invalid discovery byte budget");
@@ -281,6 +286,14 @@ export class DiscoveryState {
   private counts(id: string, list: RelayEvent): boolean {
     const chain = this.membershipAuthority ? this.chains.get(id) : undefined;
     if (!chain) return list.pubkey === this.rosterSigner(id);
+    if (
+      list.pubkey !== this.relayAuthor &&
+      !listCommunityMatches(
+        list,
+        metadataCommunity(this.metadata.get(id)) ?? this.relayCommunity,
+      )
+    )
+      return false;
     if (!chain.settled)
       return firstListCounts(
         this.metadata.get(id),

@@ -260,4 +260,42 @@ describe("a channel's authority chain", () => {
     expect(current(state)).not.toBe(malformed.id);
     expect(state.get(channel)?.membershipAuthority).toBe(first.pubkey);
   });
+
+  it("ignores a list for another community, by the metadata's or else the relay's", () => {
+    const elsewhere = "66666666-6666-4666-8666-666666666666";
+    const moveTo = (event: RelayEvent, value: string) =>
+      signed(owner, {
+        ...event,
+        tags: event.tags.map((tag) =>
+          tag[0] === "community" ? ["community", value] : tag,
+        ),
+      });
+    const withoutCommunity = signed(relay, {
+      ...metadata(),
+      tags: metadata().tags.filter(([name]) => name !== "community"),
+    });
+    for (const [state, meta] of [
+      [discovery(), metadata()],
+      [
+        new DiscoveryState(
+          viewer.pubkey,
+          relay.pubkey,
+          undefined,
+          true,
+          community,
+        ),
+        withoutCommunity,
+      ],
+    ] as const) {
+      state.accept(meta);
+      state.accept(list(relay, T + 10, undefined, [creator, owner]));
+      const replayed = moveTo(list(owner, T + 20, next), elsewhere);
+      state.accept(replayed);
+      expect(current(state)).not.toBe(replayed.id);
+      expect(state.get(channel)?.membershipAuthority).toBeUndefined();
+      const upgrade = list(owner, T + 30, next);
+      state.accept(upgrade);
+      expect(current(state)).toBe(upgrade.id);
+    }
+  });
 });

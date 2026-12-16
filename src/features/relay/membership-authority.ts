@@ -19,6 +19,35 @@ export function metadataMembershipAuthority(
   return value && hexKey.test(value) ? value : undefined;
 }
 
+const communityId =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+/** The community a channel's relay-signed kind:39000 carries, in NIP-GG's
+ * `community` tag format. A NIP-MA relay puts it on every channel. */
+export function metadataCommunity(
+  metadata: Pick<RelayEvent, "kind" | "tags"> | undefined,
+): string | undefined {
+  if (metadata?.kind !== 39000) return;
+  const tags = metadata.tags.filter(([name]) => name === "community");
+  const [entry] = tags;
+  const value = tags.length === 1 && entry?.length === 2 ? entry[1] : undefined;
+  return value && communityId.test(value) ? value : undefined;
+}
+
+/** NIP-MA: a kind:39002 is malformed unless it carries exactly one
+ * `community`, the name and the value, equal to its channel's community.
+ * This keeps a list from being replayed into another community. With the
+ * community unknown there is nothing to compare, and the relay's own accept
+ * check is the only one. */
+export function listCommunityMatches(
+  list: Pick<RelayEvent, "tags">,
+  community: string | undefined,
+): boolean {
+  if (!community) return true;
+  const tags = list.tags.filter(([name]) => name === "community");
+  return tags.length === 1 && tags[0]?.length === 2 && tags[0][1] === community;
+}
+
 /** Who signs a channel's kind:39002: its membership authority when the relay
  * supports NIP-MA and the channel's metadata names one, else the relay. */
 export function rosterSigner(

@@ -1575,6 +1575,7 @@ export function createRelaySession(
           archiveAuthority: transport.archiveAuthority,
           channelIdentity: transport.channelIdentity,
           membershipAuthority: transport.membershipAuthority,
+          relayCommunity: transport.readState?.communityId,
           ...(transport.liveLag !== undefined
             ? { liveLag: transport.liveLag }
             : {}),
