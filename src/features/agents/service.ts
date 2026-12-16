@@ -5231,7 +5231,7 @@ export class AgentsService extends Service implements Agents {
       key,
       agent.type,
       place,
-      place.replyPath,
+      place.replyBranch,
     );
     if (!source) return "unavailable";
     return (
@@ -5266,7 +5266,7 @@ export class AgentsService extends Service implements Agents {
         key,
         current.type,
         place,
-        place.replyPath,
+        place.replyBranch,
       );
       if (!source) throw new Error("The reply target is unavailable.");
       const actual = this.sessionPlace(current, type, source);
