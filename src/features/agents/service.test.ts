@@ -13203,8 +13203,9 @@ it.each([false, true])(
         await settle();
       }
       vi.setSystemTime((start + 60) * 1000);
+      const earlier = posted("first", start + 10);
       history.push(
-        posted("first", start + 10),
+        earlier,
         eventDto(
           message(author, channel, "second", start + 20, [["t", "second"]]),
         ),
@@ -13213,8 +13214,8 @@ it.each([false, true])(
       if (atCapacity) {
         await vi.waitFor(() =>
           expect(
-            Object.values(readCheckpoints(storage)).some(
-              ({ after }) => after?.created_at === start + 10,
+            watchCheckpoints(storage).some(({ heard }) =>
+              heard?.some(({ id }) => id === earlier.id),
             ),
           ).toBe(true),
         );
@@ -13290,18 +13291,18 @@ it("catches a kind 9 watch up on what it missed, oldest first in batches, and no
     });
     expect(reads[5]).toMatchObject({ until: start + 100 });
     first.connect(false);
-    // Started again a minute later, it reads only what came after.
+    // A late relay event can arrive inside the window it already read.
     vi.setSystemTime((start + 260) * 1000);
     const second = await setup({
       storage,
       identities: [echo],
-      history: [...first.history, posted("late", start + 230)],
+      history: [...first.history, posted("late", start + 150)],
     });
     await vi.waitFor(() => expect(second.run).toHaveBeenCalledTimes(1));
     await settle();
     expect(heard(second.run)).toEqual(["late"]);
     expect(catchUpReads(second.session)[0]).toMatchObject({
-      since: start + 201,
+      since: start + 1,
       until: start + 260,
     });
   } finally {
@@ -17167,7 +17168,7 @@ it("reads what a route missed while it was down, though it comes back between re
     const chats = Object.entries(readCheckpoints(storage)).filter(([key]) =>
       key.includes("watch/chat"),
     );
-    expect(chats.map(([, { through }]) => through >= now + 8)).toEqual([true]);
+    expect(chats.map(([, { read }]) => (read ?? 0) >= now + 8)).toEqual([true]);
     // Reading the stream that came back up to now does not take the others
     // past their lag behind now.
     expect(notes.length).toBeGreaterThan(0);
@@ -17217,12 +17218,12 @@ describe("catch-up lane capacity", () => {
       history.push(...events);
       recover();
       // Nine turns are handed on, the last at the end of its 576th event.
-      const progress = () =>
-        watchCheckpoints(storage).map(
-          ({ through, after }) => after?.created_at ?? through,
-        )[0] ?? 0;
+      const lastQueued = events[575]?.id;
       await vi.waitFor(() =>
-        expect(progress()).toBeGreaterThanOrEqual(now + 576),
+        expect(watchCheckpoints(storage)[0]?.heard).toContainEqual({
+          id: lastQueued,
+          created_at: now + 576,
+        }),
       );
       expect(caught).toHaveLength(1);
       release();
