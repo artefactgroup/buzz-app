@@ -25,13 +25,6 @@ export async function openExplorePlugins(page) {
   ).toBeVisible();
 }
 
-export async function openManagePlugins(page) {
-  const picker = await showAllPlugins(page);
-  await picker
-    .getByRole("button", { name: "Manage plugins", exact: true })
-    .click();
-}
-
 export async function pageChoices(page, query = "") {
   await page.getByRole("button", { name: "Search Buzz", exact: true }).click();
   const dialog = page.getByRole("dialog", { name: "Search Buzz", exact: true });

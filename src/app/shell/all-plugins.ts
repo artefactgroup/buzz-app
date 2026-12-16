@@ -16,10 +16,8 @@ export type AllPluginsEntry = {
 export type AllPluginsProps = {
   plugins: readonly AllPluginsEntry[];
   onOpen: (pageKey: string) => void;
-  onManage?: (() => void) | undefined;
   onExplore?: (() => void) | undefined;
   exploring?: boolean | undefined;
-  managing?: boolean | undefined;
   onPinnedChange: (pluginId: string, pinned: boolean) => void;
   /** The complete pinned order after a move. */
   onPinnedOrderChange: (pluginIds: readonly string[]) => void;

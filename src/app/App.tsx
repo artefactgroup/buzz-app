@@ -391,7 +391,6 @@ function ConnectedAppContent({ services }: { services: AppServices }) {
     route.target.kind === "settings" && route.target.section === "plugins";
   const settingsModal = settings && !pluginsPage;
   const activePluginTab = pluginPageTab(route.target);
-  const exploringPlugins = pluginsPage && activePluginTab !== "installed";
   const openPluginsRoute = useCallback(
     (tab: PluginPageTab, pluginId?: string, category?: string | null) => {
       const tabRoute = pluginPageRoute(tab, category);
@@ -406,15 +405,9 @@ function ConnectedAppContent({ services }: { services: AppServices }) {
     },
     [services],
   );
-  const pluginDestinations = useMemo(
-    () =>
-      startup === "ready" || startup === "recovery"
-        ? {
-            managePlugins: () => openPluginsRoute("installed"),
-            explorePlugins: () => openPluginsRoute("all"),
-          }
-        : undefined,
-    [openPluginsRoute, startup],
+  const explorePlugins = useCallback(
+    () => openPluginsRoute("all"),
+    [openPluginsRoute],
   );
   // Settings must take focus again each time it opens.
   if (settingsFocused && (!settingsModal || launching))
@@ -657,9 +650,11 @@ function ConnectedAppContent({ services }: { services: AppServices }) {
     pages: startup === "ready" ? route.pages : noPages,
     selected: workspace.selected,
     onSelect: select,
-    ...pluginDestinations,
-    managingPlugins: pluginsPage && !exploringPlugins,
-    exploringPlugins,
+    explorePlugins:
+      startup === "ready" || startup === "recovery"
+        ? explorePlugins
+        : undefined,
+    exploringPlugins: pluginsPage,
   });
   const presentation = workspace.page
     ? pagePresentation(workspace.page)

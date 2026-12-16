@@ -713,10 +713,11 @@ workflow being enabled, so turning it on again is a separate choice.
 
 ## Plugins
 
-Open **All plugins → Explore plugins** to browse Core plugins. Each category
+Open **All plugins** and choose the **Explore plugins** gear beside **Your plugins**
+to browse Core plugins. Each category
 previews up to five plugins. Choose **Show more** to see the full category,
 or use search or alphabetical order to see all matches.
-**Manage plugins** opens **Installed**. Search or group by category, turn
+**Settings → Manage plugins** opens **Installed**. Search or group by category, turn
 plugins on or off, check for updates, or add one from Git or a local folder.
 Select a row to open plugin details and local controls.
 When a repository or folder contains multiple plugins, you can select
