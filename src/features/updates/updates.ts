@@ -307,23 +307,33 @@ export function createUpdates(
     });
   };
 
-  /** An unattended install that waits to restart, with the terminal hold. */
+  /** The version an unattended install put in place, until Buzz restarts. */
   let installed: string | null = null;
 
-  /** Restarts into the installed update once `admit` holds agents' starts.
-   * A refusal keeps the install waiting; a failed restart releases the
-   * terminal hold, and the installed update applies on the next launch. */
+  /** Restarts into the installed update. Terminals stay open to the person
+   * while it waits, so each try reserves them again and then has `admit`
+   * recheck every guard after that await and hold agents' starts. A refusal
+   * releases both and keeps the install waiting; a failed restart leaves the
+   * installed update for the next launch. */
   const restartInstalled = async (admit: RestartAdmission) => {
-    const release = installed && !disposed ? admit() : null;
-    if (!release) return;
-    installed = null;
+    if (!installed || disposed) return;
+    let reserved = false;
+    let release: (() => void) | null = null;
     try {
+      reserved = (await platform.reserveRestart?.()) === true;
+      release = reserved && installed && !disposed ? admit() : null;
+      if (!release) return;
+      installed = null;
       await platform.relaunch();
+      // Buzz quits holding both.
+      reserved = false;
+      release = null;
     } catch (err) {
-      release();
       installInFlight = false;
-      await platform.releaseRestart?.().catch(() => {});
       failInstall(err);
+    } finally {
+      release?.();
+      if (reserved) await platform.releaseRestart?.().catch(() => {});
     }
   };
 
@@ -332,8 +342,9 @@ export function createUpdates(
    * refusal costs no feed request: the hourly check replaces a stale one. It
    * holds the restart against terminals first; then `admit` holds agents'
    * starts or refuses. A refusal leaves the update ready and releases both.
-   * Work queued during the install defers the restart, which then keeps the
-   * terminal hold until `restartInstalled` succeeds. */
+   * After the install both holds go back until `restartInstalled` takes
+   * them again, so work queued during the install, or a terminal opened
+   * after it, defers the restart without a second install. */
   const installUnattended = async (
     shown: UpdateStatus,
     admit: RestartAdmission,
@@ -358,17 +369,13 @@ export function createUpdates(
       });
       await current.install();
       update = null;
-      // A disposed owner can't restart, so the hold goes back in `finally`.
-      if (disposed) return;
       installed = current.version;
-      reserved = false;
       setStatus({
         state: "installing",
         version: current.version,
         isOlder: false,
         step: "restarting",
       });
-      await restartInstalled(admit);
     } catch (err) {
       failInstall(err);
     } finally {
@@ -377,6 +384,7 @@ export function createUpdates(
       if (reserved) await platform.releaseRestart?.().catch(() => {});
       if (disposed) await closeUpdate();
     }
+    await restartInstalled(admit);
   };
 
   /** `proceed` has the last word, right before the install: false puts the
@@ -694,9 +702,6 @@ export function createUpdates(
       revision++;
       clearInterval(interval);
       void closeUpdate();
-      // No restart follows an install that waits for one.
-      if (installed) void platform.releaseRestart?.().catch(() => {});
-      installed = null;
     },
   };
 }

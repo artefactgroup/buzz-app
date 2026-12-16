@@ -89,7 +89,9 @@ until it restarts, and a refusal or failure lets terminals start again. The
 other conditions are checked again right before the install, and from then until
 the restart agents start no queued work. If work queued during the install, the
 restart waits until agents are idle again; the installed update shows as waiting
-to restart and is not installed again. An older release is never installed this
+to restart and is not installed again. While it waits, terminals can open; Buzz
+takes the terminal hold again and rechecks every condition before it restarts.
+Reloading the window gives the hold back too. An older release is never installed this
 way. A failed install waits for the next check to find the release again; a
 failed restart leaves the installed update for the next launch.
 

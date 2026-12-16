@@ -22,6 +22,10 @@ let platform: UpdatePlatform & {
 let install: ReturnType<typeof vi.fn>;
 let busy: boolean;
 let terminalOpen: boolean;
+/** Whether the native terminal hold is taken, as `Terminals` tracks it. */
+let terminalHeld: boolean;
+/** Both holds as the relaunch found them. */
+let atRelaunch: { terminalHeld: boolean; agentHolds: number } | undefined;
 /** Holds on agents' starts that the install has not released. */
 let agentHolds: number;
 let updates: Updates | undefined;
@@ -31,6 +35,8 @@ beforeEach(() => {
   vi.useFakeTimers();
   busy = terminalOpen = false;
   agentHolds = 0;
+  terminalHeld = false;
+  atRelaunch = undefined;
   install = vi.fn(async () => {});
   platform = {
     desktop: true,
@@ -39,10 +45,18 @@ beforeEach(() => {
       .fn()
       .mockResolvedValueOnce(handle("2.0.0"))
       .mockResolvedValue(null),
-    relaunch: vi.fn(async () => {}),
-    // The native hold refuses while a terminal session is open.
-    reserveRestart: vi.fn(async () => !terminalOpen),
-    releaseRestart: vi.fn(async () => {}),
+    relaunch: vi.fn(async () => {
+      atRelaunch = { terminalHeld, agentHolds };
+    }),
+    // The native hold refuses while a terminal session is open or it is held.
+    reserveRestart: vi.fn(async () => {
+      if (terminalOpen || terminalHeld) return false;
+      terminalHeld = true;
+      return true;
+    }),
+    releaseRestart: vi.fn(async () => {
+      terminalHeld = false;
+    }),
   };
 });
 
@@ -100,57 +114,17 @@ async function launch(selected: string, automaticChannels?: string[]) {
 
 const tick = () => vi.advanceTimersByTimeAsync(SCHEDULE_TICK_MS);
 
-it("installs a ready update on a listed channel and keeps both holds through the relaunch", async () => {
+it("installs a ready update on a listed channel and restarts holding terminals and agents", async () => {
   install.mockImplementationOnce(async () => {
-    expect(agentHolds).toBe(1);
+    expect({ terminalHeld, agentHolds }).toEqual({
+      terminalHeld: true,
+      agentHolds: 1,
+    });
   });
   await launch("beta", ["beta"]);
   await vi.waitFor(() => expect(platform.relaunch).toHaveBeenCalledOnce());
   expect(install).toHaveBeenCalledOnce();
-  expect(agentHolds).toBe(1);
-  expect(platform.releaseRestart).not.toHaveBeenCalled();
-});
-
-it("defers the restart while work queued during the install runs, without installing again", async () => {
-  // A turn queues while the install holds agents' starts.
-  install.mockImplementationOnce(async () => {
-    busy = true;
-  });
-  await launch("beta", ["beta"]);
-  await vi.waitFor(() =>
-    expect(updates?.snapshot()).toMatchObject({
-      state: "installing",
-      step: "restarting",
-    }),
-  );
-  expect(platform.relaunch).not.toHaveBeenCalled();
-  // The queued turn may start; terminals stay held for the restart.
-  expect(agentHolds).toBe(0);
-  expect(platform.releaseRestart).not.toHaveBeenCalled();
-
-  await tick();
-  const shown = updates?.snapshot();
-  if (shown) await updates?.installAndRelaunch(shown);
-  expect(platform.relaunch).not.toHaveBeenCalled();
-  expect(install).toHaveBeenCalledOnce();
-  expect(platform.check).toHaveBeenCalledOnce();
-
-  busy = false;
-  await tick();
-  await vi.waitFor(() => expect(platform.relaunch).toHaveBeenCalledOnce());
-  expect(install).toHaveBeenCalledOnce();
-  expect(agentHolds).toBe(1);
-  expect(platform.releaseRestart).not.toHaveBeenCalled();
-});
-
-it("releases both holds when the restart fails", async () => {
-  platform.relaunch.mockRejectedValueOnce(new Error("no bundle"));
-  await launch("beta", ["beta"]);
-  await vi.waitFor(() =>
-    expect(platform.releaseRestart).toHaveBeenCalledOnce(),
-  );
-  expect(agentHolds).toBe(0);
-  expect(updates?.snapshot()).toEqual({ state: "error", message: "no bundle" });
+  expect(atRelaunch).toEqual({ terminalHeld: true, agentHolds: 1 });
 });
 
 it("leaves the update for a click when the selected channel isn't listed", async () => {
@@ -204,12 +178,16 @@ it("releases the hold when an agent starts while it is taken", async () => {
   await vi.waitFor(() => expect(platform.reserveRestart).toHaveBeenCalled());
 
   busy = true;
+  terminalHeld = true;
   reserve(true);
   await vi.waitFor(() =>
     expect(platform.releaseRestart).toHaveBeenCalledOnce(),
   );
   expect(install).not.toHaveBeenCalled();
-  expect(agentHolds).toBe(0);
+  expect({ terminalHeld, agentHolds }).toEqual({
+    terminalHeld: false,
+    agentHolds: 0,
+  });
   expect(updates?.snapshot()).toMatchObject({ state: "ready" });
 
   busy = false;
@@ -224,8 +202,90 @@ it("releases the hold when the install fails", async () => {
     expect(platform.releaseRestart).toHaveBeenCalledOnce(),
   );
   expect(updates?.snapshot()).toEqual({ state: "error", message: "disk full" });
+  expect({ terminalHeld, agentHolds }).toEqual({
+    terminalHeld: false,
+    agentHolds: 0,
+  });
+  expect(platform.relaunch).not.toHaveBeenCalled();
+});
+
+it("defers the restart for queued work and a terminal opened while it waits, without installing again", async () => {
+  // A turn queues while the install holds agents' starts.
+  install.mockImplementationOnce(async () => {
+    busy = true;
+  });
+  await launch("beta", ["beta"]);
+  await vi.waitFor(() =>
+    expect(updates?.snapshot()).toMatchObject({
+      state: "installing",
+      step: "restarting",
+    }),
+  );
+  await vi.waitFor(() => expect(terminalHeld).toBe(false));
+  // The queued turn may start, and terminals may open, while it waits.
   expect(agentHolds).toBe(0);
   expect(platform.relaunch).not.toHaveBeenCalled();
+
+  await tick();
+  const shown = updates?.snapshot();
+  if (shown) await updates?.installAndRelaunch(shown);
+  expect(platform.relaunch).not.toHaveBeenCalled();
+  expect(platform.check).toHaveBeenCalledOnce();
+
+  // The work ends, but a terminal session opened meanwhile.
+  terminalOpen = true;
+  busy = false;
+  await tick();
+  expect(platform.relaunch).not.toHaveBeenCalled();
+  expect(updates?.snapshot()).toMatchObject({ step: "restarting" });
+
+  terminalOpen = false;
+  await tick();
+  await vi.waitFor(() => expect(platform.relaunch).toHaveBeenCalledOnce());
+  expect(install).toHaveBeenCalledOnce();
+  expect(atRelaunch).toEqual({ terminalHeld: true, agentHolds: 1 });
+});
+
+it("rechecks agents after the restart reserves terminals again", async () => {
+  install.mockImplementationOnce(async () => {
+    busy = true;
+  });
+  await launch("beta", ["beta"]);
+  await vi.waitFor(() =>
+    expect(updates?.snapshot()).toMatchObject({ step: "restarting" }),
+  );
+  busy = false;
+  let reserve = (_held: boolean) => {};
+  platform.reserveRestart.mockImplementationOnce(
+    () => new Promise((resolve) => (reserve = resolve)),
+  );
+  const tries = platform.reserveRestart.mock.calls.length;
+  await tick();
+  await vi.waitFor(() =>
+    expect(platform.reserveRestart.mock.calls.length).toBe(tries + 1),
+  );
+
+  // A turn queues while the native hold is taken.
+  busy = true;
+  terminalHeld = true;
+  reserve(true);
+  await vi.waitFor(() => expect(terminalHeld).toBe(false));
+  expect(agentHolds).toBe(0);
+  expect(platform.relaunch).not.toHaveBeenCalled();
+  expect(updates?.snapshot()).toMatchObject({ step: "restarting" });
+});
+
+it("releases both holds when the restart fails", async () => {
+  platform.relaunch.mockRejectedValueOnce(new Error("no bundle"));
+  await launch("beta", ["beta"]);
+  await vi.waitFor(() =>
+    expect(updates?.snapshot()).toEqual({
+      state: "error",
+      message: "no bundle",
+    }),
+  );
+  await vi.waitFor(() => expect(terminalHeld).toBe(false));
+  expect(agentHolds).toBe(0);
 });
 
 it("releases both holds when the page's updates close during the install", async () => {
@@ -239,15 +299,13 @@ it("releases both holds when the page's updates close during the install", async
   updates?.dispose();
 
   finish();
-  await vi.waitFor(() =>
-    expect(platform.releaseRestart).toHaveBeenCalledOnce(),
-  );
+  await vi.waitFor(() => expect(terminalHeld).toBe(false));
   expect(agentHolds).toBe(0);
   await tick();
   expect(platform.relaunch).not.toHaveBeenCalled();
 });
 
-it("releases the terminal hold when the page's updates close while the restart waits", async () => {
+it("never restarts once the page's updates close while the restart waits", async () => {
   install.mockImplementationOnce(async () => {
     busy = true;
   });
@@ -255,15 +313,14 @@ it("releases the terminal hold when the page's updates close while the restart w
   await vi.waitFor(() =>
     expect(updates?.snapshot()).toMatchObject({ step: "restarting" }),
   );
-  expect(platform.releaseRestart).not.toHaveBeenCalled();
-
   automatic?.dispose();
   updates?.dispose();
-  await vi.waitFor(() =>
-    expect(platform.releaseRestart).toHaveBeenCalledOnce(),
-  );
   busy = false;
   await tick();
   expect(platform.relaunch).not.toHaveBeenCalled();
+  expect({ terminalHeld, agentHolds }).toEqual({
+    terminalHeld: false,
+    agentHolds: 0,
+  });
   expect(install).toHaveBeenCalledOnce();
 });
