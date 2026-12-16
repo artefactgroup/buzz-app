@@ -2506,11 +2506,12 @@ it("still recovers HTTP 503 thread reads when the live stream stays retrying, an
     });
     expect(recovery.snapshot().recovering).toBe(true);
 
-    // Server heals while live stream is still retrying: stepping through the
-    // recovery backoff recovers without waiting on live.
+    // Server heals while live stream is still retrying. The recovery read
+    // that failed at 15 s retries after 1 s, without waiting on live.
     failing = false;
-    for (let step = 0; step < 30 && view.snapshot().status !== "ready"; step++)
-      await vi.advanceTimersByTimeAsync(1_000);
+    await vi.advanceTimersByTimeAsync(1_000);
+    // Park the clock while WebCrypto verifies the response. Polling by
+    // advancing it can expire the read's deadline before verification settles.
     await vi.waitFor(
       () =>
         expect(view.snapshot()).toMatchObject({
