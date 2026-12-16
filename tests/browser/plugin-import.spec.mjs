@@ -1701,6 +1701,12 @@ for (const source of ["folder", "git"]) {
       },
     ]);
     await openPlugins(page, app.origin);
+    const notices = button(page, "Top bar update notices");
+    await notices.click();
+    await expect(
+      page.getByRole("menu", { name: "Top bar update notices" }),
+    ).toBeVisible();
+    await page.keyboard.press("Escape");
     await button(page, "Add").click();
     if (source === "git") {
       await page.getByLabel("Git or GitHub repository").fill("example/plugins");
@@ -1738,8 +1744,16 @@ for (const source of ["folder", "git"]) {
     ).toHaveCount(0);
     await page.evaluate(() => window.dispatchEvent(new Event("focus")));
     expect(await sourceReads()).toBe(readsBeforeOpen);
+    await button(page, "Search plugins").click();
+    const search = page.getByRole("searchbox", { name: "Search plugins" });
+    await search.fill("channels");
+    await expect(button(page, "Update Refresh example")).toBeHidden();
+    await expect(notices).toBeVisible();
+    await search.fill("no matching plugin");
+    await expect(page.getByText("No plugins match")).toBeVisible();
     await button(page, "Check for plugin updates").click();
     await expect.poll(sourceReads).toBe(readsBeforeOpen + 1);
+    await search.fill("");
     await expect(
       page.getByRole("tab", { name: "Installed 1 update available" }),
     ).toBeVisible();

@@ -1875,6 +1875,22 @@ export function Settings({
               (card) => card.key === section.id && card.pluginId === id,
             ),
     );
+  const updateControls = installedView && plugins.imports && (
+    <div className="flex items-center gap-1 @max-sm:gap-0">
+      <span role="status" className="text-caption text-secondary">
+        {installedUpdates.checked && (
+          <span className={styles.pluginUpdateResult}>
+            <span className="@max-md:sr-only">{updateLabel}</span>
+            <span aria-hidden="true" className="@md:hidden">
+              {updateCount ? updateSummary : "No updates found"}
+            </span>
+          </span>
+        )}
+      </span>
+      {installedUpdates.checkButton}
+      <PluginUpdateNoticeMenu />
+    </div>
+  );
   const renderPluginGroup = (
     group: PluginGroup,
     parent?: string,
@@ -1916,26 +1932,7 @@ export function Settings({
           <InlineHeader
             size="large"
             id={heading}
-            actions={
-              updates &&
-              installedView &&
-              plugins.imports && (
-                <div className="flex items-center gap-1 @max-sm:gap-0">
-                  <span role="status" className="text-caption text-secondary">
-                    {updates.checked && (
-                      <span className={styles.pluginUpdateResult}>
-                        <span className="@max-md:sr-only">{updateLabel}</span>
-                        <span aria-hidden="true" className="@md:hidden">
-                          {updateCount ? updateSummary : "No updates found"}
-                        </span>
-                      </span>
-                    )}
-                  </span>
-                  {updates.checkButton}
-                  <PluginUpdateNoticeMenu />
-                </div>
-              )
-            }
+            actions={updates && updateControls}
             icon={
               coreView || installedView || group.id === "core" ? undefined : (
                 <CategoryIcon size={18} />
@@ -2743,6 +2740,17 @@ export function Settings({
                             )}
                           {filter === pluginFilter && (
                             <>
+                              {updateControls &&
+                                !pluginGroups.some(
+                                  (group) => group.id === "installed",
+                                ) && (
+                                  <div>
+                                    <div className="flex justify-end">
+                                      {updateControls}
+                                    </div>
+                                    {installedUpdates.status}
+                                  </div>
+                                )}
                               {pluginGroups.length === 0 &&
                                 (browseCategory ||
                                   !catalogTab ||

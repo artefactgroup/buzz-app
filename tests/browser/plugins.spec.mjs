@@ -2,6 +2,7 @@ import { setPluginEnabled } from "./plugin-settings.mjs";
 import {
   closeSettings,
   newChat,
+  openExplorePlugins,
   openPage,
   openSettings,
   selectSettingsSection,
@@ -96,6 +97,14 @@ test("the launched card works with an empty Channels roster", async ({
   ).toBeVisible();
   await companionLauncher(page, "Companion fixture").click();
   await expect(card(page, "Companion fixture")).toHaveCount(1);
+  await openExplorePlugins(page);
+  await expect(companionLauncher(page, "Companion fixture")).toHaveCount(0);
+  await page.goBack();
+  await expect(card(page, "Companion fixture")).toBeVisible();
+  await expect(companionLauncher(page, "Companion fixture")).toHaveAttribute(
+    "aria-expanded",
+    "true",
+  );
   await button(page, "Notes").click();
   await expect(card(page, "Notes")).toHaveCount(1);
   await expect(card(page, "Companion fixture")).toHaveCount(0);
