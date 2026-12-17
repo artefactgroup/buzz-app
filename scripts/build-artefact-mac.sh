@@ -10,7 +10,7 @@ export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
 # which would otherwise land in the main checkout's target/ from a worktree.
 export CARGO_TARGET_DIR="$PWD/target"
 unset CARGO_BUILD_TARGET RUSTUP_TOOLCHAIN
-export CARGO_BUILD_JOBS=2
+export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-2}"  # set 1 if memguard kills a pass for memory
 export CARGO_PROFILE_RELEASE_DEBUG=0
 export CARGO_PROFILE_RELEASE_STRIP=symbols
 export CARGO_INCREMENTAL=0
